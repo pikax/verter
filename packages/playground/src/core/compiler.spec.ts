@@ -83,72 +83,15 @@ async function generateRealTsxOutput(
   return { code: ide.code, sourceMap: ide.sourceMap };
 }
 
-const VUE_TYPE_STUB = `
-declare module "vue" {
-  export interface IntrinsicElementAttributes {
-    div: {
-      onClick?: (event: MouseEvent) => unknown
-      onMouseenter?: (event: MouseEvent) => unknown
-      "onTest-camel-case"?: (...args: unknown[]) => unknown
-    }
-    button: {
-      onClick?: (event: MouseEvent) => unknown
-      onMouseenter?: (event: MouseEvent) => unknown
-      "onTest-camel-case"?: (...args: unknown[]) => unknown
-    }
-    input: {
-      onInput?: (event: InputEvent) => unknown
-      onKeydown?: (event: KeyboardEvent) => unknown
-    }
-  }
-}
-`;
-
-const JSX_GLOBAL_STUB = `
-import type { IntrinsicElementAttributes } from "vue"
-declare global {
-  namespace JSX {
-    interface IntrinsicElements extends IntrinsicElementAttributes {}
-  }
-}
-export {}
-`;
-
-// Must match VERTER_TYPES_AMBIENT_MODULE in crates/verter_compiler/src/ide/script/type_constructs.rs
-const VERTER_TYPES_STUB = `
-declare module "@verter/types" {
-  export type Prettify<T> = T extends { (...args: any[]): any } ? T : { [K in keyof T]: T[K] } & {};
-  export declare function enhanceElementWithProps<T, P>(el: T, props: P): T & P;
-  export declare function shallowUnwrapRef<T>(obj: T): import("vue").ShallowUnwrapRef<T>;
-  export type ExtractRenderComponent<T> = T extends { new (): infer I; } ? I extends { $props: any } ? T : I extends HTMLElement ? (props: {}) => I : I : T extends (...args: any) => infer R ? void extends R ? typeof import("vue").Comment : R extends Array<any> ? typeof import("vue").Fragment : HTMLElement : T extends HTMLElement ? (props: {}) => T : T extends keyof import("vue").NativeElements ? (props: import("vue").NativeElements[T]) => JSX.Element : (props: {}) => JSX.Element;
-  export declare function extractRenderComponent<T extends string>(t: T): ExtractRenderComponent<T>;
-  export declare function extractRenderComponent<T>(t: T): ExtractRenderComponent<T>;
-  export type ExtractComponentProps<T> = T extends { new (): infer I } ? ExtractComponentProps<I> : T extends { $props: infer P } ? P : T extends HTMLElement ? import("vue").HTMLAttributes : T extends (p: infer P) => any ? P : {};
-  export declare function instantiateComponent<T, P>(comp: T, props: P): T extends { new (...args: any[]): infer I } ? I : T extends (...args: any[]) => infer R ? R : T;
-  export declare function extractArgumentsFromRenderSlot<T extends { $slots: { [K in N]: any } }, N extends string>(component: T, slotName: N): Parameters<T["$slots"][N]>[0];
-  export type ExtractLeafElement<T> = T extends HTMLElement ? T : T extends { $el: infer E } ? ExtractLeafElement<E> : T extends { new (): infer I } ? ExtractLeafElement<I> : never;
-  export type ExtractDirectives<T> = { [K in keyof T as T[K] extends import("vue").Directive<any, any, any, any> ? K extends \`v\${Capitalize<string>}\` ? K : never : never]: T[K]; };
-  export declare function runCustomDirective<TInstance, TDirective extends import("vue").Directive<ExtractLeafElement<TInstance>>>(instance: TInstance, directive: TDirective): ExtractLeafElement<TInstance> extends infer El extends HTMLElement ? TDirective extends import("vue").Directive<infer TElement, infer TValue, infer M extends string> ? El extends TElement ? (instance: TInstance, value: TValue, arg: string | undefined, modifiers: { [K in M]?: true }) => void : (instance: TElement, value: TValue, arg: string | undefined, modifiers: { [K in M]?: true }) => void : false : false;
-  export declare function retrieveSetupDirectives<T>(o: T): ExtractDirectives<T> extends infer D ? ExtractDirectives<Omit<import("vue").GlobalDirectives, keyof D>> & D : ExtractDirectives<import("vue").GlobalDirectives>;
-  export type IsExactlyEqual<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
-  export declare function strictRenderSlot<T extends (...args: any[]) => any, U>(slot: T, child: ReturnType<T> extends infer R ? R extends Array<any> ? never : R extends string ? [R] : R extends U ? [U] : R : ReturnType<T>): any;
-  export declare function strictRenderSlot<T extends (...args: any[]) => any, U>(slot: T, children: ReturnType<T> extends infer R ? R extends readonly [any, ...any[]] ? R : R extends Array<infer E> ? U extends Array<infer UE> ? [UE] extends [never] ? U : E extends string | number | boolean | symbol | bigint | null | undefined ? E extends UE ? U : never : UE extends E ? IsExactlyEqual<UE, E> extends true ? U : never : never : never : never : ReturnType<T>): any;
-  export declare function eventCallbacks<TArgs extends Array<any>, R extends ($event: TArgs[0]) => any>(event: TArgs, cb: R): R;
-  export declare function checkRequiredSlots<T>(slots: T, provided: { [K in keyof T as undefined extends T[K] ? never : K]: true }): void;
-}
-`;
-
 function createTypecheckService(tsxCode: string) {
-  const fileName = "/App.vue.tsx";
-  const files = new Map<string, { version: number; content: string }>([
-    [fileName, { version: 1, content: tsxCode }],
+  const directory = dirname(fileURLToPath(import.meta.url)).replaceAll("\\", "/");
+  const fileName = `${directory}/App.vue.tsx`;
+  const files = new Map([
+    [fileName, tsxCode],
     [
-      "/App.vue.verter.ts",
-      { version: 1, content: "declare const Component: new () => any; export default Component;" },
+      `${directory}/App.vue.verter.ts`,
+      "declare const Component: new () => any; export default Component;",
     ],
-    ["/node_modules/vue/index.d.ts", { version: 1, content: VUE_TYPE_STUB }],
-    ["/types/verter-types.d.ts", { version: 1, content: VERTER_TYPES_STUB }],
-    ["/types/jsx-global.d.ts", { version: 1, content: JSX_GLOBAL_STUB }],
   ]);
 
   const options: ts.CompilerOptions = {
@@ -162,23 +105,23 @@ function createTypecheckService(tsxCode: string) {
     skipLibCheck: true,
     lib: ["lib.es2022.d.ts", "lib.dom.d.ts"],
     types: [],
+    // CI runs this spec before building workspace packages.
+    paths: { "@verter/types": [resolve(directory, "../../../types/src/index.ts")] },
   };
 
   const host: ts.LanguageServiceHost = {
     getCompilationSettings: () => options,
     getScriptFileNames: () => [...files.keys()],
-    getScriptVersion: (name) => String(files.get(name)?.version ?? 0),
+    getScriptVersion: () => "0",
     getScriptSnapshot: (name) => {
-      const file = files.get(name);
-      if (file) return ts.ScriptSnapshot.fromString(file.content);
-      const content = ts.sys.readFile(name);
+      const content = files.get(name) ?? ts.sys.readFile(name);
       if (content != null) return ts.ScriptSnapshot.fromString(content);
       return undefined;
     },
-    getCurrentDirectory: () => "/",
+    getCurrentDirectory: () => directory,
     getDefaultLibFileName: (opts) => ts.getDefaultLibFilePath(opts),
     fileExists: (name) => files.has(name) || ts.sys.fileExists(name),
-    readFile: (name) => files.get(name)?.content ?? ts.sys.readFile(name),
+    readFile: (name) => files.get(name) ?? ts.sys.readFile(name),
     readDirectory: ts.sys.readDirectory,
     directoryExists: ts.sys.directoryExists,
     getDirectories: ts.sys.getDirectories,
@@ -745,52 +688,8 @@ const greeting = café.toUpperCase()
   });
 });
 
-/**
- * QUARANTINE — two tests in this describe are `it.skip`, and here is why.
- *
- * `createTypecheckService` type-checks the generated TSX against the hermetic
- * stubs above. `VERTER_TYPES_STUB` is a HAND-MAINTAINED mirror of
- * `VERTER_TYPES_AMBIENT_MODULE` (crates/verter_compiler/src/ide/script/type_constructs.rs)
- * with no freshness check, and it has drifted: the codegen now emits
- * `GlobalComponentType`, `GlobalComponentKebabType` and `globalComponentsNav`
- * imports the stub does not declare, and a `/** @jsxImportSource vue *\/`
- * pragma for which no `vue/jsx-runtime` module exists in the stub file set.
- *
- * What fails is `expect(messages).toEqual([])` — zero diagnostics of any kind
- * — which only these two tests assert, so the four stub-drift diagnostics fail
- * them and nothing else in the file.
- *
- * What that costs, stated exactly: both skipped tests ALSO assert generated
- * SHAPE, and those assertions are dormant — `toContain("onClick")` and
- * `toContain("onMouseenter")` for the `v-on` object key rewrite, and the
- * normalized `onClick={($event)=>{...}}` handler together with
- * `not.toContain("___VERTER___eventCallbacks")`. Dormant twice over, in fact:
- * each sits AFTER the `toEqual([])` that fails, so un-skipping on its own
- * would not reach them either.
- *
- * Neither is left uncovered. The `$event` pair is asserted verbatim by the
- * UNSKIPPED `generates $event handler for template-only SFC` immediately
- * below — the same two strings, over a template-only source. The `v-on`
- * object form is covered Rust-side in crates/verter_compiler/src/ide/template/
- * tests.rs: `v_on_object_spread_handler_maps_to_source` asserts the `{...{`
- * spread emission and its source mapping, and
- * `v_on_object_shorthand_emits_value_only` asserts the key rewrite itself
- * (`v-on="{ click }"` → `onClick: __props.click`). So what is genuinely
- * dormant is not the emitted shape but the TYPE-CHECK of it.
- *
- * Un-skipping needs the harness resynced with the compiler constants, which is
- * not a one-line change: declaring `vue/jsx-runtime` moves JSX element
- * resolution off `JSX_GLOBAL_STUB`'s global namespace and onto that module, so
- * `IntrinsicElementAttributes` has to move with it for the whole file. That is
- * a harness change, not a stub top-up, and it is deliberately not made here.
- *
- * What still covers this ground: the compiler's own IDE-codegen suites in
- * crates/verter_compiler/src/ide/, including the checked-in
- * `template/fixtures/*.tsx.golden` files, which are generated from the real
- * constants rather than a hand-copied mirror.
- */
 describe("generated TSX TypeScript semantics", () => {
-  it.skip("type-checks v-on object syntax after key rewrite", async () => {
+  it("type-checks v-on object syntax after key rewrite", async () => {
     const source = `<script setup lang="ts">
 </script>
 <template>
@@ -833,8 +732,7 @@ describe("generated TSX TypeScript semantics", () => {
     expect(messages.some((message) => message.includes("notExistingMethod"))).toBe(true);
   });
 
-  // Skipped for the stub drift described above this describe block.
-  it.skip("type-checks inline $event handlers with the correct event type", async () => {
+  it("type-checks inline $event handlers with the correct event type", async () => {
     const source = `<script setup lang="ts">
 </script>
 <template>
