@@ -31,13 +31,15 @@ const BARREL_EXPORTS_TEST_IDS = [
 ] as const;
 
 /** CI requires the typed surface. An explicit suite selection also verifies its complete inventory. */
-export function selectBarrelSuite(only?: string) {
+export function selectBarrelSuite(only?: string, { mixedFixtures = false } = {}) {
   const suites = [
     { glob: BARREL_REGRESSION_SUITE_GLOB, testIds: BARREL_REGRESSION_TEST_IDS },
     { glob: BARREL_EXPORTS_SUITE_GLOB, testIds: BARREL_EXPORTS_TEST_IDS },
   ];
   if (!only) return suites[0];
   const matches = suites.filter(({ glob }) => (glob + ".js").includes(only));
+  // A matrix-wide filter only overrides the default when it selects a specific barrel suite.
+  if (mixedFixtures && matches.length !== 1) return suites[0];
   if (matches.length !== 1) throw new Error("Select one barrel fixture suite: " + only);
   return matches[0];
 }

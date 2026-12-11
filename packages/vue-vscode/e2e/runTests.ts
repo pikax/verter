@@ -405,10 +405,14 @@ async function main() {
   let totalSkippedProductGaps = 0;
   let totalFailingCanaries = 0;
 
+  const includesOtherFixtures = routesToRun.some((route) => route.fixture !== "barrel-exports");
   for (const [index, route] of routesToRun.entries()) {
     const { fixture, typeProvider } = route;
     const routeLabel = e2eRouteLabel(route);
-    const barrelSuite = fixture === "barrel-exports" ? selectBarrelSuite(onlyPattern) : undefined;
+    const barrelSuite =
+      fixture === "barrel-exports"
+        ? selectBarrelSuite(onlyPattern, { mixedFixtures: includesOtherFixtures })
+        : undefined;
     // The product keeps Verter-native semantic enrichment and hover contribution
     // off by default. Parity fixtures exercise those opt-in surfaces wholesale, so
     // their BASELINE is that profile; every other fixture baselines on the shipped
