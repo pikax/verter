@@ -79,6 +79,9 @@ suite("Barrel exports", function () {
       targets.includes(component.toString()),
       `expected ${component.fsPath}, got ${targets}`,
     );
+    for (const target of targets) {
+      assert.doesNotMatch(vscode.Uri.parse(target).path, /\.vue\.(?:d\.ts|tsx?)$/);
+    }
   });
 
   test("revealing the barrel export opens the authored component", async function () {

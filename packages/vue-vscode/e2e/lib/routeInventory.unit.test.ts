@@ -304,6 +304,8 @@ describe("VS Code E2E route inventory", () => {
     expect(exports.glob).toBe("barrel-exports.test");
     expect(exports.testIds).toContain("revealing the barrel export opens the authored component");
     expect(() => selectBarrelSuite("unrelated")).toThrow();
+    expect(selectBarrelSuite("completion.test", { mixedFixtures: true })).toEqual(required);
+    expect(selectBarrelSuite(".test", { mixedFixtures: true })).toEqual(required);
   });
 
   it("retains the explicit editor-owned acceptance routes without inventing managed coverage", () => {
