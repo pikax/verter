@@ -941,7 +941,8 @@ jobs:
           test "$(grep -cE '^test result: ok\. [1-9][0-9]* passed' "$log")" -eq 2
       - name: Compiler and live oracle tests on oracle-only changes
         if: needs.detect-changes.outputs.rust != 'true'
-        run: cargo test -p verter_compiler --features svelte-oracle -- --skip ::nightly_scale::
+        run: |
+          cargo test -p verter_compiler --features svelte-oracle -- --skip ::nightly_scale::
 
   svelte-conformance:
     name: Svelte CSS Conformance (manifest + goldens drift)
