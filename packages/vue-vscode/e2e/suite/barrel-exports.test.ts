@@ -33,11 +33,7 @@ suite("Barrel exports", function () {
     return pos;
   }
 
-  async function expectComponentDefinition(
-    doc: vscode.TextDocument,
-    needle: string,
-    offset: number,
-  ) {
+  async function definitionUris(doc: vscode.TextDocument, needle: string, offset: number) {
     const pos = position(doc, needle, offset);
     const locations = await pollUntilWithin(
       `definition of ${needle} in ${doc.fileName}`,
@@ -45,10 +41,7 @@ suite("Barrel exports", function () {
       (results) => results.length > 0,
       pollBudget("barrelDefinitionSettle"),
     );
-    assert.ok(
-      locations.some((location) => location.uri.toString() === component.toString()),
-      `expected ${component.fsPath}, got ${locations.map((location) => location.uri.fsPath).join(", ")}`,
-    );
+    return locations.map((location) => location.uri.toString());
   }
 
   test("barrel imports and component props type-check", async function () {
@@ -71,15 +64,21 @@ suite("Barrel exports", function () {
   });
 
   test("the barrel module specifier opens the authored component definition", async function () {
-    await expectComponentDefinition(barrel, "./Overlay.vue", 2);
+    const targets = await definitionUris(barrel, "./Overlay.vue", 2);
+    assert.equal(targets[0], component.toString());
   });
 
   test("the barrel export name resolves to the authored component", async function () {
-    await expectComponentDefinition(barrel, "as Overlay", 3);
+    const targets = await definitionUris(barrel, "as Overlay", 3);
+    assert.equal(targets[0], component.toString());
   });
 
   test("the imported component binding resolves to the authored component", async function () {
-    await expectComponentDefinition(app, "{ Overlay, Button }", 2);
+    const targets = await definitionUris(app, "{ Overlay, Button }", 2);
+    assert.ok(
+      targets.includes(component.toString()),
+      `expected ${component.fsPath}, got ${targets}`,
+    );
   });
 
   test("revealing the barrel export opens the authored component", async function () {
