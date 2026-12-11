@@ -2,5 +2,11 @@
   "disposition": "accepted",
   "official_code": "",
   "core": false,
-  "axis": "style_body"
+  "axis": "style_body",
+  "aliases": [
+    {
+      "name": "158_nth_of_of_selector_2n_plus1",
+      "axis": "nth_of"
+    }
+  ]
 }

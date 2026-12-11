@@ -2,5 +2,11 @@
   "disposition": "rejected",
   "official_code": "expected_token",
   "core": false,
-  "axis": "style_body"
+  "axis": "style_body",
+  "aliases": [
+    {
+      "name": "175_read_style_single_expected_token_unterminated_block_comment",
+      "axis": "read_style"
+    }
+  ]
 }

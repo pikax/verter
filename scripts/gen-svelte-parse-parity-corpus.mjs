@@ -938,30 +938,13 @@ function officialDisposition(compiler, source, filename) {
 // Corpus build (path -> content map) + manifest
 // ---------------------------------------------------------------------------
 
-function metadataJson(meta) {
-  // A flat object the Rust gate reads without a JSON crate, 2-space indented + trailing
-  // newline (matching the reject-corpus + generated-golden conventions). `core` (the
-  // §1.2-core surface classification) is a boolean the gate uses to assert an
-  // ACCEPTED-core fixture emits a `Main` while an ACCEPTED non-core one fails closed as
-  // an unsupported feature. `axis` is the finite-axis tag the coverage gate keys on.
-  return `${JSON.stringify(
-    {
-      disposition: meta.disposition,
-      official_code: meta.official_code,
-      core: meta.core,
-      axis: meta.axis,
-    },
-    null,
-    2,
-  )}\n`;
-}
-
 function buildCorpus(compiler) {
   const cases = fixtureCases();
   // Stable basenames: `<NNN>_<axis>_<slug>` (zero-padded ordinal keeps file order
   // deterministic regardless of the per-axis grouping).
   const files = new Map();
   const manifest = [];
+  const fixtures = new Map();
   let ordinal = 0;
   // Guard against a duplicate (axis, slug) collision producing a non-unique basename.
   const seen = new Set();
@@ -980,10 +963,26 @@ function buildCorpus(compiler) {
     // oracle-derived field — it rides alongside the pinned-compiler disposition. `axis` is
     // carried into the metadata so the Rust coverage gate can assert per-axis presence.
     const meta = { ...disposition, core: c.core, axis: c.axis };
-    files.set(join(PARSE_PARITY_DIR, `${name}.svelte`), c.source);
-    files.set(join(PARSE_PARITY_DIR, `${name}.json`), metadataJson(meta));
+    // The pinned compiler sees the logical filename before sharing is considered.
+    // Only identical source and expectations can share one physical fixture.
+    const fixtureKey = JSON.stringify([
+      c.source,
+      c.core,
+      disposition.disposition,
+      disposition.official_code,
+    ]);
+    const fixture = fixtures.get(fixtureKey);
+    if (fixture) {
+      (fixture.meta.aliases ??= []).push({ name, axis: c.axis });
+    } else {
+      fixtures.set(fixtureKey, { name, source: c.source, meta });
+    }
     manifest.push({ name, ...meta });
     axisRowCounts.set(c.axis, (axisRowCounts.get(c.axis) ?? 0) + 1);
+  }
+  for (const { name, source, meta } of fixtures.values()) {
+    files.set(join(PARSE_PARITY_DIR, `${name}.svelte`), source);
+    files.set(join(PARSE_PARITY_DIR, `${name}.json`), `${JSON.stringify(meta, null, 2)}\n`);
   }
   // COVERAGE GATE: every REQUIRED finite axis must contribute ≥1 row, so a dropped enumerator
   // (the corpus silently losing a finite axis) fails generation HARD — the corpus is only a real
@@ -1041,7 +1040,7 @@ function writeMode(compiler) {
     writeFileSync(path, content);
   }
   console.log(
-    `gen-svelte-parse-parity-corpus: wrote ${total} fixture(s) (${accepted} accepted, ` +
+    `gen-svelte-parse-parity-corpus: wrote ${total} logical row(s) (${accepted} accepted, ` +
       `${rejected} rejected) from svelte@${SVELTE_ORACLE_VERSION} into ` +
       `${relative(REPO_ROOT, PARSE_PARITY_DIR)}`,
   );
@@ -1076,7 +1075,7 @@ function checkMode(compiler) {
     process.exit(1);
   }
   console.log(
-    `gen-svelte-parse-parity-corpus --check: ${total} fixture(s) in sync with ` +
+    `gen-svelte-parse-parity-corpus --check: ${total} logical row(s) in sync with ` +
       `svelte@${SVELTE_ORACLE_VERSION}.`,
   );
 }

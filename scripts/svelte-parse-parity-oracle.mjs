@@ -1,7 +1,7 @@
 /**
  * The PARSER-STRICTNESS PARITY freshness oracle.
  *
- * Compiles every committed parse-parity `.svelte` fixture under
+ * Compiles every committed parse-parity row under
  * `crates/verter_compiler/tests/svelte_oracle_corpus/parse_parity/` through the PINNED
  * official `svelte@5.56.10` compiler (client backend) and emits a JSON map
  * `{ "<fixture-basename>": "<official-error-code>" | "ACCEPT" }` on stdout.
@@ -49,7 +49,10 @@ function main() {
   for (const file of entries) {
     const base = file.slice(0, -".svelte".length);
     const source = readFileSync(join(PARSE_PARITY_DIR, file), "utf8");
-    out[base] = officialOutcome(compiler, source, file);
+    const metadata = JSON.parse(readFileSync(join(PARSE_PARITY_DIR, `${base}.json`), "utf8"));
+    for (const name of [base, ...(metadata.aliases ?? []).map((alias) => alias.name)]) {
+      out[name] = officialOutcome(compiler, source, `${name}.svelte`);
+    }
   }
   process.stdout.write(JSON.stringify(out, null, 2) + "\n");
 }
