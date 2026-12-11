@@ -30,13 +30,33 @@ test.describe("Import map", () => {
     expect(content).toContain("cdn.jsdelivr.net");
   });
 
-  test("invalid JSON in import map does not crash the app", async ({ page }) => {
-    // Just verify the app is still functional after any import map interaction
-    const appTab = page.locator(".file-selector .tab", { hasText: "App.vue" });
-    await expect(appTab).toBeVisible({ timeout: 5000 });
+  test("invalid import map JSON preserves the preview map and accepts the next valid edit", async ({
+    page,
+  }) => {
+    await page.locator(".import-map-tab").click();
+    const editor = page.locator(".editor-container .monaco-editor");
+    const lines = editor.locator(".view-lines");
+    await expect(lines).toContainText("cdn.jsdelivr.net");
 
-    // App should still be responsive
-    await appTab.click();
-    await page.waitForTimeout(300);
+    const previewMap = page
+      .frameLocator("iframe.preview-iframe")
+      .locator('script[type="importmap"]');
+    const original = await previewMap.textContent();
+    expect(original).toBeTruthy();
+
+    await editor.click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.press("Backspace");
+    await page.keyboard.insertText("invalid-json");
+    await expect(lines).toHaveText("invalid-json");
+    await expect.poll(() => previewMap.textContent()).toBe(original);
+
+    const valid = JSON.parse(original!);
+    valid.imports["recovered-module"] = "./recovered-module.js";
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.press("Backspace");
+    // Whitespace keeps Monaco from auto-closing a delimiter during text insertion.
+    await page.keyboard.insertText(" " + JSON.stringify(valid) + " ");
+    await expect.poll(() => previewMap.textContent()).toBe(JSON.stringify(valid));
   });
 });
