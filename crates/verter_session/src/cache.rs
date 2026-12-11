@@ -1,4 +1,4 @@
-//! Virtual node diffing, compile slot invalidation, and LRU profile eviction.
+//! Virtual node diffing and compile slot invalidation.
 
 use std::collections::BTreeSet;
 

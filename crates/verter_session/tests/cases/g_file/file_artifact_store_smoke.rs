@@ -62,17 +62,13 @@ fn file_artifacts_carry_indexed_facts_augmentations() {
     let payload = make_artifacts(0xcc);
     store.insert_artifacts(key.clone(), payload);
     let got = store.get_artifacts(&key).expect("entry MUST exist");
-    // Every FileArtifacts has its sub-fields wired (facts, augmentations,
-    // plus parse_stable_hash) along with the canonical IndexedReady.
+    // The stored payload carries the canonical IndexedReady, facts, and augmentations.
     assert_eq!(got.indexed.whole_hash, [0xccu8; 16]);
     let _facts: &verter_session::file_artifact_store::FileFacts = &got.facts;
     assert!(
         got.augmentations.is_empty(),
         "augmentations are empty for this fixture"
     );
-    // parse_stable_hash is deterministic (the same payload twice produces
-    // the same hash).
-    assert_eq!(got.parse_stable_hash, got.parse_stable_hash);
 }
 
 #[test]

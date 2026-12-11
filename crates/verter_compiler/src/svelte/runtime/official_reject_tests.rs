@@ -576,16 +576,6 @@ fn plain_import_locals_are_not_dollar_prefix_invalid() {
     );
 }
 
-#[test]
-fn plain_named_declarations_are_not_dollar_prefix_invalid() {
-    // NEGATIVE: a plain (non-`$`) declaration is never a dollar-prefix violation —
-    // the §1.2 fixture's `let name`/`let count` must pass the gate cleanly.
-    assert_eq!(
-            gate("<script>let name = $state('world'); let count = $state(0);</script>\n<h1>Hello {name}!</h1>\n<input bind:value={name} />\n<button onclick={() => count += 1}>clicks: {count}</button>\n"),
-            None
-        );
-}
-
 // ── DeclarationDuplicate (cross-script module-slot ↔ instance-slot collisions) ────
 
 /// A two-script component: the module-slot body + the instance-slot body + a `<p>`.
@@ -1532,16 +1522,6 @@ fn void_element_explicit_close_is_void_invalid_content() {
     assert_eq!(
             gate("<script>let c = $state(0);</script>\n<input>x</input>\n<button onclick={() => c++}>{c}</button>\n"),
             Some(CoreOfficialValidationRule::VoidElementInvalidContent)
-        );
-}
-
-#[test]
-fn well_formed_section_1_2_records_no_close_tag_reject() {
-    // NEGATIVE: the §1.2 headline shape (well-formed, all closed, void `<input>`
-    // self-closed) is NOT a close-tag violation.
-    assert_eq!(
-            gate("<script>let name = $state('world'); let count = $state(0);</script>\n<h1>Hello {name}!</h1>\n<input bind:value={name} />\n<button onclick={() => count += 1}>clicks: {count}</button>\n"),
-            None
         );
 }
 

@@ -635,6 +635,7 @@ pub struct VerterHost {
     /// Host-scoped authority with no equivalent in `ProjectTypeStore`.
     pub(crate) alias_to_canonical: Shared<FxHashMap<String, String>>,
     pub(crate) tick: std::sync::atomic::AtomicU64,
+    pub(crate) profile_access_clock: std::sync::atomic::AtomicU64,
     /// Coarse semantic mutation epoch used for snapshot-coherent resolver views.
     ///
     /// Unlike `tick`, which tracks compile/access recency, this counter only

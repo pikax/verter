@@ -799,63 +799,143 @@ fn invalidate_nodes_removes_last_good() {
 }
 
 #[test]
-fn profile_cap_evicts_oldest_profiles() {
+fn profile_cap_evicts_least_recently_served_profile() {
     let host = VerterHost::new_standalone(HostConfig {
         max_profiles_per_file: 2,
         ..HostConfig::default()
     });
-    let src = "<script setup>const n = 1</script><template><div>{{n}}</div></template>";
-    let _ = upsert_vue(&host, "Comp.vue", src);
-
-    let p1 = CompileProfile {
+    let id = "Comp.vue";
+    let _ = upsert_vue(&host, id, "<template><div /></template>");
+    let vite = CompileProfile {
         hmr_strategy: HmrStrategy::Vite,
         ..CompileProfile::default()
     };
-    let p2 = CompileProfile {
+    let webpack = CompileProfile {
         hmr_strategy: HmrStrategy::Webpack,
         ..CompileProfile::default()
     };
-    let p3 = CompileProfile {
+    let production = CompileProfile {
         is_production: true,
         ..CompileProfile::default()
     };
-
-    let _ = host
-        .get_virtual_file(VirtualQuery {
-            raw_id: Some("Comp.vue".to_string()),
+    let cache_hit = |profile: &CompileProfile| {
+        host.get_virtual_file(VirtualQuery {
+            raw_id: Some(id.to_string()),
             canonical_id: None,
             node_kind: None,
-            compile_profile: p1.clone(),
+            compile_profile: profile.clone(),
         })
-        .unwrap();
+        .unwrap()
+        .cache_hit
+    };
 
-    let _ = host
-        .get_virtual_file(VirtualQuery {
-            raw_id: Some("Comp.vue".to_string()),
-            canonical_id: None,
-            node_kind: None,
-            compile_profile: p2.clone(),
-        })
-        .unwrap();
+    assert!(!cache_hit(&vite));
+    assert!(!cache_hit(&webpack));
+    assert!(cache_hit(&vite));
+    assert!(!cache_hit(&production));
+    assert!(
+        cache_hit(&vite),
+        "the recent hit must keep this profile resident"
+    );
+    assert!(
+        host.scheduler_artifact_outputs(id, crate::hash::compile_profile_hash(&webpack))
+            .is_none(),
+        "the evicted output must also leave the scheduler"
+    );
+    assert!(
+        !cache_hit(&webpack),
+        "the least recently served profile must recompile"
+    );
+}
 
-    let _ = host
-        .get_virtual_file(VirtualQuery {
-            raw_id: Some("Comp.vue".to_string()),
-            canonical_id: None,
-            node_kind: None,
-            compile_profile: p3.clone(),
-        })
-        .unwrap();
+#[test]
+fn zero_profile_cap_keeps_one_output_across_source_edits() {
+    let host = VerterHost::new_standalone(HostConfig {
+        max_profiles_per_file: 0,
+        ..HostConfig::default()
+    });
+    let id = "/Edited.vue";
+    let first = CompileProfile::default();
+    let second = CompileProfile {
+        is_production: true,
+        ..CompileProfile::default()
+    };
+    let artifact = |profile: &CompileProfile| {
+        host.scheduler()
+            .try_get_last_known_good(id, crate::hash::compile_profile_hash(profile))
+    };
 
-    let result = host
-        .get_virtual_file(VirtualQuery {
-            raw_id: Some("Comp.vue".to_string()),
-            canonical_id: None,
-            node_kind: None,
-            compile_profile: p3,
-        })
-        .unwrap();
-    assert!(!result.code.is_empty());
+    let _ = upsert_vue(&host, id, "<template><div /></template>");
+    host.ensure_compiled(id, &first).unwrap();
+    assert!(host.compile_slot_is_warm(id, &first));
+    assert!(artifact(&first).is_some());
+
+    let _ = upsert_vue(&host, id, "<template><span /></template>");
+    host.ensure_compiled(id, &second).unwrap();
+    assert!(host.compile_slot_is_warm(id, &second));
+    assert!(artifact(&second).is_some());
+    assert!(artifact(&first).is_none());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn profile_cap_counts_cached_refusals_and_preserves_recency_across_edits() {
+    let host = VerterHost::new_standalone(HostConfig {
+        max_profiles_per_file: 2,
+        ..HostConfig::default()
+    });
+    let id = "/Edited.svelte";
+    let upsert = |source: &str| {
+        let _ = host
+            .upsert(UpsertRequest {
+                canonical_id: Some(id.to_string()),
+                input_id: id.to_string(),
+                source: Arc::from(source),
+                file_language: FileLanguage::svelte(),
+                aliases: Vec::new(),
+            })
+            .unwrap();
+    };
+    let mut profiles =
+        [HmrStrategy::Vite, HmrStrategy::Webpack].map(|hmr_strategy| CompileProfile {
+            hmr_strategy,
+            target: CompileTarget::BUNDLER | CompileTarget::IDE,
+            ..CompileProfile::default()
+        });
+    // Both fallbacks have the same source generation. Touch the lower hash
+    // last so ordering tied generations by hash would drop the wrong one.
+    profiles.sort_by_key(crate::hash::compile_profile_hash);
+    let [recent, oldest] = &profiles;
+    let refused = CompileProfile {
+        is_production: true,
+        ..recent.clone()
+    };
+    let fallback = |profile: &CompileProfile| {
+        host.scheduler()
+            .try_get_last_known_good(id, crate::hash::compile_profile_hash(profile))
+    };
+
+    upsert("<p>hi</p>");
+    host.ensure_compiled(id, recent).unwrap();
+    host.ensure_compiled(id, oldest).unwrap();
+    host.ensure_compiled(id, recent).unwrap();
+    assert!(fallback(recent).is_some());
+    assert!(fallback(oldest).is_some());
+
+    upsert("<svelte:fragment>hi</svelte:fragment>");
+    assert!(matches!(
+        host.ensure_compiled(id, &refused),
+        Err(HostError::RuntimeSurfaceRefused { .. })
+    ));
+    assert!(host.compile_slot_is_warm(id, &refused));
+    assert!(
+        fallback(recent).is_some(),
+        "keep the most recently served fallback"
+    );
+    assert!(
+        fallback(oldest).is_none(),
+        "the cached refusal consumes one of the two profile slots"
+    );
 }
 
 /// @ai-generated - Relative imports auto-register in dependency graph

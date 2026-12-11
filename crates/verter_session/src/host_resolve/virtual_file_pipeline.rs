@@ -31,6 +31,7 @@ use super::compile_request_build::{
 };
 use super::native_host_binding::BoundNativeHostRequest;
 use super::vue_script_extract::template_converter_inputs;
+use crate::compile_output_node::{CompileOutputNodeFactValidatedSession, SessionProfileBudget};
 use crate::hash::compile_profile_hash;
 use crate::id::{parse_raw_id, render_resolved_ids, render_single_id};
 use crate::typeinfo::vue_macro_codegen::VueMacroCodegenDemand;
@@ -524,6 +525,11 @@ struct CompileTierPrefetchObservation {
 }
 
 impl VerterHost {
+    fn next_profile_access_tick(&self) -> u64 {
+        self.profile_access_clock
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Resolve a raw import identifier (bundler query string or LSP `._VERTER_.` format)
     /// to its canonical ID, virtual node kind, request facets, and rendered bundler/LSP IDs.
     ///
@@ -936,6 +942,11 @@ impl VerterHost {
                         },
                         |current_view, sig| self.compile_slot_facts_validate(current_view, sig),
                     ) {
+                        CompileOutputNodeFactValidatedSession::record_serve(
+                            &cc,
+                            profile_hash,
+                            self.next_profile_access_tick(),
+                        );
                         // The warm answer is the CACHED TERMINAL ARM, not the
                         // mere existence of a validated slot. A cached refusal
                         // is the final answer for this identity, so it must be
@@ -1696,6 +1707,15 @@ impl VerterHost {
                         downgrade_reason: classification.first_downgrade_reason(),
                     };
                     if Self::compile_serve_satisfies_demand(&serve, &demand) {
+                        if let (CompileCacheMode::Session, Some(cc)) =
+                            (actual_mode, cc_ref.as_ref())
+                        {
+                            CompileOutputNodeFactValidatedSession::record_serve(
+                                cc,
+                                profile_hash,
+                                self.next_profile_access_tick(),
+                            );
+                        }
                         return Ok(serve);
                     }
                 }
@@ -2018,7 +2038,7 @@ impl VerterHost {
             }
         }
 
-        let last_tick = self.tick.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.tick.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
         // The freshly compiled value, shared by the Session and Content
         // publish paths. Stateless drops it after returning the response.
@@ -2154,9 +2174,45 @@ impl VerterHost {
                     // Artifact DAG identities, but this crate never submits a
                     // `TaskKind::Artifact`, and the no-publish branch is already
                     // a reachable terminal outcome of this exact site.
-                    let is_cacheable = if let Some(mut cc) =
-                        self.compile_cache().get_mut(&canonical_id)
-                    {
+                    let max_profiles = self.config.max_profiles_per_file.max(1);
+                    let access_tick = Arc::<std::sync::atomic::AtomicU64>::default();
+                    let (is_cacheable, evicted_profile) = loop {
+                        let Some(read_state) = self.compile_cache().get(&canonical_id) else {
+                            break (false, None);
+                        };
+                        let residents = read_state.profiles_after_admission(profile_hash);
+                        drop(read_state);
+                        let historical_victim = self
+                            .scheduler
+                            .historical_artifacts_over_capacity(
+                                &source_witness,
+                                &residents,
+                                max_profiles,
+                            )
+                            .iter()
+                            .filter_map(|snap| {
+                                let data =
+                                    snap.downcast_data::<crate::host_executor::HostArtifactData>()?;
+                                Some((
+                                    data.last_access_tick
+                                        .load(std::sync::atomic::Ordering::Relaxed),
+                                    snap.profile_hash,
+                                ))
+                            })
+                            .min();
+                        let Some(mut cc) = self.compile_cache().get_mut(&canonical_id) else {
+                            break (false, None);
+                        };
+                        // Explicit invalidation can clear slots without the publication
+                        // fence. Retry the historical lookup if the resident set changed
+                        // while the scheduler was inspected outside the host cache lock.
+                        if cc.profiles_after_admission(profile_hash) != residents {
+                            continue;
+                        }
+                        access_tick.store(
+                            self.next_profile_access_tick(),
+                            std::sync::atomic::Ordering::Relaxed,
+                        );
                         let account = self.project_type_store.retention_store_account();
                         let session_node =
                             crate::compile_output_node::CompileOutputNodeFactValidatedSession::with_retention_account(
@@ -2167,7 +2223,11 @@ impl VerterHost {
                             profile_hash,
                             admission,
                             compile_output_value,
-                            last_tick,
+                            SessionProfileBudget {
+                                limit: max_profiles,
+                                last_access_tick: Arc::clone(&access_tick),
+                                historical_victim,
+                            },
                         );
                         // The IDE surface a refused retention still owes its
                         // readers stays with the document, charged to them; any
@@ -2183,10 +2243,19 @@ impl VerterHost {
                             }
                             _ => cc.forget_unretained_ide(profile_hash),
                         }
-                        outcome == crate::compile_output_node::SessionPublishOutcome::Admitted
-                    } else {
-                        false
+                        break match outcome {
+                            crate::compile_output_node::SessionPublishOutcome::Admitted {
+                                evicted_profile,
+                            } => (true, evicted_profile),
+                            crate::compile_output_node::SessionPublishOutcome::Refused(_) => {
+                                (false, None)
+                            }
+                        };
                     };
+                    if let Some(evicted) = evicted_profile {
+                        self.scheduler
+                            .remove_artifact_not_newer_than(&source_witness, evicted);
+                    }
                     let commits_artifact = is_cacheable
                         && matches!(compiled_products, CompiledProducts::Produced { .. });
 
@@ -2246,6 +2315,7 @@ impl VerterHost {
                                 &source_witness,
                                 profile_hash,
                                 Arc::new(crate::host_executor::HostArtifactData {
+                                    last_access_tick: access_tick,
                                     outputs: outputs.clone(),
                                     diagnostics: diagnostics.clone(),
                                 }),
@@ -2472,6 +2542,11 @@ impl VerterHost {
         let cc = self.compile_cache().get(&canonical)?;
         let session_node = crate::compile_output_node::CompileOutputNodeFactValidatedSession::new();
         if let Some(tsx) = session_node.peek_tsx(&cc, profile_hash) {
+            CompileOutputNodeFactValidatedSession::record_serve(
+                &cc,
+                profile_hash,
+                self.next_profile_access_tick(),
+            );
             return Some(IdeResponse::from_cached(&tsx));
         }
         // No slot retains this profile's output — the account refused to —

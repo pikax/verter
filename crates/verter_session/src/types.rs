@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use verter_execution::pool_size::PoolSize;
 use verter_session_query::analysis::types::Hash16;
@@ -462,8 +463,8 @@ pub struct HostConfig {
     pub compile_error_policy: CompileErrorPolicy,
     /// URI scheme prefix for LSP virtual file IDs (e.g. `"verter-virtual"`).
     pub lsp_scheme: String,
-    /// Maximum number of compile profiles cached per file. Excess profiles
-    /// are evicted LRU by `last_access_tick`.
+    /// Maximum resident session compile profiles per file (minimum one).
+    /// Serving a profile refreshes its least-recently-used position.
     pub max_profiles_per_file: usize,
     /// Extensions to try when matching extensionless import specifiers
     /// (e.g. `import './types'`) against canonical IDs with extensions
@@ -3527,8 +3528,7 @@ pub(crate) struct CompileSlot {
     /// self-charged allocation every warm hit shares.
     pub(crate) products: verter_retention::heap_size::OwnedTree<CompileProducts>,
     pub(crate) diagnostics: DiagnosticsSnapshot,
-    #[allow(dead_code)]
-    pub(crate) last_access_tick: u64,
+    pub(crate) last_access_tick: Arc<AtomicU64>,
     /// R3/R26/R28 cold-compute fact signature. Accumulated by the
     /// `with_fact_tracer` scope wrapping the compile cold-compute
     /// pass; every per-`Member`, per-`MemberPresence`,
@@ -3589,7 +3589,7 @@ impl CompileSlotFixture {
             css_hash_override: value.css_hash_override,
             products: value.products,
             diagnostics: value.diagnostics,
-            last_access_tick: self.last_access_tick,
+            last_access_tick: Arc::new(self.last_access_tick.into()),
             fact_dep_signature: self.fact_dep_signature,
             _retention: Arc::new(retention),
         }
@@ -3764,8 +3764,37 @@ impl ProfileState {
     /// from the typed compile-output node's `publish` method, which
     /// gates admission on a `Cacheable` [`SignatureAdmission`]
     /// carrier.
-    pub(crate) fn compile_slot_insert_for_node(&mut self, profile_hash: u64, slot: CompileSlot) {
+    pub(crate) fn compile_slot_insert_for_node(
+        &mut self,
+        profile_hash: u64,
+        slot: CompileSlot,
+        max_profiles: usize,
+        historical_victim: Option<(u64, u64)>,
+    ) -> Option<u64> {
         self.compile_slots.insert(profile_hash, slot);
+        if historical_victim.is_none() && self.compile_slots.len() <= max_profiles.max(1) {
+            return None;
+        }
+        let oldest = self
+            .compile_slots
+            .iter()
+            .map(|(&hash, slot)| (slot.last_access_tick.load(Ordering::Relaxed), hash))
+            .chain(historical_victim)
+            .min()
+            .map(|(_, hash)| hash)
+            .expect("an over-capacity slot map has an entry");
+        self.compile_slots.remove(&oldest);
+        Some(oldest)
+    }
+
+    /// Profiles that a successful admission would leave resident before eviction.
+    pub(crate) fn profiles_after_admission(&self, incoming: u64) -> smallvec::SmallVec<[u64; 8]> {
+        let mut hashes: smallvec::SmallVec<[u64; 8]> = self.compile_slots.keys().copied().collect();
+        if !self.compile_slots.contains_key(&incoming) {
+            hashes.push(incoming);
+        }
+        hashes.sort_unstable();
+        hashes
     }
 
     /// Typed-node removal for the per-profile compile slot. Routed

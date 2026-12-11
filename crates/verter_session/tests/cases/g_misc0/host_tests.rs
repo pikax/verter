@@ -421,66 +421,6 @@ fn alias_resolution_maps_to_same_canonical() {
 }
 
 #[test]
-fn profile_cap_evicts_oldest_profiles() {
-    let host = VerterHost::new_standalone(HostConfig {
-        max_profiles_per_file: 2,
-        ..HostConfig::default()
-    });
-    let src = "<script setup>const n = 1</script><template><div>{{n}}</div></template>";
-    let _ = upsert_vue(&host, "Comp.vue", src);
-
-    let p1 = CompileProfile {
-        hmr_strategy: HmrStrategy::Vite,
-        ..CompileProfile::default()
-    };
-    let p2 = CompileProfile {
-        hmr_strategy: HmrStrategy::Webpack,
-        ..CompileProfile::default()
-    };
-    let p3 = CompileProfile {
-        is_production: true,
-        ..CompileProfile::default()
-    };
-
-    let _ = host
-        .get_virtual_file(VirtualQuery {
-            raw_id: Some("Comp.vue".to_string()),
-            canonical_id: None,
-            node_kind: None,
-            compile_profile: p1.clone(),
-        })
-        .unwrap();
-
-    let _ = host
-        .get_virtual_file(VirtualQuery {
-            raw_id: Some("Comp.vue".to_string()),
-            canonical_id: None,
-            node_kind: None,
-            compile_profile: p2.clone(),
-        })
-        .unwrap();
-
-    let _ = host
-        .get_virtual_file(VirtualQuery {
-            raw_id: Some("Comp.vue".to_string()),
-            canonical_id: None,
-            node_kind: None,
-            compile_profile: p3.clone(),
-        })
-        .unwrap();
-
-    let result = host
-        .get_virtual_file(VirtualQuery {
-            raw_id: Some("Comp.vue".to_string()),
-            canonical_id: None,
-            node_kind: None,
-            compile_profile: p3,
-        })
-        .unwrap();
-    assert!(!result.code.is_empty());
-}
-
-#[test]
 fn resolve_via_lsp_id_format() {
     let host = VerterHost::new_standalone(HostConfig::default());
     let src = "<script setup>const n = 1</script><template><div>{{n}}</div></template>";

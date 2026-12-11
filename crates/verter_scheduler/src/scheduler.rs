@@ -1985,6 +1985,35 @@ impl Scheduler {
         true
     }
 
+    /// Historical artifacts that exceed the space left by the sorted resident
+    /// profile hashes. Below the limit this takes no snapshot handles and
+    /// allocates nothing. Callers compare recency after scheduler locks drop.
+    pub fn historical_artifacts_over_capacity(
+        &self,
+        witness: &crate::node::SourceWitness,
+        residents: &[u64],
+        limit: usize,
+    ) -> Vec<Arc<ArtifactSnapshot>> {
+        let Some(node) = self.nodes.get(witness.canonical()).map(|r| Arc::clone(&r)) else {
+            return Vec::new();
+        };
+        let spare = limit.saturating_sub(residents.len());
+        if !node.carries_witness(witness) || node.artifacts.len() <= spare {
+            return Vec::new();
+        }
+        let historical = || {
+            node.artifacts
+                .iter()
+                .filter(|entry| residents.binary_search(entry.key()).is_err())
+        };
+        if historical().take(spare + 1).count() <= spare {
+            return Vec::new();
+        }
+        historical()
+            .map(|entry| Arc::clone(entry.value()))
+            .collect()
+    }
+
     /// Evict the artifact snapshot for `(witness.canonical(), profile_hash)`
     /// only when it belongs to the witnessed node object and is no newer
     /// than the witnessed generation.

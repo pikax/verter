@@ -11,28 +11,9 @@
 
 use crate::ast::types::{ChildrenMode, PropFlag, PropFlags};
 use crate::template::oxc::types::{ExpressionFlag, ExpressionFlags};
-#[cfg(test)]
-use crate::template::vue_syntax::{camelize, format_event_handler_key_into};
 
 use super::super::shared::helpers;
 use super::super::shared::inline_style::parse_style_declarations;
-
-// ======================== String transformation ========================
-
-/// Convert an event argument name to a JS handler property key.
-///
-/// Applies Vue's event naming convention: `"on"` + capitalize-first + camelize.
-///
-/// - `"click"` → `"onClick"`
-/// - `"my-event"` → `"onMyEvent"`
-/// - `"update:modelValue"` → `"onUpdate:modelValue"`
-/// - `"keyup"` → `"onKeyup"`
-#[cfg(test)]
-pub fn format_event_handler_key(event_name: &str) -> String {
-    let mut result = String::with_capacity(event_name.len() + 2);
-    format_event_handler_key_into(&mut result, event_name);
-    result
-}
 
 // ======================== JS key validation ========================
 
@@ -187,88 +168,6 @@ pub fn compute_patch_flags(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // ==================== camelize ====================
-
-    #[test]
-    fn camelize_no_hyphens() {
-        assert_eq!(camelize("click"), "click");
-    }
-
-    #[test]
-    fn camelize_single_hyphen() {
-        assert_eq!(camelize("my-event"), "myEvent");
-    }
-
-    #[test]
-    fn camelize_multiple_hyphens() {
-        assert_eq!(camelize("foo-bar-baz"), "fooBarBaz");
-    }
-
-    #[test]
-    fn camelize_leading_hyphen() {
-        assert_eq!(camelize("-leading"), "Leading");
-    }
-
-    #[test]
-    fn camelize_trailing_hyphen() {
-        assert_eq!(camelize("trailing-"), "trailing");
-    }
-
-    #[test]
-    fn camelize_empty() {
-        assert_eq!(camelize(""), "");
-    }
-
-    #[test]
-    fn camelize_preserves_colons() {
-        assert_eq!(camelize("update:modelValue"), "update:modelValue");
-    }
-
-    // ==================== format_event_handler_key ====================
-
-    #[test]
-    fn event_key_click() {
-        assert_eq!(format_event_handler_key("click"), "onClick");
-    }
-
-    #[test]
-    fn event_key_hyphenated() {
-        assert_eq!(format_event_handler_key("my-event"), "onMyEvent");
-    }
-
-    #[test]
-    fn event_key_with_colon() {
-        assert_eq!(
-            format_event_handler_key("update:modelValue"),
-            "onUpdate:modelValue"
-        );
-    }
-
-    #[test]
-    fn event_key_keyup() {
-        assert_eq!(format_event_handler_key("keyup"), "onKeyup");
-    }
-
-    #[test]
-    fn event_key_empty() {
-        assert_eq!(format_event_handler_key(""), "on");
-    }
-
-    #[test]
-    fn event_key_multi_hyphen() {
-        assert_eq!(
-            format_event_handler_key("my-custom-event"),
-            "onMyCustomEvent"
-        );
-    }
-
-    #[test]
-    fn event_key_into_appends() {
-        let mut buf = String::from("prefix:");
-        format_event_handler_key_into(&mut buf, "click");
-        assert_eq!(buf, "prefix:onClick");
-    }
 
     // ==================== needs_quoted_key ====================
 
