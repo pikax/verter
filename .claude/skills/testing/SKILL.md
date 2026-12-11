@@ -245,6 +245,8 @@ Tests are evidence, not a quota. At preflight, map each changed contract to the 
 
 - Prefer an existing test, then extending or table-driving one existing test, before creating a new test or file.
 - Every proposed new test must name a plausible regression or contract boundary not already discriminated by the current suite.
+- When a helper moves, keep its behavioral cases with the new owner. Retain a caller-side case when it exercises behavior that caller adds.
+- For an editor or browser test, identify the routed fixture and the observable result that must fail when the feature disappears. For a test-runner guard, exercise the runner's actual output for each claimed disposition.
 - Existing behavioral coverage, compiler/type/capability enforcement, static validation, canonical gates, bounded inspection, and benchmarks are valid evidence when appropriate; record a terse rationale.
 - Do not add prose or formatting assertions unless those exact bytes are a public contract. Do not add implementation mirrors, duplicate permutations, or tests that merely restate the implementation.
 - Negative and mutation tests are reserved for plausible critical fail-closed/correctness boundaries or reproduced defects. They are not universal companions to positive tests.

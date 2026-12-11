@@ -11,7 +11,6 @@ import {
   assertNoIndependentMapGenerator,
   assertRustCases,
   cloneJson,
-  evaluateRejectTwins,
   evaluateStp10,
   loadStp10Product,
   productionOriginSource,
@@ -50,11 +49,6 @@ test("STP10-overlap/stale-map/synthetic dirty twins are rejected", () => {
   assert.equal(assertNoIndependentMapGenerator(productionOriginSource()).length, 0);
 });
 
-test("STP10 dirty twins for overlap, stale-map, synthetic, and independent maps are rejected", () => {
-  const errors = evaluateRejectTwins();
-  assert.equal(errors.length, 0, JSON.stringify(errors, null, 2));
-});
-
 test("STP10 evaluate joins rust roundtrip/role/overlap/stale/synthetic cases", async () => {
   const result = await evaluateStp10();
   assert.equal(result.errors.length, 0, JSON.stringify(result.errors, null, 2));
@@ -72,22 +66,27 @@ test("mandatory rust cases fail closed on zero-selection, ignored, and unrelated
     ok: true,
   });
   assert.ok(zero.length > 0, "zero-selection cargo ok must not pass");
-  const ignored = assertRustCases({
-    status: 0,
-    error: null,
-    stdout: [
-      "test framework_common::projection_plan::origin::tests::stp10_roundtrip_verbatim_unicode_and_crlf ... ok",
-      "test framework_common::projection_plan::origin::tests::stp10_role_view_property_and_binding_share_origin_not_symbol ... ok",
-      "test framework_common::projection_plan::origin::tests::stp10_overlap_rejects_overlapping_virtual_spans ... ok",
-      "test framework_common::projection_plan::origin::tests::stp10_stale_map_rejects_reused_pre_edit_positions ... ok",
-      "test result: ok. 4 passed; 0 failed",
-    ].join("\n"),
-    ok: true,
-  });
-  assert.ok(
-    ignored.some((row) => row.caseId === "STP10-synthetic"),
-    JSON.stringify(ignored),
-  );
+  const passedRows = [
+    "test framework_common::projection_plan::origin::tests::stp10_roundtrip_verbatim_unicode_and_crlf ... ok",
+    "test framework_common::projection_plan::origin::tests::stp10_role_view_property_and_binding_share_origin_not_symbol ... ok",
+    "test framework_common::projection_plan::origin::tests::stp10_overlap_rejects_overlapping_virtual_spans ... ok",
+    "test framework_common::projection_plan::origin::tests::stp10_stale_map_rejects_reused_pre_edit_positions ... ok",
+  ];
+  for (const remainingRows of [
+    ["test result: ok. 4 passed; 0 failed; 0 ignored"],
+    [
+      "test framework_common::projection_plan::origin::tests::stp10_synthetic_rejects_authored_location_without_preimage ... ignored",
+      "test result: ok. 4 passed; 0 failed; 1 ignored",
+    ],
+  ]) {
+    const stdout = [...passedRows, ...remainingRows].join("\n");
+    const errors = assertRustCases({ status: 0, error: null, stdout, ok: true });
+    assert.deepEqual(
+      errors.map((row) => row.caseId),
+      ["STP10-synthetic"],
+      stdout,
+    );
+  }
   const unrelated = assertRustCases({
     status: 0,
     error: null,

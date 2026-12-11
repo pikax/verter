@@ -19,7 +19,6 @@ import {
   assertRealmLeak,
   assertSvelteShape,
   assertTwoWayHoles,
-  evaluateRejectTwins,
   evaluateStp7,
   scanSharedOrigins,
   validateRealmClaim,
@@ -151,5 +150,4 @@ test("STP7-svelte-shape: the fixture component derives from the installed svelte
 test("STP7 evaluateStp7: clean twins plus reject dirty twins", async () => {
   const result = await evaluateStp7();
   assert.equal(result.errors.length, 0, JSON.stringify(result.errors, null, 2));
-  assert.equal(evaluateRejectTwins().length, 0);
 });

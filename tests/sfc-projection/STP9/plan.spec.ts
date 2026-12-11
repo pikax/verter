@@ -12,7 +12,6 @@ import {
   cratePathAllowed,
   cratePaths,
   cloneJson,
-  evaluateRejectTwins,
   evaluateStp9,
   loadStp9Product,
   productionPlanSource,
@@ -56,11 +55,6 @@ test("STP9-complete-cache: malformed syntax cannot warm a complete plan cache", 
   );
 });
 
-test("STP9 dirty twins for type-free and complete-cache are rejected", () => {
-  const errors = evaluateRejectTwins();
-  assert.equal(errors.length, 0, JSON.stringify(errors, null, 2));
-});
-
 test("STP9 evaluate joins rust identity/shadow/determinism cases", async () => {
   const result = await evaluateStp9();
   assert.equal(result.errors.length, 0, JSON.stringify(result.errors, null, 2));
@@ -78,22 +72,27 @@ test("mandatory rust cases fail closed on zero-selection, ignored, and unrelated
     ok: true,
   });
   assert.ok(zero.length > 0, "zero-selection cargo ok must not pass");
-  const ignored = assertRustCases({
-    status: 0,
-    error: null,
-    stdout: [
-      "test framework_common::projection_plan::tests::stp9_ids_comment_and_unrelated_sibling_preserve_use_identities ... ok",
-      "test framework_common::projection_plan::tests::stp9_shadow_nested_slot_and_loop_origins_are_distinct ... ok",
-      "test framework_common::projection_plan::tests::stp9_type_free_plan_module_does_not_call_typeinfo ... ok",
-      "test framework_common::projection_plan::tests::stp9_determinism_fresh_matches_incremental ... ok",
-      "test result: ok. 4 passed; 0 failed",
-    ].join("\n"),
-    ok: true,
-  });
-  assert.ok(
-    ignored.some((row) => row.caseId === "STP9-complete-cache"),
-    JSON.stringify(ignored),
-  );
+  const passedRows = [
+    "test framework_common::projection_plan::tests::stp9_ids_comment_and_unrelated_sibling_preserve_use_identities ... ok",
+    "test framework_common::projection_plan::tests::stp9_shadow_nested_slot_and_loop_origins_are_distinct ... ok",
+    "test framework_common::projection_plan::tests::stp9_type_free_plan_module_does_not_call_typeinfo ... ok",
+    "test framework_common::projection_plan::tests::stp9_determinism_fresh_matches_incremental ... ok",
+  ];
+  for (const remainingRows of [
+    ["test result: ok. 4 passed; 0 failed; 0 ignored"],
+    [
+      "test framework_common::projection_plan::tests::stp9_complete_cache_rejects_malformed_and_unknown_syntax ... ignored",
+      "test result: ok. 4 passed; 0 failed; 1 ignored",
+    ],
+  ]) {
+    const stdout = [...passedRows, ...remainingRows].join("\n");
+    const errors = assertRustCases({ status: 0, error: null, stdout, ok: true });
+    assert.deepEqual(
+      errors.map((row) => row.caseId),
+      ["STP9-complete-cache"],
+      stdout,
+    );
+  }
   const unrelated = assertRustCases({
     status: 0,
     error: null,

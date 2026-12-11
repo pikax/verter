@@ -1094,14 +1094,8 @@ jobs:
           path: packages/wasm
       - name: Playground tests
         run: pnpm --filter @verter/playground test
-      # MANDATORY wasm gate. `src/core/compiler.spec.ts` is the ONE playground
-      # spec that drives the built WASM host, so it is excluded from the
-      # package's artifact-independent default `test` script (root `pnpm test`
-      # and a plain dev checkout have no `packages/wasm/wasm/`, where 19 of its
-      # 41 running tests fail — 43 in the file, two of them `it.skip`). This
-      # job downloaded the artifact, so this step is that spec's ONLY
-      # enforcement point — same arrangement as `native-test`'s
-      # `@verter/component-meta test:native`.
+      # The compiler spec drives the built WASM host. The dedicated command
+      # below runs it against the artifact downloaded by this job.
       - name: Playground WASM compiler spec
         run: pnpm --filter @verter/playground test:wasm
       # Everything below builds the app. The .node is what `verter()` runs the

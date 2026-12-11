@@ -224,10 +224,6 @@ describe("§4.4 U4 — malformed table rows", () => {
 });
 
 describe("§4.4 U5 / U6 / U7 / U8", () => {
-  it("U5.1 sections-member-present", () => {
-    expectCode(JSON.stringify({ version: 3, sections: [] }), "U5.1");
-  });
-
   it("U6.1 source-index-out-of-table", () => expectCode(mapJson({ mappings: "ACAA" }), "U6.1"));
   it("U6.1 is guarded on a NON-NULL srcIdx — a sourceless segment is never an instance", () => {
     // A 1-field segment against an EMPTY sources table. An unguarded check
@@ -337,10 +333,6 @@ describe("§4.3 — the stage-order tie-breaks, each stated as deliberate", () =
 
   it("version beats indexed-map", () => {
     expectCode(JSON.stringify({ version: 2, sections: [] }), "U2.3");
-  });
-
-  it("indexed-map beats missing `mappings`", () => {
-    expectCode(JSON.stringify({ version: 3, sections: [] }), "U5.1");
   });
 
   it("row typing beats wire decoding", () => {

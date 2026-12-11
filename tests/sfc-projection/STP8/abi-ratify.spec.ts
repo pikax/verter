@@ -22,7 +22,6 @@ import {
   assertPredecessorJoins,
   assertRatifiedFixture,
   cloneJson,
-  evaluateRejectTwins,
   evaluateStp8,
   loadEngineMatrix,
   loadInferenceWitnessSelection,
@@ -389,8 +388,6 @@ test("STP8 fixture: one two-binder public constructor, merged witness, no callab
 });
 
 test("STP8 products, manifest pin, and reject twins all hold together", () => {
-  assert.equal(validateStp8Products().length, 0, JSON.stringify(validateStp8Products(), null, 2));
-  assert.equal(evaluateRejectTwins().length, 0, JSON.stringify(evaluateRejectTwins(), null, 2));
   const result = evaluateStp8();
   assert.equal(result.errors.length, 0, JSON.stringify(result.errors, null, 2));
   const manifest = JSON.parse(fs.readFileSync(path.join(HERE, "manifest.json"), "utf8"));
