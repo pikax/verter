@@ -38,8 +38,8 @@ export function selectBarrelSuite(only?: string, { mixedFixtures = false } = {})
   ];
   if (!only) return suites[0];
   const matches = suites.filter(({ glob }) => (glob + ".js").includes(only));
-  // A filter for a different fixture leaves the required barrel contract in the matrix.
-  if (mixedFixtures && matches.length === 0) return suites[0];
+  // A matrix-wide filter only overrides the default when it selects a specific barrel suite.
+  if (mixedFixtures && matches.length !== 1) return suites[0];
   if (matches.length !== 1) throw new Error("Select one barrel fixture suite: " + only);
   return matches[0];
 }
