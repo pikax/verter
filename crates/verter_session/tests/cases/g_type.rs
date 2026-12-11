@@ -4,6 +4,8 @@
 // fixture helper (no statics/atomics/OnceCell), so the per-entry scopes
 // stay disjoint and share no state. The "duplicate mod" the lint reports
 // is the intended layout, not an accident — keep the allow at every site.
+#[path = "component_meta_audit/ambient_lib_harness_tests.rs"]
+mod ambient_lib_harness_tests;
 #[path = "g_type/flow_return_audit_contract.rs"]
 // Reads optional audit capture: runs in the instrumentation lane.
 #[cfg(feature = "semantic-observe")]

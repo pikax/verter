@@ -2,5 +2,11 @@
   "disposition": "rejected",
   "official_code": "element_invalid_closing_tag",
   "core": false,
-  "axis": "options"
+  "axis": "options",
+  "aliases": [
+    {
+      "name": "218_options_ce_arb_stray_then_parse",
+      "axis": "options_ce"
+    }
+  ]
 }

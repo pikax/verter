@@ -235,6 +235,14 @@ test("the rust filter owns the files Rust tests read, and only those", () => {
   ]) {
     assert.equal(matchPathFilters([file]).hits.rust, false, file);
   }
+  for (const file of [
+    "crates/verter_compiler/src/svelte/runtime/component_scope_projection_conformance_tests.rs",
+    "crates/verter_compiler/tests/cases/svelte_client_official_reject_matrix.rs",
+    "crates/verter_compiler/tests/cases/svelte_parse_parity_matrix.rs",
+  ]) {
+    const { rust, svelte_oracle } = matchPathFilters([file]).hits;
+    assert.ok(rust && svelte_oracle, file);
+  }
 });
 
 test("a non-crate file no path filter owns forces every lane on rather than guessing", () => {

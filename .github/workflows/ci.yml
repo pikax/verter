@@ -823,7 +823,7 @@ jobs:
         shard: [1, 2]
     env:
       # No spaces: NODE_OPTIONS splits on them.
-      SFC_SHARD_1: '^STP(6|9|10|16|18)\sverify:'
+      SFC_SHARD_1: '^STP(6|9|10|16|17|18)\sverify:'
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.97.1
@@ -930,22 +930,19 @@ jobs:
       # Installs the pinned `svelte` devDependency so the feature-gated harness
       # can shell `node scripts/gen-svelte-goldens.mjs` over the live compiler.
       - run: pnpm install --frozen-lockfile
-      # The oracle-derived component-name-parity corpus in sync with the pinned
-      # compiler (the name-parity analogue of the goldens `--check`; also run via the
-      # feature-gated Rust rail `pinned_compiler_still_yields_every_committed_name_parity_row`
-      # below, this explicit step gives a fast, direct signal on a corpus / generator /
-      # vendored-source edit).
-      - name: Svelte name-parity corpus in sync with pinned compiler
-        run: node scripts/gen-svelte-name-parity-corpus.mjs --check
-      # Compiles AND runs the `svelte-oracle` feature-gated harness — the live
-      # golden-vs-pinned-compiler drift gate, the topology_diff engine, and the
-      # NormalizedGolden schema housed in `verter_compiler::svelte_oracle`.
-      # `node` is present in this job, so the harness's live tests run (they
-      # HARD-FAIL on a missing toolchain rather than skipping). The default
-      # `cargo nextest run --workspace` run never opts into this feature, so it
-      # stays node-free + hermetic.
       - name: Svelte oracle harness (live)
-        run: cargo test -p verter_compiler --features svelte-oracle
+        if: needs.detect-changes.outputs.rust == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/svelte-oracle.log"
+          cargo test -p verter_compiler --features svelte-oracle --lib --test main -- svelte_oracle_harness:: | tee "$log"
+          # libtest succeeds when a filter selects nothing. Both targets own live cases.
+          test "$(grep -cE '^test result: ok\. [1-9][0-9]* passed' "$log")" -eq 2
+      - name: Compiler and live oracle tests on oracle-only changes
+        if: needs.detect-changes.outputs.rust != 'true'
+        run: |
+          cargo test -p verter_compiler --features svelte-oracle -- --skip ::nightly_scale::
 
   svelte-conformance:
     name: Svelte CSS Conformance (manifest + goldens drift)
@@ -1014,7 +1011,13 @@ jobs:
   svelte-compiler-benchmark:
     name: Svelte Compiler Benchmark contract
     needs: detect-changes
-    if: needs.detect-changes.outputs.svelte_perf == 'true'
+    # Native owns the benchmark spec, JS checks the goldens, and core runs the
+    # manifest assertion. CI Required also requires each selected owner to pass.
+    if: >-
+      needs.detect-changes.outputs.svelte_perf == 'true' &&
+      (needs.detect-changes.outputs.native != 'true' ||
+       needs.detect-changes.outputs.js != 'true' ||
+       needs.detect-changes.outputs.rust != 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -1031,10 +1034,14 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Verify Svelte benchmark contract
+        if: needs.detect-changes.outputs.native != 'true'
         run: pnpm --filter @verter/benchmark exec vitest run src/svelte-perf-contract.spec.ts
+      - name: Verify official Svelte goldens
+        if: needs.detect-changes.outputs.js != 'true'
+        run: node scripts/gen-svelte-goldens.mjs --check
       - name: Verify benchmark corpus against official Svelte goldens
+        if: needs.detect-changes.outputs.rust != 'true'
         run: |
-          node scripts/gen-svelte-goldens.mjs --check
           cargo test -p verter_compiler --test main \
             cases::svelte_client_emit_topology::svelte_performance_manifest_is_oracle_proven_and_representative \
             -- --exact
@@ -1998,6 +2005,9 @@ jobs:
           npm ci --ignore-scripts --prefix editors/nvim/tests/fixtures/real-client
           pnpm --filter @verter/lsp-test-client build
 
+      - name: Test editor launch-plan root transport
+        run: node --test scripts/editor-contracts/plan-contract.test.mjs
+
       # ---------------------------------------------------------------- Helix
       - name: Install pinned Helix with checksum verification
         id: helix-1
@@ -2063,7 +2073,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          node --test scripts/editor-contracts/plan-contract.test.mjs
           root="${GITHUB_WORKSPACE}/editors/nvim/tests/fixtures/real-client"
           bin="${RUNNER_TEMP}/verter-bin/verter-lsp"
           plan="${RUNNER_TEMP}/helix-launch-plan.json"
@@ -2109,7 +2118,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          node --test scripts/editor-contracts/plan-contract.test.mjs
           root="${GITHUB_WORKSPACE}/editors/nvim/tests/fixtures/real-client"
           bin="${GITHUB_WORKSPACE}/target/release/verter-lsp"
           plan="${RUNNER_TEMP}/lapce-launch-plan.json"
@@ -2156,7 +2164,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          node --test scripts/editor-contracts/plan-contract.test.mjs
           root="${GITHUB_WORKSPACE}/editors/nvim/tests/fixtures/real-client"
           bin="${GITHUB_WORKSPACE}/target/release/verter-lsp"
           plan="${RUNNER_TEMP}/zed-launch-plan.json"

@@ -103,6 +103,12 @@ it("type is correctly inferred", () => {
 
 ## Rust Test Patterns
 
+Live Svelte oracle tests belong in feature-gated `svelte_oracle_harness`
+modules in the compiler library and its `main` integration target. Run both with
+`cargo test -p verter_compiler --features svelte-oracle --lib --test main -- svelte_oracle_harness::`.
+When core runs, CI selects these modules. An oracle-only change also exercises
+the default compiler cases, with full-size scale tests kept in the nightly tier.
+
 The differential harness gives each semantic row worker an 8 MiB stack, matching
 the host CPU workers. A platform-default 2 MiB thread can hit the native stack
 guard before the checker's logical relation-depth refusal in debug builds. Keep

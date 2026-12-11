@@ -2,5 +2,11 @@
   "disposition": "rejected",
   "official_code": "svelte_options_invalid_customelement_shadow",
   "core": false,
-  "axis": "options"
+  "axis": "options",
+  "aliases": [
+    {
+      "name": "194_options_ce_value_object_bad_shadow",
+      "axis": "options_ce"
+    }
+  ]
 }

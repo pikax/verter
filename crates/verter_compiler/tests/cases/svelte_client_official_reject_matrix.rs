@@ -239,57 +239,6 @@ fn is_official_code_less_row(name: &str) -> bool {
     OFFICIAL_CODE_LESS_ROWS.iter().any(|(n, _)| *n == name)
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// (1) DEFAULT hermetic gate — every reject row fails closed (no `Main`).
-// ─────────────────────────────────────────────────────────────────────────────
-
-#[test]
-fn every_reject_row_fails_closed_with_no_main() {
-    let mut leaks = Vec::new();
-    for row in load_reject_corpus() {
-        // Any typed refusal (official-reject OR unsupported surface) is a pass for the
-        // hermetic gate — the row produced NO `Main`. Only an emitted `Main` is a leak.
-        if let Ok(js) = compile(&row.source) {
-            leaks.push(format!(
-                "{}: official REJECTS this ({}), but Verter emitted a Main:\n{js}",
-                row.name, row.official_code
-            ));
-        }
-    }
-    assert!(
-        leaks.is_empty(),
-        "the official-reject corpus has accept-invalid leaks (official rejects, Verter \
-         must reject):\n{}",
-        leaks.join("\n\n")
-    );
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// (2) EXACT-RULE gate — every row maps to its declared rule; every rule variant is
-//     covered by ≥1 corpus row.
-// ─────────────────────────────────────────────────────────────────────────────
-
-#[test]
-fn every_reject_row_maps_to_its_declared_rule() {
-    let mut wrong = Vec::new();
-    for row in load_reject_corpus() {
-        let result = compile(&row.source);
-        match classify_refusal(row.rule, &result) {
-            Ok(actual) if actual == row.rule => {}
-            Ok(actual) => wrong.push(format!(
-                "{}: declared rule {:?}, but the refusal classified to {actual:?}",
-                row.name, row.rule
-            )),
-            Err(why) => wrong.push(format!("{}: {why}", row.name)),
-        }
-    }
-    assert!(
-        wrong.is_empty(),
-        "reject rows whose refusal did not classify to the declared rule:\n{}",
-        wrong.join("\n")
-    );
-}
-
 #[test]
 fn every_reject_row_carries_its_exact_official_code() {
     // The strengthened exact-code gate: every reject row that fails closed as an
@@ -303,6 +252,14 @@ fn every_reject_row_carries_its_exact_official_code() {
     let mut wrong = Vec::new();
     for row in load_reject_corpus() {
         let result = compile(&row.source);
+        match classify_refusal(row.rule, &result) {
+            Ok(actual) if actual == row.rule => {}
+            Ok(actual) => wrong.push(format!(
+                "{}: declared rule {:?}, but the refusal classified to {actual:?}",
+                row.name, row.rule
+            )),
+            Err(why) => wrong.push(format!("{}: {why}", row.name)),
+        }
         match carried_official_code(&result) {
             Ok(Some(code)) => {
                 if code != row.official_code {
@@ -330,8 +287,7 @@ fn every_reject_row_carries_its_exact_official_code() {
     }
     assert!(
         wrong.is_empty(),
-        "reject rows whose carried official code did not equal the committed code (a leak, a \
-         representative-code stamp, or an un-audited code-less refusal):\n{}",
+        "reject rows with unexpected refusal rules or official codes:\n{}",
         wrong.join("\n")
     );
 }
@@ -386,39 +342,13 @@ fn every_official_validation_rule_variant_has_a_corpus_row() {
     );
 }
 
-#[test]
-fn no_reject_row_leaks_a_main() {
-    // The architect's bar, proven STRUCTURALLY (not by a constant): iterate every
-    // reject-corpus row and assert NONE emits a `Main`. This is the real "no
-    // accepted-invalid" guarantee — it FAILS if a leak is reintroduced, with NO
-    // `KNOWN_ACCEPTED_INVALID` escape hatch. (A constant-only `&[] .is_empty()` assertion
-    // passes even with the production change reverted; this does not.)
-    let corpus = load_reject_corpus();
-    assert!(!corpus.is_empty(), "the reject corpus must not be empty");
-    let mut leaks = Vec::new();
-    for row in &corpus {
-        if let Ok(js) = compile(&row.source) {
-            leaks.push(format!(
-                "{}: official REJECTS this ({}) but Verter leaked a Main:\n{js}",
-                row.name, row.official_code
-            ));
-        }
-    }
-    assert!(
-        leaks.is_empty(),
-        "reject-corpus rows that leaked a Main (no accepted-invalid escape hatch \
-         exists):\n{}",
-        leaks.join("\n\n")
-    );
-}
-
 // ─────────────────────────────────────────────────────────────────────────────
 // (3) FRESHNESS gate (svelte-oracle) — the pinned compiler STILL rejects each row
 //     with its recorded official code.
 // ─────────────────────────────────────────────────────────────────────────────
 
 #[cfg(feature = "svelte-oracle")]
-mod freshness {
+mod svelte_oracle_harness {
     use super::*;
     use std::collections::BTreeMap;
     use std::process::Command;
@@ -487,8 +417,16 @@ mod freshness {
     #[test]
     fn pinned_compiler_still_rejects_every_committed_row_with_its_official_code() {
         let oracle = run_reject_oracle();
+        let corpus = load_reject_corpus();
+        assert_eq!(
+            oracle.len(),
+            corpus.len(),
+            "the reject oracle compiled {} fixtures but the corpus has {} rows",
+            oracle.len(),
+            corpus.len()
+        );
         let mut wrong = Vec::new();
-        for row in load_reject_corpus() {
+        for row in corpus {
             match oracle.get(&row.name) {
                 Some(code) if *code == row.official_code => {}
                 Some(code) if code == "ACCEPT" => wrong.push(format!(
@@ -511,22 +449,6 @@ mod freshness {
             wrong.is_empty(),
             "reject-corpus rows that drifted from the pinned svelte@5.56.10 compiler:\n{}",
             wrong.join("\n")
-        );
-    }
-
-    #[test]
-    fn pinned_compiler_rejects_count_matches_corpus_size() {
-        // Every committed `.svelte` fixture must be compiled by the oracle (a 1:1
-        // corpus↔oracle correspondence) — a stray oracle entry or an uncompiled
-        // fixture is a structural mismatch.
-        let oracle = run_reject_oracle();
-        let corpus = load_reject_corpus();
-        assert_eq!(
-            oracle.len(),
-            corpus.len(),
-            "the reject oracle compiled {} fixtures but the corpus has {} rows",
-            oracle.len(),
-            corpus.len()
         );
     }
 }

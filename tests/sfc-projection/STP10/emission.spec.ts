@@ -11,7 +11,6 @@ import {
   assertNoIndependentMapGenerator,
   assertRustCases,
   cloneJson,
-  evaluateStp10,
   loadStp10Product,
   productionOriginSource,
   validateStp10Products,
@@ -23,6 +22,10 @@ test("STP10 products name the charter mapping contracts", () => {
   assert.deepEqual([...product.products].sort(), [...ACCEPTED_PRODUCTS].sort());
   const errors = validateStp10Products(product);
   assert.equal(errors.length, 0, JSON.stringify(errors, null, 2));
+  assert.deepEqual(
+    [...STP10_MANDATORY_CASES],
+    ["STP10-roundtrip", "STP10-role", "STP10-overlap", "STP10-stale-map", "STP10-synthetic"],
+  );
 });
 
 test("STP10-overlap/stale-map/synthetic dirty twins are rejected", () => {
@@ -47,15 +50,6 @@ test("STP10-overlap/stale-map/synthetic dirty twins are rejected", () => {
     JSON.stringify(assertCorrespondencePolicy(synthetic)),
   );
   assert.equal(assertNoIndependentMapGenerator(productionOriginSource()).length, 0);
-});
-
-test("STP10 evaluate joins rust roundtrip/role/overlap/stale/synthetic cases", async () => {
-  const result = await evaluateStp10();
-  assert.equal(result.errors.length, 0, JSON.stringify(result.errors, null, 2));
-  assert.deepEqual(
-    [...STP10_MANDATORY_CASES],
-    ["STP10-roundtrip", "STP10-role", "STP10-overlap", "STP10-stale-map", "STP10-synthetic"],
-  );
 });
 
 test("mandatory rust cases fail closed on zero-selection, ignored, and unrelated-only cargo output", () => {

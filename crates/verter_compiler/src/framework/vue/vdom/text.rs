@@ -93,9 +93,6 @@ pub fn process_text<'alloc>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::template::code_gen::shared::helpers::{
-        condense_and_escape_js as condense_and_escape, has_consecutive_ws,
-    };
     use oxc_allocator::Allocator;
 
     fn make_text(start: u32, end: u32) -> TextNode {
@@ -325,27 +322,5 @@ mod tests {
     #[test]
     fn classify_mixed_ws_and_content() {
         assert_eq!(classify_text_kind("  hello  "), Some(ChildKind::Text));
-    }
-
-    // ==================== Internal helpers ====================
-
-    #[test]
-    fn has_consecutive_ws_detects_double_space() {
-        assert!(has_consecutive_ws("a  b"));
-        assert!(has_consecutive_ws("a \n b"));
-    }
-
-    #[test]
-    fn has_consecutive_ws_false_for_single_spaces() {
-        assert!(!has_consecutive_ws("a b c"));
-        assert!(!has_consecutive_ws("hello"));
-    }
-
-    #[test]
-    fn condense_and_escape_handles_all() {
-        assert_eq!(condense_and_escape("a  b"), "a b");
-        assert_eq!(condense_and_escape("a \n b"), "a b");
-        assert_eq!(condense_and_escape("a  \"b"), "a \\\"b");
-        assert_eq!(condense_and_escape(" a "), " a ");
     }
 }

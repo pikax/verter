@@ -2,5 +2,11 @@
   "disposition": "rejected",
   "official_code": "svelte_options_invalid_tagname",
   "core": false,
-  "axis": "options"
+  "axis": "options",
+  "aliases": [
+    {
+      "name": "190_options_ce_value_object_bad_tag",
+      "axis": "options_ce"
+    }
+  ]
 }
