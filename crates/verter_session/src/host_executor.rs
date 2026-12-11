@@ -305,6 +305,8 @@ impl HostAnalysisData {
 #[derive(Debug)]
 #[allow(dead_code)] // Read via Any::downcast_ref in scheduler_artifact_outputs/diagnostics
 pub struct HostArtifactData {
+    /// Shared with the session slot so source invalidation preserves the last actual serve.
+    pub(crate) last_access_tick: Arc<std::sync::atomic::AtomicU64>,
     pub(crate) outputs:
         rustc_hash::FxHashMap<crate::types::VirtualNodeKind, crate::types::CachedVirtualFile>,
     pub(crate) diagnostics: crate::types::DiagnosticsSnapshot,

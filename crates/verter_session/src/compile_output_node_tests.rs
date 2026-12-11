@@ -88,7 +88,7 @@ fn session_lookup_misses_when_css_hash_override_differs() {
         42,
         admission,
         value_with_css_override(semantic, "svelte-A"),
-        0,
+        Default::default(),
     );
 
     // Same profile_hash + semantic, DIFFERENT live override → miss (never wrong).
@@ -194,8 +194,19 @@ fn session_publish_then_lookup_round_trips_under_matching_hashes() {
     let admission = SignatureAdmission::Cacheable(ReadSetSignature::new(
         verter_session_query::facts::policy::FactPolicy::production().empty_set(),
     ));
-    let outcome = node.publish(&mut state, 42, admission, value(semantic), 0);
-    assert_eq!(outcome, SessionPublishOutcome::Admitted);
+    let outcome = node.publish(
+        &mut state,
+        42,
+        admission,
+        value(semantic),
+        Default::default(),
+    );
+    assert_eq!(
+        outcome,
+        SessionPublishOutcome::Admitted {
+            evicted_profile: None
+        }
+    );
     let hit = node.lookup(&state, 42, &semantic, 0, None, || Some(()), |_, _| true);
     assert!(hit.is_some(), "matching hashes → warm hit");
 }
@@ -208,7 +219,13 @@ fn session_lookup_misses_when_semantic_hash_differs() {
     let admission = SignatureAdmission::Cacheable(ReadSetSignature::new(
         verter_session_query::facts::policy::FactPolicy::production().empty_set(),
     ));
-    node.publish(&mut state, 42, admission, value(semantic), 0);
+    node.publish(
+        &mut state,
+        42,
+        admission,
+        value(semantic),
+        Default::default(),
+    );
     // Live semantic_hash differs → miss.
     let other = [0xFF; 16];
     let hit = node.lookup(&state, 42, &other, 0, None, || Some(()), |_, _| true);
@@ -230,7 +247,13 @@ fn session_lookup_misses_when_validate_facts_returns_false() {
     let admission = SignatureAdmission::Cacheable(ReadSetSignature::new(
         verter_session_query::facts::policy::FactPolicy::production().set_of_shared(facts),
     ));
-    node.publish(&mut state, 42, admission, value(semantic), 0);
+    node.publish(
+        &mut state,
+        42,
+        admission,
+        value(semantic),
+        Default::default(),
+    );
 
     let hit = node.lookup(&state, 42, &semantic, 0, None, || Some(()), |_, _sig| false);
     assert!(
@@ -288,7 +311,13 @@ fn session_lookup_skips_acquire_view_until_cheap_predicates_pass() {
     let admission = SignatureAdmission::Cacheable(ReadSetSignature::new(
         verter_session_query::facts::policy::FactPolicy::production().empty_set(),
     ));
-    node.publish(&mut state, 42, admission, value(semantic), 0);
+    node.publish(
+        &mut state,
+        42,
+        admission,
+        value(semantic),
+        Default::default(),
+    );
     let other = [0xFFu8; 16];
     let acquired = Cell::new(0u32);
     let hit = node.lookup(
@@ -369,7 +398,13 @@ fn session_publish_non_cacheable_removes_prior_slot() {
     let admission = SignatureAdmission::Cacheable(ReadSetSignature::new(
         verter_session_query::facts::policy::FactPolicy::production().empty_set(),
     ));
-    node.publish(&mut state, 42, admission, value(semantic), 0);
+    node.publish(
+        &mut state,
+        42,
+        admission,
+        value(semantic),
+        Default::default(),
+    );
     assert!(node
         .lookup(&state, 42, &semantic, 0, None, || Some(()), |_, _| true)
         .is_some());
@@ -379,7 +414,13 @@ fn session_publish_non_cacheable_removes_prior_slot() {
     // holds across re-publishes.
     let admission =
         SignatureAdmission::NonCacheable(verter_audit::NonAdmissionReason::SignatureOverflow);
-    let outcome = node.publish(&mut state, 42, admission, value(semantic), 1);
+    let outcome = node.publish(
+        &mut state,
+        42,
+        admission,
+        value(semantic),
+        Default::default(),
+    );
     match outcome {
         SessionPublishOutcome::Refused(verter_audit::NonAdmissionReason::SignatureOverflow) => {}
         other => panic!("expected Refused(SignatureOverflow), got {other:?}"),
@@ -403,7 +444,13 @@ fn session_peek_signature_round_trips_admitted_signature() {
         verter_session_query::facts::policy::FactPolicy::production().set_of_shared(facts),
     );
     let admission = SignatureAdmission::Cacheable(signature.clone());
-    node.publish(&mut state, 42, admission, value([0u8; 16]), 0);
+    node.publish(
+        &mut state,
+        42,
+        admission,
+        value([0u8; 16]),
+        Default::default(),
+    );
     let observed = node.peek_signature(&state, 42).expect("admitted signature");
     assert_eq!(observed.facts.len(), 1);
 }
@@ -433,7 +480,7 @@ fn session_peek_last_good_misses_when_validate_facts_returns_false() {
         *last_good_outputs = Some(FxHashMap::default());
     }
     v.products = verter_retention::heap_size::owned_tree(products);
-    node.publish(&mut state, 42, admission, v, 0);
+    node.publish(&mut state, 42, admission, v, Default::default());
 
     let last_good = node.peek_last_good(&state, 42, |_sig| false);
     assert!(
@@ -467,7 +514,7 @@ fn session_peek_last_good_serves_on_empty_fact_rail_without_validator_call() {
         *last_good_outputs = Some(FxHashMap::default());
     }
     v.products = verter_retention::heap_size::owned_tree(products);
-    node.publish(&mut state, 42, admission, v, 0);
+    node.publish(&mut state, 42, admission, v, Default::default());
 
     let last_good = node.peek_last_good(&state, 42, |_sig| {
         panic!("validator must not run on an empty fact rail")
@@ -505,7 +552,7 @@ fn session_peek_output_returns_per_kind_pair() {
     let admission = SignatureAdmission::Cacheable(ReadSetSignature::new(
         verter_session_query::facts::policy::FactPolicy::production().empty_set(),
     ));
-    node.publish(&mut state, 42, admission, value, 0);
+    node.publish(&mut state, 42, admission, value, Default::default());
     let (got, _diag) = node
         .peek_output(&state, 42, &VirtualNodeKind::Main)
         .expect("output for Main");
@@ -692,9 +739,14 @@ fn session_publish_claims_wide_signature_storage_and_is_refused_for_it() {
         42,
         SignatureAdmission::Cacheable(wide_signature()),
         value(semantic),
-        0,
+        Default::default(),
     );
-    assert_eq!(outcome, SessionPublishOutcome::Admitted);
+    assert_eq!(
+        outcome,
+        SessionPublishOutcome::Admitted {
+            evicted_profile: None
+        }
+    );
     let signature = node
         .peek_signature(&state, 42)
         .expect("the slot is published");
@@ -737,14 +789,14 @@ fn session_publish_claims_wide_signature_storage_and_is_refused_for_it() {
             verter_session_query::facts::policy::FactPolicy::production().empty_set(),
         )),
         value(semantic),
-        0,
+        Default::default(),
     );
     let outcome = node.publish(
         &mut state,
         42,
         SignatureAdmission::Cacheable(wide_signature()),
         value(semantic),
-        1,
+        Default::default(),
     );
     assert_eq!(
         outcome,
@@ -987,9 +1039,11 @@ fn a_session_slot_charges_its_products_and_a_warm_hit_keeps_them_past_removal() 
                 verter_session_query::facts::policy::FactPolicy::production().empty_set()
             )),
             value_with_code(semantic, CODE),
-            0,
+            Default::default(),
         ),
-        SessionPublishOutcome::Admitted
+        SessionPublishOutcome::Admitted {
+            evicted_profile: None
+        }
     );
     let hit = node
         .lookup(&state, 42, &semantic, 0, None, || Some(()), |_, _| true)

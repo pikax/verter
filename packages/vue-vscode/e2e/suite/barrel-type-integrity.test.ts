@@ -1,3 +1,4 @@
+import { ok } from "node:assert/strict";
 import { expect } from "chai";
 import * as vscode from "vscode";
 import {
@@ -9,7 +10,6 @@ import {
   findNthPosition,
   hoverText,
   FIXTURE_NAME,
-  TYPE_PROVIDER,
 } from "../helpers";
 
 function completionLabel(item: vscode.CompletionItem): string {
@@ -21,12 +21,10 @@ function completionLabels(list: vscode.CompletionList): string[] {
 }
 
 suite(`Barrel Type Integrity [${FIXTURE_NAME}]`, function () {
-  const isBarrelFixture = FIXTURE_NAME === "barrel-exports";
-
   let doc: vscode.TextDocument;
 
   suiteSetup(async function () {
-    if (!isBarrelFixture) return;
+    expect(FIXTURE_NAME).to.equal("barrel-exports");
     await ensureTypeProviderSynced();
     doc = await openReadyCached("src/App.vue");
   });
@@ -34,32 +32,14 @@ suite(`Barrel Type Integrity [${FIXTURE_NAME}]`, function () {
   // ── Hover Type Integrity ──────────────────────────────────────
 
   test("hover on <Button> tag shows label, disabled, size props", async function () {
-    if (!isBarrelFixture) {
-      console.log("    N/A");
-      return;
-    }
-
     const pos = findPosition(doc, "<Button", 1);
-    if (!pos) {
-      this.skip();
-      return;
-    }
+    ok(pos, "expected the barrel fixture anchor in App.vue");
 
     const { hovers } = await measureHover(doc.uri, pos);
     expect(hovers.length, "Button tag hover should exist").to.be.greaterThan(0);
 
     const content = hoverText(hovers[0]);
     console.log(`    <Button> hover: ${content.slice(0, 300)}`);
-
-    if (!TYPE_PROVIDER) {
-      const hasProps = content.includes("disabled") || content.includes("size");
-      if (!hasProps) {
-        console.log(
-          "    Verter-only: barrel Button hover lacks detailed props (needs type provider)",
-        );
-        return;
-      }
-    }
 
     // Positive: must include actual prop names
     expect(content, "Button hover should mention label").to.include("label");
@@ -75,16 +55,8 @@ suite(`Barrel Type Integrity [${FIXTURE_NAME}]`, function () {
   });
 
   test("hover on <Overlay> tag shows zIndex, duration, show, lockScroll props", async function () {
-    if (!isBarrelFixture) {
-      console.log("    N/A");
-      return;
-    }
-
     const pos = findPosition(doc, "<Overlay", 1);
-    if (!pos) {
-      this.skip();
-      return;
-    }
+    ok(pos, "expected the barrel fixture anchor in App.vue");
 
     const { hovers } = await measureHover(doc.uri, pos);
     expect(hovers.length, "Overlay tag hover should exist").to.be.greaterThan(0);
@@ -108,17 +80,9 @@ suite(`Barrel Type Integrity [${FIXTURE_NAME}]`, function () {
   // ── Completion Type Integrity ─────────────────────────────────
 
   test("completions inside <Button > include label, disabled, size, @click", async function () {
-    if (!isBarrelFixture) {
-      console.log("    N/A");
-      return;
-    }
-
     // Use the probe element (2nd occurrence) which has no existing props
     const pos = findNthPosition(doc, "<Button ", 1, 8);
-    if (!pos) {
-      this.skip();
-      return;
-    }
+    ok(pos, "expected the barrel fixture anchor in App.vue");
 
     const completions = await getCompletions(doc.uri, pos);
     expect(completions, "Button completions should exist").to.exist;
@@ -128,11 +92,6 @@ suite(`Barrel Type Integrity [${FIXTURE_NAME}]`, function () {
 
     const labels = completionLabels(completions!);
     console.log(`    <Button > completions: ${labels.slice(0, 20).join(", ")}`);
-
-    if (!TYPE_PROVIDER && !labels.includes("label")) {
-      console.log("    Verter-only: barrel Button completions lack props (needs type provider)");
-      return;
-    }
 
     expect(labels, "should include label prop").to.include("label");
     expect(labels, "should include disabled prop").to.include("disabled");
@@ -146,17 +105,9 @@ suite(`Barrel Type Integrity [${FIXTURE_NAME}]`, function () {
   });
 
   test("completions inside <Overlay > include zIndex, duration, show, lockScroll", async function () {
-    if (!isBarrelFixture) {
-      console.log("    N/A");
-      return;
-    }
-
     // Use the probe element (2nd occurrence) which has no existing props
     const pos = findNthPosition(doc, "<Overlay ", 1, 9);
-    if (!pos) {
-      this.skip();
-      return;
-    }
+    ok(pos, "expected the barrel fixture anchor in App.vue");
 
     const completions = await getCompletions(doc.uri, pos);
     expect(completions, "Overlay completions should exist").to.exist;
@@ -166,11 +117,6 @@ suite(`Barrel Type Integrity [${FIXTURE_NAME}]`, function () {
 
     const labels = completionLabels(completions!);
     console.log(`    <Overlay > completions: ${labels.slice(0, 20).join(", ")}`);
-
-    if (!TYPE_PROVIDER && !labels.includes("zIndex")) {
-      console.log("    Verter-only: barrel Overlay completions lack props (needs type provider)");
-      return;
-    }
 
     // Props are offered in kebab-case by Verter
     expect(labels, "should include z-index prop").to.include("z-index");
@@ -182,16 +128,8 @@ suite(`Barrel Type Integrity [${FIXTURE_NAME}]`, function () {
   // ── Import Binding Hover ──────────────────────────────────────
 
   test("hover on Button import binding shows component type, not any", async function () {
-    if (!isBarrelFixture) {
-      console.log("    N/A");
-      return;
-    }
-
     const pos = findPosition(doc, "{ Overlay, Button }", 12); // on "B"
-    if (!pos) {
-      this.skip();
-      return;
-    }
+    ok(pos, "expected the barrel fixture anchor in App.vue");
 
     const { hovers } = await measureHover(doc.uri, pos);
     expect(hovers.length, "Button import hover should exist").to.be.greaterThan(0);
@@ -207,16 +145,8 @@ suite(`Barrel Type Integrity [${FIXTURE_NAME}]`, function () {
   });
 
   test("hover on Overlay import binding shows component type, not any", async function () {
-    if (!isBarrelFixture) {
-      console.log("    N/A");
-      return;
-    }
-
     const pos = findPosition(doc, "{ Overlay, Button }", 2); // on "O"
-    if (!pos) {
-      this.skip();
-      return;
-    }
+    ok(pos, "expected the barrel fixture anchor in App.vue");
 
     const { hovers } = await measureHover(doc.uri, pos);
     expect(hovers.length, "Overlay import hover should exist").to.be.greaterThan(0);
@@ -233,16 +163,8 @@ suite(`Barrel Type Integrity [${FIXTURE_NAME}]`, function () {
   // ── Prop Value Type Integrity ─────────────────────────────────
 
   test("hover on :show value shows boolean type", async function () {
-    if (!isBarrelFixture) {
-      console.log("    N/A");
-      return;
-    }
-
     const pos = findPosition(doc, ':show="showOverlay"', 7); // on "showOverlay"
-    if (!pos) {
-      this.skip();
-      return;
-    }
+    ok(pos, "expected the barrel fixture anchor in App.vue");
 
     const { hovers } = await measureHover(doc.uri, pos);
     expect(hovers.length, ":show value hover should exist").to.be.greaterThan(0);
@@ -256,24 +178,10 @@ suite(`Barrel Type Integrity [${FIXTURE_NAME}]`, function () {
   });
 
   test("hover on :zIndex prop name shows number type", async function () {
-    if (!isBarrelFixture) {
-      console.log("    N/A");
-      return;
-    }
-
     const pos = findPosition(doc, ':zIndex="100"', 1); // on "zIndex" (prop name)
-    if (!pos) {
-      this.skip();
-      return;
-    }
+    ok(pos, "expected the barrel fixture anchor in App.vue");
 
     const { hovers } = await measureHover(doc.uri, pos);
-
-    // In verter-only mode, barrel component prop values may not get hover
-    if (hovers.length === 0 && !TYPE_PROVIDER) {
-      console.log("    Verter-only: no hover for barrel component prop name (needs type provider)");
-      return;
-    }
 
     expect(hovers.length, ":zIndex prop hover should exist").to.be.greaterThan(0);
 
@@ -288,16 +196,8 @@ suite(`Barrel Type Integrity [${FIXTURE_NAME}]`, function () {
   });
 
   test("hover on label= string value shows string type", async function () {
-    if (!isBarrelFixture) {
-      console.log("    N/A");
-      return;
-    }
-
     const pos = findPosition(doc, 'label="Open"', 0); // on "label"
-    if (!pos) {
-      this.skip();
-      return;
-    }
+    ok(pos, "expected the barrel fixture anchor in App.vue");
 
     const { hovers } = await measureHover(doc.uri, pos);
     expect(hovers.length, "label attr hover should exist").to.be.greaterThan(0);

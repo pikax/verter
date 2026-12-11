@@ -670,7 +670,7 @@ interface HostConfig {
   compileErrorPolicy?: "strict" | "strictError" | "devServeLastKnownGood";
   /** LSP URI scheme */
   lspScheme?: string;
-  /** Maximum compile profiles cached per file */
+  /** Maximum resident session compile profiles per file (default 8, minimum 1). */
   maxProfilesPerFile?: number;
   /** File extensions to try during resolution */
   resolveExtensions?: string[];

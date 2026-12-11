@@ -2,15 +2,6 @@
 
 use super::{ExpectedDifference, ExpectedKind};
 
-/// A handler that reads a template-scope name is passed fresh on every
-/// render, as Vue does; the in-place route stores it in a component-level
-/// `_cache` slot, so every row reuses the first row's handler.
-const SCOPE_BOUND_HANDLERS: ExpectedKind = ExpectedKind::Corrected {
-    reason: "a handler reading a v-for alias or v-slot parameter is uncached and a dynamic prop \
-             (goldens corrections/goldens/3.6.0-rc.15/client*/loop-scoped-handlers.js, \
-             slot-scoped-handlers.js, merged-scope-listener.js)",
-};
-
 /// A spread makes the element FULL_PROPS alone: the dynamic listener it
 /// carries adds neither PROPS nor NEED_PATCH, and the bound names still follow
 /// the flag.
@@ -42,15 +33,11 @@ pub(super) const ROWS: &[ExpectedDifference] = &[
     },
     ExpectedDifference {
         case: "cases/loop-scoped-handlers.vue",
-        kind: SCOPE_BOUND_HANDLERS,
-    },
-    ExpectedDifference {
-        case: "cases/slot-scoped-handlers.vue",
-        kind: SCOPE_BOUND_HANDLERS,
-    },
-    ExpectedDifference {
-        case: "cases/merged-scope-listener.vue",
-        kind: SCOPE_BOUND_HANDLERS,
+        kind: ExpectedKind::Corrected {
+            reason: "a native model with a dynamic update listener needs only PROPS; \
+                     the in-place route also emits NEED_PATCH \
+                     (goldens corrections/goldens/3.6.0-rc.15/client*/loop-scoped-handlers.js)",
+        },
     },
     ExpectedDifference {
         case: "cases/spread-scope-listener.vue",
@@ -77,8 +64,6 @@ pub(super) const INLINE_ROWS: &[ExpectedDifference] = &[
     ROWS[0],
     ROWS[1],
     ROWS[2],
-    ROWS[3],
-    ROWS[4],
     ExpectedDifference {
         case: "cases/inline-maybe-ref.vue",
         kind: ExpectedKind::Corrected {

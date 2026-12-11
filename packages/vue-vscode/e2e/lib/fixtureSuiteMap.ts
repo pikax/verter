@@ -7,15 +7,16 @@
  * Globs are matched against the path under `e2e/suite/` with posix slashes.
  */
 import { PROJECTLESS_CONTRACT_SUITE_GLOB } from "./projectlessContractManifest";
-import { BARREL_REGRESSION_SUITE_GLOB } from "./barrelRegressionManifest";
+import {
+  BARREL_EXPORTS_SUITE_GLOB,
+  BARREL_REGRESSION_SUITE_GLOB,
+} from "./barrelRegressionManifest";
 
 const LEGACY_SUITE_GLOBS = [
   // Top-level legacy feature suites (not under parity/ or frameworks/)
   "activation.test",
   "attrs-fallthrough.test",
   "auto-close-tag.test",
-  "barrel-exports.test",
-  "barrel-type-integrity.test",
   "code-actions.test",
   "completion.test",
   "completionBenchmark.test",
@@ -61,8 +62,8 @@ export const FIXTURE_SUITE_GLOBS: Readonly<Record<string, readonly string[]>> = 
   "no-config": [PROJECTLESS_CONTRACT_SUITE_GLOB],
   "single-file": [PROJECTLESS_CONTRACT_SUITE_GLOB],
   // The required barrel route is an exact typed-surface regression contract.
-  // The legacy omnibus also contains known, unfinished IDE feature probes.
-  "barrel-exports": [BARREL_REGRESSION_SUITE_GLOB],
+  // The additional export/navigation suite is selectable through --only.
+  "barrel-exports": [BARREL_REGRESSION_SUITE_GLOB, BARREL_EXPORTS_SUITE_GLOB],
   "editor-owned-project": ["editor-owned-project.test"],
   // The extension-hosted provider's acceptance: its own suite only. The legacy
   // tree assumes an in-repo fixture layout this out-of-tree workspace does not have.

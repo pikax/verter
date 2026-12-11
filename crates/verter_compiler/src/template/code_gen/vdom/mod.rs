@@ -186,9 +186,8 @@ pub struct VdomCodeGen<'ast, 'alloc> {
     /// logic, which remains the sole authority for them — this map is
     /// purely additive, never a second hoist-decision engine.
     hoist_reservations: FxHashMap<usize, usize>,
-    /// `_cache[N]` indices reserved for cacheable inline event handlers and
-    /// the native `v-model` update handler, keyed by element `NodeId` then
-    /// `prop_idx`. Populated once by [`Self::reserve_handler_caches`] in
+    /// Cache slots for stable handlers, keyed by element `NodeId` then `prop_idx`.
+    /// Populated once by [`Self::reserve_handler_caches`] in
     /// `enter_template`, BEFORE `self.cache_index` starts being consumed by
     /// static-vnode/`v-memo` caching during the main bottom-up walk —
     /// mirroring official Vue's two-pass model (the main AST transform
@@ -330,21 +329,30 @@ impl<'ast, 'alloc> VdomCodeGen<'ast, 'alloc> {
                 _ => None,
             };
             let is_component = el.tag_type.is_component();
-            let mut reservations: FxHashMap<usize, usize> = FxHashMap::default();
+            let mut reservations = FxHashMap::default();
             for (prop_idx, prop) in el.props.iter().enumerate() {
                 if !prop.is_directive {
                     continue;
                 }
                 let dname = &source[prop.start as usize..prop.name_end as usize];
                 let is_on = is_v_on(dname);
-                if is_on && prop.arg_start.is_some() {
+                let is_native_model = dname == "v-model" && !is_component;
+                if !((is_on && prop.arg_start.is_some()) || is_native_model) {
+                    continue;
+                }
+                let oxc_exp =
+                    crate::template::binding::prefixed_expr::find_prop_oxc_exp(oxc_el, prop_idx);
+                if oxc_el.zip(oxc_exp).is_some_and(|(element, exp)| {
+                    self.oxc_ast.reads_scope(exp, element.props_scope)
+                }) {
+                    self.resolver.record_scoped_handler(prop.start);
+                    continue;
+                }
+                if is_on {
                     let (Some(vs), Some(ve)) = (prop.value_start, prop.value_end) else {
                         continue;
                     };
                     let value = &source[vs as usize..ve as usize];
-                    let oxc_exp = crate::template::binding::prefixed_expr::find_prop_oxc_exp(
-                        oxc_el, prop_idx,
-                    );
                     // Modifier wrapping (`_withModifiers`/`_withKeys`) composes
                     // around the handler span separately — no current case
                     // combines it with handler caching, so skip reserving
@@ -357,9 +365,8 @@ impl<'ast, 'alloc> VdomCodeGen<'ast, 'alloc> {
                         self.cache_index += 1;
                         reservations.insert(prop_idx, idx);
                     }
-                } else if dname == "v-model" && !is_component {
-                    // Native `v-model` always produces a `$event => (… = $event)`
-                    // update handler — always cacheable.
+                } else {
+                    // This native model update handler has no template-scope capture.
                     let idx = self.cache_index;
                     self.cache_index += 1;
                     reservations.insert(prop_idx, idx);

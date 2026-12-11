@@ -631,6 +631,7 @@
           "register_resolved_deps",
           "config",
           "commit_artifact",
+          "historical_artifacts_over_capacity",
           "remove_artifact_not_newer_than",
           "overlay",
           "invalidate",

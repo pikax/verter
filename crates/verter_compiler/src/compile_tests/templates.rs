@@ -1,6 +1,19 @@
 use super::*;
 
 #[test]
+fn handler_capturing_its_own_loop_item_is_fresh_per_row() {
+    for handler in ["store.select(tab.mode)", "store.select(tab.mode); return"] {
+        let code = compile_and_validate_template(&format!(
+            r#"<template><button v-for="tab in tabs" :key="tab.mode" @click="{handler}" @focus="store.focus()">Select</button></template>"#,
+        ));
+        assert!(code.contains("_ctx.store.select(tab.mode)"), "{code}");
+        assert!(!code.contains("onClick: _cache"), "{code}");
+        assert!(code.contains("onFocus: _cache"), "{code}");
+        assert!(code.contains(r#"["onClick"]"#), "{code}");
+    }
+}
+
+#[test]
 fn vmrs_static_defaults_follow_dev_prod_and_custom_element_profiles() {
     use std::sync::Arc;
     use verter_macro_dto::{

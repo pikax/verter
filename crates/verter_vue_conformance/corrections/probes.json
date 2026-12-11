@@ -639,11 +639,11 @@
     "checks": {
       "client": {
         "status": "corrected",
-        "reason": "A handler or model update that reads a v-for alias stays uncached and is a dynamic prop; a handler that reads no template scope stays cached, as pinned Vue does."
+        "reason": "Both routes recreate the captured handlers and cache the scope-free sibling. Pinned Vue and the client target emit only PROPS on the input with a dynamic model update listener."
       },
       "client-inline": {
         "status": "corrected",
-        "reason": "A handler or model update that reads a v-for alias stays uncached and is a dynamic prop; a handler that reads no template scope stays cached, as pinned Vue does."
+        "reason": "Both routes recreate the captured handlers and cache the scope-free sibling. Pinned Vue and the client target emit only PROPS on the input with a dynamic model update listener."
       }
     }
   },
@@ -677,11 +677,11 @@
     ],
     "checks": {
       "client": {
-        "status": "corrected",
+        "status": "matched",
         "reason": "A handler that reads a v-slot parameter stays uncached and is a dynamic prop; its scope-free sibling stays cached, as pinned Vue does."
       },
       "client-inline": {
-        "status": "corrected",
+        "status": "matched",
         "reason": "A handler that reads a v-slot parameter stays uncached and is a dynamic prop; its scope-free sibling stays cached, as pinned Vue does."
       }
     }
@@ -867,11 +867,11 @@
     ],
     "checks": {
       "client": {
-        "status": "corrected",
+        "status": "matched",
         "reason": "A merged listener key is a dynamic prop when any of its handlers reads a v-for alias; its scope-free handler stays cached, as pinned Vue does."
       },
       "client-inline": {
-        "status": "corrected",
+        "status": "matched",
         "reason": "A merged listener key is a dynamic prop when any of its handlers reads a v-for alias; its scope-free handler stays cached, as pinned Vue does."
       }
     }

@@ -504,6 +504,9 @@ pub(crate) fn compile_slot_retention(
     let mut aliases = verter_session_query::retention::allocation::AliasSet::new();
     let own = verter_session_query::retention::ENTRY_OVERHEAD_BYTES
         + std::mem::size_of::<(u64, CompileSlot)>()
+        + verter_session_query::retention::allocation::arc_block_bytes(std::mem::size_of::<
+            std::sync::atomic::AtomicU64,
+        >())
         + value_footprint.bytes
         + verter_session_query::retention::allocation::fact_slice_bytes(
             &signature.facts,
@@ -642,6 +645,16 @@ impl CompileOutputNodeFactValidatedSession {
         })
     }
 
+    /// Refresh recency for a delivered product while the caller still holds
+    /// the same read guard that validated it. Concurrent readers can obtain
+    /// their tickets in one order and record them in the opposite order.
+    pub(crate) fn record_serve(state: &ProfileState, profile_hash: u64, tick: u64) {
+        if let Some(slot) = state.compile_slot_for_node(profile_hash) {
+            slot.last_access_tick
+                .fetch_max(tick, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
     /// Publish a freshly compiled value into the session slot. Routes
     /// through the `SignatureAdmission` carrier: `Cacheable` publishes
     /// the slot under the path-precise signature; `NonCacheable`
@@ -666,7 +679,7 @@ impl CompileOutputNodeFactValidatedSession {
         profile_hash: u64,
         admission: SignatureAdmission,
         value: CompileOutputValue,
-        last_access_tick: u64,
+        budget: SessionProfileBudget,
     ) -> SessionPublishOutcome {
         match admission {
             SignatureAdmission::Cacheable(signature) => {
@@ -697,12 +710,18 @@ impl CompileOutputNodeFactValidatedSession {
                     css_hash_override: value.css_hash_override,
                     products: value.products,
                     diagnostics: value.diagnostics,
-                    last_access_tick,
+                    last_access_tick: budget.last_access_tick,
                     fact_dep_signature: signature,
                     _retention: Arc::new(retention),
                 };
-                profile_state.compile_slot_insert_for_node(profile_hash, slot);
-                SessionPublishOutcome::Admitted
+                SessionPublishOutcome::Admitted {
+                    evicted_profile: profile_state.compile_slot_insert_for_node(
+                        profile_hash,
+                        slot,
+                        budget.limit,
+                        budget.historical_victim,
+                    ),
+                }
             }
             SignatureAdmission::NonCacheable(reason) => {
                 profile_state.compile_slot_remove_for_node(profile_hash);
@@ -833,11 +852,20 @@ pub(crate) struct SessionLookupHit {
     pub diagnostics: DiagnosticsSnapshot,
 }
 
+/// Capacity and recency at a serialized session publication. A historical
+/// candidate exists only if scheduler fallbacks fill the remaining budget.
+#[derive(Default)]
+pub(crate) struct SessionProfileBudget {
+    pub(crate) limit: usize,
+    pub(crate) last_access_tick: Arc<std::sync::atomic::AtomicU64>,
+    pub(crate) historical_victim: Option<(u64, u64)>,
+}
+
 /// Result of [`CompileOutputNodeFactValidatedSession::publish`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SessionPublishOutcome {
     /// Slot was published under a `Cacheable` admission.
-    Admitted,
+    Admitted { evicted_profile: Option<u64> },
     /// Admission refused. The carried reason classifies why.
     Refused(verter_audit::NonAdmissionReason),
 }

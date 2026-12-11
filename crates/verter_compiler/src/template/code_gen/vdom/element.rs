@@ -952,6 +952,9 @@ pub(crate) fn build_props_object_into(
     anchors: &mut Vec<SegmentAnchor>,
     handler_cache_indices: Option<&FxHashMap<usize, usize>>,
 ) -> PropsResult {
+    let is_scope_bound =
+        |prop_idx: usize| resolver.handler_captures_scope(element.props[prop_idx].start);
+    let cache_slot = |prop_idx: usize| handler_cache_indices.and_then(|map| map.get(&prop_idx));
     let mut dynamic_props: Vec<String> = Vec::with_capacity(4);
     // Collect spread expressions from v-bind/v-on without args.
     // These need _mergeProps() wrapping when mixed with regular props.
@@ -1397,11 +1400,14 @@ pub(crate) fn build_props_object_into(
                             }
                         }
 
-                        // Event-handler keys never enter dynamicProps: Vue relies
-                        // on stable invoker caching for listeners, so a handler
-                        // binding never needs a PATCH_PROPS re-patch. Official
-                        // `genEventHandler`/`buildProps` never adds the `on*`
-                        // key to `dynamicPropNames`.
+                        // A captured loop or slot value can change when Vue reuses a vnode.
+                        // Include the listener in the props that its patcher refreshes.
+                        if event_merge_first_to_group.get(&prop_idx).map_or_else(
+                            || is_scope_bound(prop_idx),
+                            |group| group.iter().copied().any(is_scope_bound),
+                        ) {
+                            dynamic_props.push(buf[key_start..].to_string());
+                        }
                         // Component listeners are attached by the child's
                         // OWN render, not the parent's hydration pass — the
                         // NEED_HYDRATION flag is native-element-only.
@@ -1659,7 +1665,10 @@ pub(crate) fn build_props_object_into(
                             // reserved for it (stable handler identity —
                             // official `cacheHandlers`).
                             buf.push_str("\"onUpdate:modelValue\": ");
-                            let cache_idx = handler_cache_indices.and_then(|m| m.get(&prop_idx));
+                            if is_scope_bound(prop_idx) {
+                                dynamic_props.push("onUpdate:modelValue".to_string());
+                            }
+                            let cache_idx = cache_slot(prop_idx);
                             if let Some(idx) = cache_idx {
                                 buf.push_str("_cache[");
                                 buf.push_str(&idx.to_string());
@@ -1855,7 +1864,7 @@ pub(crate) fn build_props_object_into(
                         // this span separately via `value_start_pos`, and no
                         // current case needs both together).
                         let cache_idx = (!has_event_modifiers)
-                            .then(|| handler_cache_indices.and_then(|m| m.get(&prop_idx)))
+                            .then(|| cache_slot(prop_idx))
                             .flatten();
                         if let Some(idx) = cache_idx {
                             buf.push_str("_cache[");
@@ -2330,13 +2339,7 @@ pub fn process_element_leave<'alloc>(
     // (dynamic props, component, fully-static subtree, hoist_static
     // disabled, …) and the logic below is the sole, unchanged authority.
     pre_reserved_hoist: Option<usize>,
-    // `_cache[N]` indices reserved for THIS element's own inline event
-    // handlers / native `v-model` update handler, keyed by `prop_idx` —
-    // see `VdomCodeGen::handler_cache_reservations`. Reserved in a
-    // document-order pre-pass (`enter_template`) so handler caching numbers
-    // before any static-vnode/`v-memo` caching, matching official Vue's
-    // main-transform-then-`cacheStatic` pass ordering. `None`/absent-key
-    // means the prop is not a cacheable inline handler.
+    // Per-property cache slots reserved by the handler planning pass.
     handler_cache_indices: Option<&FxHashMap<usize, usize>>,
     // `_cache[N]` reserved to hold THIS element's ENTIRE static children
     // array (official Vue: when every one of a node's children is

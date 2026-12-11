@@ -11129,7 +11129,7 @@ impl<'a, C: crate::resolver_core::ResolverCapabilities> ProjectSemanticDispatch<
         loop {
             match advance {
                 ClassMemberAdvance::Done(source) => return source,
-                ClassMemberAdvance::Read(request) => {
+                ClassMemberAdvance::Read(request, ()) => {
                     let delivered = answer(request);
                     advance = self.class_member_delivered(&mut read, delivered);
                 }
@@ -11178,7 +11178,7 @@ impl<'a, C: crate::resolver_core::ResolverCapabilities> ProjectSemanticDispatch<
     ) -> ClassMemberReadStep {
         match advance {
             ClassMemberAdvance::Done(source) => ClassMemberReadStep::Done(source),
-            ClassMemberAdvance::Read(request) => ClassMemberReadStep::Read(request, read),
+            ClassMemberAdvance::Read(request, ()) => ClassMemberReadStep::Read(request, read),
         }
     }
 
@@ -11252,7 +11252,7 @@ impl<'a, C: crate::resolver_core::ResolverCapabilities> ProjectSemanticDispatch<
             let step = match stage {
                 ClassMemberStage::Read(request, frame) => {
                     read.at = Some(frame);
-                    return ClassMemberAdvance::Read(request);
+                    return ClassMemberAdvance::Read(request, ());
                 }
                 ClassMemberStage::Answered(step) => step,
             };
@@ -23201,21 +23201,16 @@ enum ClassMemberStage {
 }
 
 /// Where a member read stands after its latest stage.
-pub(super) enum ClassMemberReadStep {
+pub(super) enum ClassMemberReadStep<State = Box<ClassMemberRead>> {
     /// Where the member reads from; `None` when no class on the path
     /// answers it.
     Done(Option<SemanticNodeId>),
-    /// The walk reads this query next, answered whole, holding everything
-    /// it computed.
-    Read(super::lower::LowerRead, Box<ClassMemberRead>),
+    /// The next query and the state its caller needs to resume the walk.
+    Read(super::lower::LowerRead, State),
 }
 
-/// What one stage of a member walk decided.
-enum ClassMemberAdvance {
-    Done(Option<SemanticNodeId>),
-    /// The walk reads this query next.
-    Read(super::lower::LowerRead),
-}
+/// The in-place driver keeps the walk on its stack between queries.
+type ClassMemberAdvance = ClassMemberReadStep<()>;
 
 /// The lib conditional's recursion on one evaluation path, counted the way
 /// the checker counts it.

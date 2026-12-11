@@ -10,7 +10,7 @@
 pub(crate) mod destructure;
 pub mod prefixed_expr;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::framework::vue::semantic::{
     resolve_simple_expr_with, BindingAccess, VueBindingTable, VueBindingView,
@@ -37,6 +37,9 @@ pub struct BindingResolver<'alloc> {
     /// `___VERTER___instance.` for instance property access. No `.value` suffix.
     /// Block scope `shallowUnwrapRef` handles unwrapping.
     is_tsx: bool,
+    /// Directive source offsets whose handlers capture a loop or slot binding.
+    /// Populated by the VDOM planner for this template.
+    scoped_handler_starts: FxHashSet<u32>,
     /// Stack of active v-for loop-variable rename maps — Vapor-only. Each
     /// entry maps a v-for's raw loop-variable name (the item, or a
     /// destructured sub-binding's leaf name) to its renamed accessor text
@@ -76,8 +79,17 @@ impl<'alloc> BindingResolver<'alloc> {
                 const_props,
             ),
             is_tsx: false,
+            scoped_handler_starts: FxHashSet::default(),
             for_scope_stack: Vec::new(),
         }
+    }
+
+    pub(crate) fn record_scoped_handler(&mut self, prop_start: u32) {
+        self.scoped_handler_starts.insert(prop_start);
+    }
+
+    pub(crate) fn handler_captures_scope(&self, prop_start: u32) -> bool {
+        self.scoped_handler_starts.contains(&prop_start)
     }
 
     /// Push a v-for scope's loop-variable rename map — see

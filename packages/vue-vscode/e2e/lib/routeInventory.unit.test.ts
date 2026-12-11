@@ -4,12 +4,8 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { FIXTURE_SUITE_GLOBS } from "./fixtureSuiteMap";
-import {
-  BARREL_REGRESSION_LOADED_FILES,
-  BARREL_REGRESSION_SUITE_GLOB,
-  BARREL_REGRESSION_TEST_IDS,
-} from "./barrelRegressionManifest";
+import { FIXTURE_SUITE_GLOBS, suiteAllowedForFixture } from "./fixtureSuiteMap";
+import { selectBarrelSuite } from "./barrelRegressionManifest";
 import {
   PROJECTLESS_CONTRACT_LOADED_FILES,
   PROJECTLESS_CONTRACT_TEST_IDS,
@@ -294,10 +290,22 @@ describe("VS Code E2E route inventory", () => {
   });
 
   it("keeps barrel CI focused on the exact typed public-surface regression contract", () => {
-    expect(FIXTURE_SUITE_GLOBS["barrel-exports"]).toEqual([BARREL_REGRESSION_SUITE_GLOB]);
-    expect(BARREL_REGRESSION_LOADED_FILES).toEqual(["barrel-type-integrity.test.js"]);
-    expect(BARREL_REGRESSION_TEST_IDS).toHaveLength(9);
-    expect(new Set(BARREL_REGRESSION_TEST_IDS).size).toBe(BARREL_REGRESSION_TEST_IDS.length);
+    const required = selectBarrelSuite();
+    const exports = selectBarrelSuite("barrel-exports.test");
+    for (const fixture of Object.keys(FIXTURE_SUITE_GLOBS)) {
+      for (const file of [required.glob + ".js", exports.glob + ".js"]) {
+        expect(suiteAllowedForFixture(fixture, file), `${fixture}: ${file}`).toBe(
+          fixture === "barrel-exports",
+        );
+      }
+    }
+    expect(required.glob).toBe("barrel-type-integrity.test");
+    expect(new Set(required.testIds).size).toBe(9);
+    expect(exports.glob).toBe("barrel-exports.test");
+    expect(exports.testIds).toContain("revealing the barrel export opens the authored component");
+    expect(() => selectBarrelSuite("unrelated")).toThrow();
+    expect(selectBarrelSuite("completion.test", { mixedFixtures: true })).toEqual(required);
+    expect(selectBarrelSuite(".test", { mixedFixtures: true })).toEqual(required);
   });
 
   it("retains the explicit editor-owned acceptance routes without inventing managed coverage", () => {

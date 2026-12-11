@@ -50,12 +50,7 @@ import {
   knownProductGapCanariesForRoute,
   knownProductGapsForRoute,
 } from "./lib/knownProductGapManifest";
-import {
-  BARREL_REGRESSION_LOADED_FILES,
-  BARREL_REGRESSION_SUITE_GLOB,
-  BARREL_REGRESSION_TEST_IDS,
-  isBarrelRegressionFixture,
-} from "./lib/barrelRegressionManifest";
+import { selectBarrelSuite } from "./lib/barrelRegressionManifest";
 
 const EDITOR_ACCEPTANCE_FIXTURE = "editor-owned-project";
 const EXTENSION_ACCEPTANCE_FIXTURE = "out-of-tree-monorepo";
@@ -410,9 +405,14 @@ async function main() {
   let totalSkippedProductGaps = 0;
   let totalFailingCanaries = 0;
 
+  const includesOtherFixtures = routesToRun.some((route) => route.fixture !== "barrel-exports");
   for (const [index, route] of routesToRun.entries()) {
     const { fixture, typeProvider } = route;
     const routeLabel = e2eRouteLabel(route);
+    const barrelSuite =
+      fixture === "barrel-exports"
+        ? selectBarrelSuite(onlyPattern, { mixedFixtures: includesOtherFixtures })
+        : undefined;
     // The product keeps Verter-native semantic enrichment and hover contribution
     // off by default. Parity fixtures exercise those opt-in surfaces wholesale, so
     // their BASELINE is that profile; every other fixture baselines on the shipped
@@ -608,8 +608,8 @@ async function main() {
                   ? { VERTER_E2E_ONLY: "out-of-tree-monorepo.test" }
                   : isProjectlessContractFixture(fixture)
                     ? { VERTER_E2E_ONLY: PROJECTLESS_CONTRACT_SUITE_GLOB }
-                    : isBarrelRegressionFixture(fixture)
-                      ? { VERTER_E2E_ONLY: BARREL_REGRESSION_SUITE_GLOB }
+                    : barrelSuite
+                      ? { VERTER_E2E_ONLY: barrelSuite.glob }
                       : CONTRACT_FIXTURES[fixture]
                         ? { VERTER_E2E_ONLY: CONTRACT_FIXTURES[fixture].only }
                         : fixture in PARITY_FIXTURE_CONFIGS
@@ -647,7 +647,6 @@ async function main() {
         const contract = CONTRACT_FIXTURES[fixture];
         const parity = requiredParityRun(fixture, onlyPattern);
         const projectlessContract = isProjectlessContractFixture(fixture);
-        const barrelRegression = isBarrelRegressionFixture(fixture);
         const allowedProductGaps = parity
           ? knownProductGapsForRoute(fixture, typeProvider, parity.testIds)
           : contract
@@ -667,8 +666,8 @@ async function main() {
           ? [`frameworks/${contract.framework}/contract.test.js`]
           : projectlessContract
             ? PROJECTLESS_CONTRACT_LOADED_FILES
-            : barrelRegression
-              ? BARREL_REGRESSION_LOADED_FILES
+            : barrelSuite
+              ? [barrelSuite.glob + ".js"]
               : parity?.loadedFiles;
         // The teardown recording is loaded beside the route's own suites, so the exact
         // loaded inventory names it too.
@@ -685,8 +684,8 @@ async function main() {
               ? requiredFrameworkContractIds(contract.framework)
               : projectlessContract
                 ? PROJECTLESS_CONTRACT_TEST_IDS
-                : barrelRegression
-                  ? BARREL_REGRESSION_TEST_IDS
+                : barrelSuite
+                  ? barrelSuite.testIds
                   : parity?.testIds,
             allowedProductGaps,
             allowedProductGapCanaries,
