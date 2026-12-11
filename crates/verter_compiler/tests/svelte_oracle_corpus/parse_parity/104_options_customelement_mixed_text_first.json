@@ -2,5 +2,11 @@
   "disposition": "rejected",
   "official_code": "svelte_options_invalid_tagname",
   "core": false,
-  "axis": "options"
+  "axis": "options",
+  "aliases": [
+    {
+      "name": "203_options_ce_value_mixed_text_first",
+      "axis": "options_ce"
+    }
+  ]
 }

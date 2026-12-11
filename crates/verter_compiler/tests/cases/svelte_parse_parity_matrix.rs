@@ -10,7 +10,8 @@
 //! parse-entry code set, the `<svelte:options customElement>` value + source-order
 //! arbitration space, the open-tag duplicate-timing forms, and the script-`lang` finite
 //! forms), each wrapped in a §1.2 scaffold, with the pinned compiler's disposition recorded
-//! per fixture as `{ "disposition", "official_code", "core", "axis" }`. The enumerated axes
+//! per fixture. Identical sources with matching expectations share a file, with each original
+//! filename and axis retained in its metadata. The enumerated axes
 //! are the mechanical coverage contract: the generated `manifest.json` lists `required_axes`,
 //! and a Rust COVERAGE gate (below) asserts every required axis has ≥1 committed row, so the
 //! corpus cannot silently lose a finite axis to a hand-audit gap.
@@ -37,6 +38,7 @@
 //! emits no `Main`, asserted by the rejected-row gate over the whole corpus) — there is
 //! NO `KNOWN_ACCEPTED_INVALID` allowlist / escape hatch.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
@@ -51,11 +53,30 @@ fn parse_parity_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/svelte_oracle_corpus/parse_parity")
 }
 
-/// One committed parse-parity row: the fixture basename, its `.svelte` source, the
-/// official disposition (`accepted` / `rejected`), the recorded official code (empty for
-/// an accepted row), the §1.2-core classification (`core`: an ACCEPTED-core fixture must
-/// emit a `Main`; an ACCEPTED non-core one fails closed as an unsupported feature), and the
-/// finite-axis tag (`axis`) the coverage gate keys on.
+/// An original enumerator row represented by a shared physical fixture.
+#[derive(serde::Deserialize)]
+struct Identity {
+    name: String,
+    axis: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Disposition {
+    Accepted,
+    Rejected,
+}
+
+#[derive(serde::Deserialize)]
+struct Metadata {
+    disposition: Disposition,
+    official_code: String,
+    core: bool,
+    axis: String,
+    #[serde(default)]
+    aliases: Vec<Identity>,
+}
+
 struct ParityRow {
     name: String,
     source: String,
@@ -63,26 +84,33 @@ struct ParityRow {
     official_code: String,
     core: bool,
     axis: String,
+    aliases: Vec<Identity>,
 }
 
-/// Load every parse-parity row (`<name>.svelte` + `<name>.json`), sorted by name,
-/// skipping the top-level `manifest.json`. Panics on a malformed metadata file — the
-/// corpus is a closed, generator-owned contract.
+impl ParityRow {
+    fn identities(&self) -> impl Iterator<Item = (&str, &str)> {
+        std::iter::once((self.name.as_str(), self.axis.as_str())).chain(
+            self.aliases
+                .iter()
+                .map(|alias| (alias.name.as_str(), alias.axis.as_str())),
+        )
+    }
+}
+
+/// Each physical source is compiled once with App.svelte. Its logical filenames are
+/// retained for the independent pinned compiler and its axes for the coverage contract.
 fn load_parity_corpus() -> Vec<ParityRow> {
     let dir = parse_parity_dir();
     let mut names: Vec<String> = fs::read_dir(&dir)
         .unwrap_or_else(|e| panic!("read parse-parity corpus dir {}: {e}", dir.display()))
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| p.extension().map(|x| x == "svelte").unwrap_or(false))
+        .map(|entry| entry.expect("read parse-parity directory entry").path())
+        .filter(|p| p.extension().is_some_and(|x| x == "svelte"))
         .map(|p| p.file_stem().unwrap().to_string_lossy().into_owned())
         .collect();
     names.sort();
     assert!(
         !names.is_empty(),
-        "the parse-parity corpus must not be empty: {} (run \
-         `node scripts/gen-svelte-parse-parity-corpus.mjs`)",
-        dir.display()
+        "the parse-parity corpus must not be empty"
     );
 
     names
@@ -90,61 +118,21 @@ fn load_parity_corpus() -> Vec<ParityRow> {
         .map(|name| {
             let source = fs::read_to_string(dir.join(format!("{name}.svelte")))
                 .unwrap_or_else(|e| panic!("read {name}.svelte: {e}"));
-            let json_text = fs::read_to_string(dir.join(format!("{name}.json")))
+            let json = fs::read(dir.join(format!("{name}.json")))
                 .unwrap_or_else(|e| panic!("read {name}.json: {e}"));
-            let disposition = json_string_field(&json_text, "disposition")
-                .unwrap_or_else(|| panic!("{name}.json: missing `disposition` field"));
-            let official_code = json_string_field(&json_text, "official_code")
-                .unwrap_or_else(|| panic!("{name}.json: missing `official_code` field"));
-            let core = json_bool_field(&json_text, "core")
-                .unwrap_or_else(|| panic!("{name}.json: missing `core` field"));
-            let axis = json_string_field(&json_text, "axis")
-                .unwrap_or_else(|| panic!("{name}.json: missing `axis` field"));
-            let accepted = match disposition.as_str() {
-                "accepted" => true,
-                "rejected" => false,
-                other => panic!("{name}.json: invalid disposition `{other}`"),
-            };
+            let meta: Metadata = serde_json::from_slice(&json)
+                .unwrap_or_else(|e| panic!("invalid {name}.json: {e}"));
             ParityRow {
                 name,
                 source,
-                accepted,
-                official_code,
-                core,
-                axis,
+                accepted: matches!(meta.disposition, Disposition::Accepted),
+                official_code: meta.official_code,
+                core: meta.core,
+                axis: meta.axis,
+                aliases: meta.aliases,
             }
         })
         .collect()
-}
-
-/// Extract a `"key": "value"` string field from a flat metadata JSON object (no JSON
-/// crate in the test binary — the metadata is a closed, generator-authored flat object).
-fn json_string_field(json_text: &str, key: &str) -> Option<String> {
-    let needle = format!("\"{key}\"");
-    let after_key = &json_text[json_text.find(&needle)? + needle.len()..];
-    let after_colon = &after_key[after_key.find(':')? + 1..];
-    let open = after_colon.find('"')? + 1;
-    let rest = &after_colon[open..];
-    let close = rest.find('"')?;
-    Some(rest[..close].to_string())
-}
-
-/// Extract a `"key": true|false` boolean field from a flat metadata JSON object. Reads
-/// the token after the colon up to the next `,` / `}` and matches `true` / `false`.
-fn json_bool_field(json_text: &str, key: &str) -> Option<bool> {
-    let needle = format!("\"{key}\"");
-    let after_key = &json_text[json_text.find(&needle)? + needle.len()..];
-    let after_colon = &after_key[after_key.find(':')? + 1..];
-    let token: String = after_colon
-        .chars()
-        .skip_while(|c| c.is_whitespace())
-        .take_while(|c| c.is_ascii_alphabetic())
-        .collect();
-    match token.as_str() {
-        "true" => Some(true),
-        "false" => Some(false),
-        _ => None,
-    }
 }
 
 /// Compile a parse-parity row source through the client backend.
@@ -240,12 +228,15 @@ fn every_official_rejected_row_fails_closed_with_exact_official_code() {
                 // A non-`OfficialReject` refusal (an unsupported feature) is acceptable
                 // ONLY for an audited exception row; otherwise the row must classify as an
                 // exact-code `OfficialReject`.
-                if !is_non_official_reject_exception(&row.name) {
+                for (name, _) in row
+                    .identities()
+                    .filter(|(name, _)| !is_non_official_reject_exception(name))
+                {
                     failures.push(format!(
                         "{}: official REJECTS this ({}) but Verter refused through a \
                          non-OfficialReject path (no exact official code) and the row is not \
                          an audited NON_OFFICIAL_REJECT_ROWS exception",
-                        row.name, row.official_code
+                        name, row.official_code
                     ));
                 }
             }
@@ -328,7 +319,11 @@ fn non_official_reject_exception_rows_are_real_rejected_rows() {
     let corpus = load_parity_corpus();
     let mut stale = Vec::new();
     for (name, _reason) in NON_OFFICIAL_REJECT_ROWS {
-        let matches = corpus.iter().any(|r| &r.name == name && !r.accepted);
+        let matches = corpus
+            .iter()
+            .filter(|row| !row.accepted)
+            .flat_map(ParityRow::identities)
+            .any(|(row_name, _)| row_name == *name);
         if !matches {
             stale.push(*name);
         }
@@ -349,54 +344,40 @@ fn non_official_reject_exception_rows_are_real_rejected_rows() {
 //      enforces it on the committed corpus the default hermetic run reads.)
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// The `required_axes` string-array from the generated `manifest.json` — the finite-axis
-/// coverage contract. Reads the flat `"required_axes": [ "a", "b", … ]` array without a JSON
-/// crate (the manifest is a closed, generator-authored object).
-fn required_axes_from_manifest() -> Vec<String> {
-    let manifest_path = parse_parity_dir().join("manifest.json");
-    let text = fs::read_to_string(&manifest_path)
-        .unwrap_or_else(|e| panic!("read {}: {e}", manifest_path.display()));
-    let needle = "\"required_axes\"";
-    let after_key = &text[text
-        .find(needle)
-        .unwrap_or_else(|| panic!("manifest.json: missing `required_axes`"))
-        + needle.len()..];
-    let open = after_key
-        .find('[')
-        .unwrap_or_else(|| panic!("manifest.json: `required_axes` is not an array"));
-    let close = after_key[open..]
-        .find(']')
-        .unwrap_or_else(|| panic!("manifest.json: `required_axes` array is unterminated"))
-        + open;
-    after_key[open + 1..close]
-        .split(',')
-        .map(|s| s.trim().trim_matches('"').to_string())
-        .filter(|s| !s.is_empty())
-        .collect()
-}
-
 #[test]
 fn every_required_finite_axis_has_at_least_one_committed_row() {
-    let corpus = load_parity_corpus();
-    let required = required_axes_from_manifest();
-    assert!(
-        !required.is_empty(),
-        "manifest.json `required_axes` must not be empty — the coverage contract is missing"
-    );
-    let mut missing = Vec::new();
-    for axis in &required {
-        let count = corpus.iter().filter(|r| &r.axis == axis).count();
-        if count == 0 {
-            missing.push(axis.clone());
-        }
+    #[derive(serde::Deserialize)]
+    struct Manifest {
+        total: usize,
+        required_axes: Vec<String>,
+        axis_counts: BTreeMap<String, usize>,
     }
+
+    let path = parse_parity_dir().join("manifest.json");
+    let manifest: Manifest = serde_json::from_slice(&fs::read(&path).expect("read manifest.json"))
+        .expect("invalid parse-parity manifest");
+    let corpus = load_parity_corpus();
+    let mut identities = std::collections::BTreeSet::new();
+    let mut counts = BTreeMap::<String, usize>::new();
+    for (name, axis) in corpus.iter().flat_map(ParityRow::identities) {
+        assert!(
+            identities.insert(name),
+            "duplicate parse-parity identity: {name}"
+        );
+        *counts.entry(axis.to_owned()).or_default() += 1;
+    }
+    assert_eq!(identities.len(), manifest.total);
+    assert_eq!(counts, manifest.axis_counts);
     assert!(
-        missing.is_empty(),
-        "these REQUIRED finite axes have NO committed parse-parity rows (a dropped enumerator — \
-         the corpus silently lost a finite axis; run \
-         `node scripts/gen-svelte-parse-parity-corpus.mjs`):\n{}",
-        missing.join("\n")
+        !manifest.required_axes.is_empty(),
+        "empty required axis list"
     );
+    for axis in manifest.required_axes {
+        assert!(
+            counts.contains_key(&axis),
+            "missing required parse-parity axis: {axis}"
+        );
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -407,7 +388,6 @@ fn every_required_finite_axis_has_at_least_one_committed_row() {
 #[cfg(feature = "svelte-oracle")]
 mod freshness {
     use super::*;
-    use std::collections::BTreeMap;
     use std::process::Command;
 
     fn workspace_root() -> PathBuf {
@@ -461,16 +441,18 @@ mod freshness {
             } else {
                 row.official_code.clone()
             };
-            match oracle.get(&row.name) {
-                Some(actual) if *actual == expected => {}
-                Some(actual) => wrong.push(format!(
-                    "{}: committed `{expected}`, but the pinned compiler yields `{actual}`",
-                    row.name
-                )),
-                None => wrong.push(format!(
-                    "{}: no oracle outcome (corpus/oracle mismatch)",
-                    row.name
-                )),
+            for (name, _) in row.identities() {
+                match oracle.get(name) {
+                    Some(actual) if *actual == expected => {}
+                    Some(actual) => wrong.push(format!(
+                        "{}: committed `{expected}`, but the pinned compiler yields `{actual}`",
+                        name
+                    )),
+                    None => wrong.push(format!(
+                        "{}: no oracle outcome (corpus/oracle mismatch)",
+                        name
+                    )),
+                }
             }
         }
         assert!(
@@ -504,30 +486,7 @@ mod freshness {
             String::from_utf8_lossy(&output.stderr)
         );
         let stdout = String::from_utf8(output.stdout).expect("oracle stdout is utf8");
-        parse_oracle_json(&stdout)
-    }
-
-    /// Parse the oracle's flat `{ "name": "code" }` JSON object (no JSON crate).
-    fn parse_oracle_json(text: &str) -> BTreeMap<String, String> {
-        let mut map = BTreeMap::new();
-        let body = text
-            .trim()
-            .trim_start_matches('{')
-            .trim_end_matches('}')
-            .trim();
-        if body.is_empty() {
-            return map;
-        }
-        for entry in body.split(",\n") {
-            let entry = entry.trim().trim_end_matches(',');
-            if entry.is_empty() {
-                continue;
-            }
-            let (k, v) = entry.split_once(':').expect("oracle entry has a colon");
-            let key = k.trim().trim_matches('"').to_string();
-            let val = v.trim().trim_matches('"').to_string();
-            map.insert(key, val);
-        }
-        map
+        serde_json::from_str(&stdout)
+            .expect("oracle output must map logical filenames to dispositions")
     }
 }

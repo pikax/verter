@@ -2,5 +2,11 @@
   "disposition": "rejected",
   "official_code": "js_parse_error",
   "core": false,
-  "axis": "options"
+  "axis": "options",
+  "aliases": [
+    {
+      "name": "206_options_ce_value_malformed_bare_lt",
+      "axis": "options_ce"
+    }
+  ]
 }

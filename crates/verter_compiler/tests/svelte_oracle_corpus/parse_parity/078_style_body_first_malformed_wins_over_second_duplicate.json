@@ -2,5 +2,11 @@
   "disposition": "rejected",
   "official_code": "css_expected_identifier",
   "core": false,
-  "axis": "style_body"
+  "axis": "style_body",
+  "aliases": [
+    {
+      "name": "182_read_style_first_unterminated_beats_second_duplicate",
+      "axis": "read_style"
+    }
+  ]
 }
