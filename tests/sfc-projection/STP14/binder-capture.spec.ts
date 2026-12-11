@@ -42,11 +42,6 @@ test("STP14 dirty twins for each forbidden design are rejected", () => {
   assert.ok(assertCapturePolicy(overLifting).some((row) => row.code === "over-lifting"));
 });
 
-test("STP14 evaluate joins the rust capture, closure, typeof, cycle and duplicate cases", async () => {
-  const result = await evaluateStp14();
-  assert.equal(result.errors.length, 0, JSON.stringify(result.errors, null, 2));
-});
-
 test("STP14 product-only evaluation skips Rust execution", async () => {
   const result = await evaluateStp14({
     skipRust: true,

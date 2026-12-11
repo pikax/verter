@@ -9,13 +9,9 @@ test.describe("Import map", () => {
     await page.waitForTimeout(3000);
   });
 
-  test("Import Map tab/button exists", async ({ page }) => {
-    const importMapTab = page.locator(".import-map-tab");
-    await expect(importMapTab).toBeVisible({ timeout: 5000 });
-  });
-
   test("clicking Import Map shows JSON content", async ({ page }) => {
     const importMapTab = page.locator(".import-map-tab");
+    await expect(importMapTab).toBeVisible({ timeout: 5000 });
     await importMapTab.click();
     await page.waitForTimeout(1000);
 

@@ -107,6 +107,22 @@ import {
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
+// The verifier reports canonical obligations. Also check the independently authored manifest.
+function assertVerifiedCases(result, mandatoryCases) {
+  const { manifest, errors } = loadNodeManifest(
+    REPO_ROOT,
+    `tests/sfc-projection/${result.node}/manifest.json`,
+  );
+  assert.equal(errors.length, 0, JSON.stringify(errors));
+  assert.ok(!manifest.mandatoryCases.includes("STP1-harness"));
+  assert.deepEqual([...result.mandatoryCases].sort(), [...mandatoryCases].sort());
+  const selected = selectedCaseIds(result);
+  for (const id of mandatoryCases) {
+    assert.ok(manifest.mandatoryCases.includes(id), `missing manifest case ${id}`);
+    assert.ok(selected.includes(id), `missing selected case ${id}`);
+  }
+}
+
 function loadProducts() {
   const root = loadRootManifest(REPO_ROOT);
   assert.equal(root.errors.length, 0, JSON.stringify(root.errors));
@@ -610,15 +626,6 @@ test("STP2 verify: all mandatory cases run on each admitted engine", async () =>
   }
 });
 
-test("STP5 node manifest is runnable without STP1 mandatory cases", () => {
-  const node = loadNodeManifest(REPO_ROOT, "tests/sfc-projection/STP5/manifest.json");
-  assert.equal(node.errors.length, 0, JSON.stringify(node.errors));
-  for (const id of STP5_MANDATORY_CASES) {
-    assert.ok(node.manifest.mandatoryCases.includes(id), `missing ${id}`);
-  }
-  assert.ok(!node.manifest.mandatoryCases.includes("STP1-harness"));
-});
-
 test("STP5 verify: encoding, reject twins, and selected-build capability on both engines", async () => {
   const result = await verifyNode({
     repoRoot: REPO_ROOT,
@@ -628,10 +635,7 @@ test("STP5 verify: encoding, reject twins, and selected-build capability on both
     json: true,
   });
   assert.equal(result.ok, true, JSON.stringify(result.errors, null, 2));
-  assert.deepEqual([...STP5_MANDATORY_CASES].sort(), [...result.mandatoryCases].sort());
-  for (const id of STP5_MANDATORY_CASES) {
-    assert.ok(selectedCaseIds(result).includes(id), `missing selected case ${id}`);
-  }
+  assertVerifiedCases(result, STP5_MANDATORY_CASES);
   assert.equal(result.engines.length, 2, JSON.stringify(result.engines));
   assert.equal(result.harnessRuns.length, 2);
   for (const run of result.harnessRuns) {
@@ -1032,15 +1036,6 @@ test("STP6 --require-all does not demand STP1 cases", async () => {
   }
 });
 
-test("STP7 node manifest is runnable without STP1 mandatory cases", () => {
-  const node = loadNodeManifest(REPO_ROOT, "tests/sfc-projection/STP7/manifest.json");
-  assert.equal(node.errors.length, 0, JSON.stringify(node.errors));
-  for (const id of STP7_MANDATORY_CASES) {
-    assert.ok(node.manifest.mandatoryCases.includes(id), `missing ${id}`);
-  }
-  assert.ok(!node.manifest.mandatoryCases.includes("STP1-harness"));
-});
-
 test("STP7 verify: svelte shape, holes, realm, reuse, and scope on both engines", async () => {
   const result = await verifyNode({
     repoRoot: REPO_ROOT,
@@ -1050,10 +1045,7 @@ test("STP7 verify: svelte shape, holes, realm, reuse, and scope on both engines"
     json: true,
   });
   assert.equal(result.ok, true, JSON.stringify(result.errors, null, 2));
-  assert.deepEqual([...STP7_MANDATORY_CASES].sort(), [...result.mandatoryCases].sort());
-  for (const id of STP7_MANDATORY_CASES) {
-    assert.ok(selectedCaseIds(result).includes(id), `missing selected case ${id}`);
-  }
+  assertVerifiedCases(result, STP7_MANDATORY_CASES);
   assert.equal(result.engines.length, 2, JSON.stringify(result.engines));
   assert.equal(result.harnessRuns.length, 2);
   for (const run of result.harnessRuns) {
@@ -1102,15 +1094,6 @@ test("STP7 --require-all does not demand STP1 cases", async () => {
   }
 });
 
-test("STP8 node manifest is runnable without STP1 mandatory cases", () => {
-  const node = loadNodeManifest(REPO_ROOT, "tests/sfc-projection/STP8/manifest.json");
-  assert.equal(node.errors.length, 0, JSON.stringify(node.errors));
-  for (const id of STP8_MANDATORY_CASES) {
-    assert.ok(node.manifest.mandatoryCases.includes(id), `missing ${id}`);
-  }
-  assert.ok(!node.manifest.mandatoryCases.includes("STP1-harness"));
-});
-
 test("STP8 verify: ratified ABI and topology on both engines", async () => {
   const result = await verifyNode({
     repoRoot: REPO_ROOT,
@@ -1120,10 +1103,7 @@ test("STP8 verify: ratified ABI and topology on both engines", async () => {
     json: true,
   });
   assert.equal(result.ok, true, JSON.stringify(result.errors, null, 2));
-  assert.deepEqual([...STP8_MANDATORY_CASES].sort(), [...result.mandatoryCases].sort());
-  for (const id of STP8_MANDATORY_CASES) {
-    assert.ok(selectedCaseIds(result).includes(id), `missing selected case ${id}`);
-  }
+  assertVerifiedCases(result, STP8_MANDATORY_CASES);
   assert.equal(result.engines.length, 2, JSON.stringify(result.engines));
   assert.equal(result.harnessRuns.length, 2);
   for (const run of result.harnessRuns) {
@@ -1156,15 +1136,6 @@ test("STP8 --require-all does not demand STP1 cases", async () => {
   }
 });
 
-test("STP9 node manifest is runnable without STP1 mandatory cases", () => {
-  const node = loadNodeManifest(REPO_ROOT, "tests/sfc-projection/STP9/manifest.json");
-  assert.equal(node.errors.length, 0, JSON.stringify(node.errors));
-  for (const id of STP9_MANDATORY_CASES) {
-    assert.ok(node.manifest.mandatoryCases.includes(id), `missing ${id}`);
-  }
-  assert.ok(!node.manifest.mandatoryCases.includes("STP1-harness"));
-});
-
 test("STP9 verify: source-backed plan identities on both engines", async () => {
   const result = await verifyNode({
     repoRoot: REPO_ROOT,
@@ -1174,10 +1145,8 @@ test("STP9 verify: source-backed plan identities on both engines", async () => {
     json: true,
   });
   assert.equal(result.ok, true, JSON.stringify(result.errors, null, 2));
-  assert.deepEqual([...STP9_MANDATORY_CASES].sort(), [...result.mandatoryCases].sort());
-  for (const id of STP9_MANDATORY_CASES) {
-    assert.ok(selectedCaseIds(result).includes(id), `missing selected case ${id}`);
-  }
+  assertVerifiedCases(result, STP9_MANDATORY_CASES);
+  assert.ok(!selectedCaseIds(result).includes("STP1-harness"));
   assert.equal(result.engines.length, 2, JSON.stringify(result.engines));
   assert.equal(result.harnessRuns.length, 2);
   for (const run of result.harnessRuns) {
@@ -1195,39 +1164,6 @@ test("STP9 verify: source-backed plan identities on both engines", async () => {
   assert.equal(result.incremental, "fresh");
 });
 
-test("STP9 --require-all does not demand STP1 cases", async () => {
-  const result = await verifyNode({
-    repoRoot: REPO_ROOT,
-    node: "STP9",
-    engine: "all",
-    requireAll: true,
-    skipProbes: true,
-  });
-  assert.equal(result.ok, true, JSON.stringify(result.errors, null, 2));
-  assert.ok(!selectedCaseIds(result).includes("STP1-harness"));
-  for (const id of STP9_MANDATORY_CASES) {
-    assert.ok(selectedCaseIds(result).includes(id), `missing ${id}`);
-  }
-});
-
-test("STP10 node manifest is runnable without STP1 mandatory cases", () => {
-  const node = loadNodeManifest(REPO_ROOT, "tests/sfc-projection/STP10/manifest.json");
-  assert.equal(node.errors.length, 0, JSON.stringify(node.errors));
-  for (const id of STP10_MANDATORY_CASES) {
-    assert.ok(node.manifest.mandatoryCases.includes(id), `missing ${id}`);
-  }
-  assert.ok(!node.manifest.mandatoryCases.includes("STP1-harness"));
-});
-
-test("STP11 node manifest is runnable without STP1 mandatory cases", () => {
-  const node = loadNodeManifest(REPO_ROOT, "tests/sfc-projection/STP11/manifest.json");
-  assert.equal(node.errors.length, 0, JSON.stringify(node.errors));
-  for (const id of STP11_MANDATORY_CASES) {
-    assert.ok(node.manifest.mandatoryCases.includes(id), `missing ${id}`);
-  }
-  assert.ok(!node.manifest.mandatoryCases.includes("STP1-harness"));
-});
-
 test("STP11 verify: script setup on both engines", async () => {
   const result = await verifyNode({
     repoRoot: REPO_ROOT,
@@ -1237,10 +1173,7 @@ test("STP11 verify: script setup on both engines", async () => {
     json: true,
   });
   assert.equal(result.ok, true, JSON.stringify(result.errors, null, 2));
-  assert.deepEqual([...STP11_MANDATORY_CASES].sort(), [...result.mandatoryCases].sort());
-  for (const id of STP11_MANDATORY_CASES) {
-    assert.ok(selectedCaseIds(result).includes(id), `missing selected case ${id}`);
-  }
+  assertVerifiedCases(result, STP11_MANDATORY_CASES);
   assert.equal(result.harnessRuns.length, 2);
   for (const run of result.harnessRuns) {
     assert.equal(run.positiveDiagnostics.length, 0, JSON.stringify(run));
@@ -1249,15 +1182,6 @@ test("STP11 verify: script setup on both engines", async () => {
     assert.ok(run.definition, JSON.stringify(run));
   }
   assert.equal(result.incremental, "fresh");
-});
-
-test("STP14 node manifest is runnable without STP1 mandatory cases", () => {
-  const node = loadNodeManifest(REPO_ROOT, "tests/sfc-projection/STP14/manifest.json");
-  assert.equal(node.errors.length, 0, JSON.stringify(node.errors));
-  for (const id of STP14_MANDATORY_CASES) {
-    assert.ok(node.manifest.mandatoryCases.includes(id), `missing ${id}`);
-  }
-  assert.ok(!node.manifest.mandatoryCases.includes("STP1-harness"));
 });
 
 test("STP14 verify: binder-aware capture on both engines", async () => {
@@ -1269,10 +1193,7 @@ test("STP14 verify: binder-aware capture on both engines", async () => {
     json: true,
   });
   assert.equal(result.ok, true, JSON.stringify(result.errors, null, 2));
-  assert.deepEqual([...STP14_MANDATORY_CASES].sort(), [...result.mandatoryCases].sort());
-  for (const id of STP14_MANDATORY_CASES) {
-    assert.ok(selectedCaseIds(result).includes(id), `missing selected case ${id}`);
-  }
+  assertVerifiedCases(result, STP14_MANDATORY_CASES);
   assert.equal(result.harnessRuns.length, 2);
   for (const run of result.harnessRuns) {
     assert.equal(run.positiveDiagnostics.length, 0, JSON.stringify(run));
@@ -1304,15 +1225,6 @@ test("STP14 product-only verification skips Rust capture tests", async () => {
   }
 });
 
-test("STP15 node manifest is runnable without STP1 mandatory cases", () => {
-  const node = loadNodeManifest(REPO_ROOT, "tests/sfc-projection/STP15/manifest.json");
-  assert.equal(node.errors.length, 0, JSON.stringify(node.errors));
-  for (const id of STP15_MANDATORY_CASES) {
-    assert.ok(node.manifest.mandatoryCases.includes(id), `missing ${id}`);
-  }
-  assert.ok(!node.manifest.mandatoryCases.includes("STP1-harness"));
-});
-
 test("STP15 verify: live read/write views on both engines", async () => {
   const result = await verifyNode({
     repoRoot: REPO_ROOT,
@@ -1322,10 +1234,7 @@ test("STP15 verify: live read/write views on both engines", async () => {
     json: true,
   });
   assert.equal(result.ok, true, JSON.stringify(result.errors, null, 2));
-  assert.deepEqual([...STP15_MANDATORY_CASES].sort(), [...result.mandatoryCases].sort());
-  for (const id of STP15_MANDATORY_CASES) {
-    assert.ok(selectedCaseIds(result).includes(id), `missing selected case ${id}`);
-  }
+  assertVerifiedCases(result, STP15_MANDATORY_CASES);
   assert.equal(result.harnessRuns.length, 2);
   for (const run of result.harnessRuns) {
     assert.equal(run.positiveDiagnostics.length, 0, JSON.stringify(run));
@@ -1338,15 +1247,6 @@ test("STP15 verify: live read/write views on both engines", async () => {
   assert.equal(result.incremental, "fresh");
 });
 
-test("STP16 node manifest is runnable without STP1 mandatory cases", () => {
-  const node = loadNodeManifest(REPO_ROOT, "tests/sfc-projection/STP16/manifest.json");
-  assert.equal(node.errors.length, 0, JSON.stringify(node.errors));
-  for (const id of STP16_MANDATORY_CASES) {
-    assert.ok(node.manifest.mandatoryCases.includes(id), `missing ${id}`);
-  }
-  assert.ok(!node.manifest.mandatoryCases.includes("STP1-harness"));
-});
-
 test("STP16 verify: public constructor and instance contract on both engines", async () => {
   const result = await verifyNode({
     repoRoot: REPO_ROOT,
@@ -1356,10 +1256,7 @@ test("STP16 verify: public constructor and instance contract on both engines", a
     json: true,
   });
   assert.equal(result.ok, true, JSON.stringify(result.errors, null, 2));
-  assert.deepEqual([...STP16_MANDATORY_CASES].sort(), [...result.mandatoryCases].sort());
-  for (const id of STP16_MANDATORY_CASES) {
-    assert.ok(selectedCaseIds(result).includes(id), `missing selected case ${id}`);
-  }
+  assertVerifiedCases(result, STP16_MANDATORY_CASES);
   assert.equal(result.harnessRuns.length, 2);
   for (const run of result.harnessRuns) {
     // Every rejected design is an `@ts-expect-error` in the positive probe,
@@ -1373,15 +1270,6 @@ test("STP16 verify: public constructor and instance contract on both engines", a
   assert.equal(result.incremental, "fresh");
 });
 
-test("STP17 node manifest is runnable without STP1 mandatory cases", () => {
-  const node = loadNodeManifest(REPO_ROOT, "tests/sfc-projection/STP17/manifest.json");
-  assert.equal(node.errors.length, 0, JSON.stringify(node.errors));
-  for (const id of STP17_MANDATORY_CASES) {
-    assert.ok(node.manifest.mandatoryCases.includes(id), `missing ${id}`);
-  }
-  assert.ok(!node.manifest.mandatoryCases.includes("STP1-harness"));
-});
-
 test("STP17 verify: attribute operations and consumer channels on both engines", async () => {
   const result = await verifyNode({
     repoRoot: REPO_ROOT,
@@ -1391,10 +1279,7 @@ test("STP17 verify: attribute operations and consumer channels on both engines",
     json: true,
   });
   assert.equal(result.ok, true, JSON.stringify(result.errors, null, 2));
-  assert.deepEqual([...STP17_MANDATORY_CASES].sort(), [...result.mandatoryCases].sort());
-  for (const id of STP17_MANDATORY_CASES) {
-    assert.ok(selectedCaseIds(result).includes(id), `missing selected case ${id}`);
-  }
+  assertVerifiedCases(result, STP17_MANDATORY_CASES);
   assert.equal(result.harnessRuns.length, 2);
   for (const run of result.harnessRuns) {
     assert.equal(run.positiveDiagnostics.length, 0, JSON.stringify(run));
@@ -1407,15 +1292,6 @@ test("STP17 verify: attribute operations and consumer channels on both engines",
   assert.equal(result.incremental, "fresh");
 });
 
-test("STP18 node manifest is runnable without STP1 mandatory cases", () => {
-  const node = loadNodeManifest(REPO_ROOT, "tests/sfc-projection/STP18/manifest.json");
-  assert.equal(node.errors.length, 0, JSON.stringify(node.errors));
-  for (const id of STP18_MANDATORY_CASES) {
-    assert.ok(node.manifest.mandatoryCases.includes(id), `missing ${id}`);
-  }
-  assert.ok(!node.manifest.mandatoryCases.includes("STP1-harness"));
-});
-
 test("STP18 verify: one inference transaction per use on both engines", async () => {
   const result = await verifyNode({
     repoRoot: REPO_ROOT,
@@ -1425,10 +1301,7 @@ test("STP18 verify: one inference transaction per use on both engines", async ()
     json: true,
   });
   assert.equal(result.ok, true, JSON.stringify(result.errors, null, 2));
-  assert.deepEqual([...STP18_MANDATORY_CASES].sort(), [...result.mandatoryCases].sort());
-  for (const id of STP18_MANDATORY_CASES) {
-    assert.ok(selectedCaseIds(result).includes(id), `missing selected case ${id}`);
-  }
+  assertVerifiedCases(result, STP18_MANDATORY_CASES);
   assert.equal(result.harnessRuns.length, 2);
   for (const run of result.harnessRuns) {
     assert.equal(run.positiveDiagnostics.length, 0, JSON.stringify(run));
@@ -1442,15 +1315,6 @@ test("STP18 verify: one inference transaction per use on both engines", async ()
   assert.equal(result.incremental, "fresh");
 });
 
-test("STP19 node manifest is runnable without STP1 mandatory cases", () => {
-  const node = loadNodeManifest(REPO_ROOT, "tests/sfc-projection/STP19/manifest.json");
-  assert.equal(node.errors.length, 0, JSON.stringify(node.errors));
-  for (const id of STP19_MANDATORY_CASES) {
-    assert.ok(node.manifest.mandatoryCases.includes(id), `missing ${id}`);
-  }
-  assert.ok(!node.manifest.mandatoryCases.includes("STP1-harness"));
-});
-
 test("STP19 verify: advanced generic uses and foreign contracts on both engines", async () => {
   const result = await verifyNode({
     repoRoot: REPO_ROOT,
@@ -1460,10 +1324,7 @@ test("STP19 verify: advanced generic uses and foreign contracts on both engines"
     json: true,
   });
   assert.equal(result.ok, true, JSON.stringify(result.errors, null, 2));
-  assert.deepEqual([...STP19_MANDATORY_CASES].sort(), [...result.mandatoryCases].sort());
-  for (const id of STP19_MANDATORY_CASES) {
-    assert.ok(selectedCaseIds(result).includes(id), `missing selected case ${id}`);
-  }
+  assertVerifiedCases(result, STP19_MANDATORY_CASES);
   assert.equal(result.harnessRuns.length, 2);
   for (const run of result.harnessRuns) {
     assert.equal(run.positiveDiagnostics.length, 0, JSON.stringify(run));
@@ -1477,15 +1338,6 @@ test("STP19 verify: advanced generic uses and foreign contracts on both engines"
   assert.equal(result.incremental, "fresh");
 });
 
-test("STS0 node manifest is runnable without STP1 mandatory cases", () => {
-  const node = loadNodeManifest(REPO_ROOT, "tests/sfc-projection/STS0/manifest.json");
-  assert.equal(node.errors.length, 0, JSON.stringify(node.errors));
-  for (const id of STS0_MANDATORY_CASES) {
-    assert.ok(node.manifest.mandatoryCases.includes(id), `missing ${id}`);
-  }
-  assert.ok(!node.manifest.mandatoryCases.includes("STP1-harness"));
-});
-
 test("STP10 verify: emission correspondence on both engines", async () => {
   const result = await verifyNode({
     repoRoot: REPO_ROOT,
@@ -1495,10 +1347,7 @@ test("STP10 verify: emission correspondence on both engines", async () => {
     json: true,
   });
   assert.equal(result.ok, true, JSON.stringify(result.errors, null, 2));
-  assert.deepEqual([...STP10_MANDATORY_CASES].sort(), [...result.mandatoryCases].sort());
-  for (const id of STP10_MANDATORY_CASES) {
-    assert.ok(selectedCaseIds(result).includes(id), `missing selected case ${id}`);
-  }
+  assertVerifiedCases(result, STP10_MANDATORY_CASES);
   assert.equal(result.engines.length, 2, JSON.stringify(result.engines));
   assert.equal(result.harnessRuns.length, 2);
   for (const run of result.harnessRuns) {
@@ -1525,10 +1374,7 @@ test("STS0 verify: ratified Svelte profile lock on both engines", async () => {
     json: true,
   });
   assert.equal(result.ok, true, JSON.stringify(result.errors, null, 2));
-  assert.deepEqual([...STS0_MANDATORY_CASES].sort(), [...result.mandatoryCases].sort());
-  for (const id of STS0_MANDATORY_CASES) {
-    assert.ok(selectedCaseIds(result).includes(id), `missing selected case ${id}`);
-  }
+  assertVerifiedCases(result, STS0_MANDATORY_CASES);
   assert.equal(result.engines.length, 2, JSON.stringify(result.engines));
   assert.equal(result.harnessRuns.length, 2);
   for (const run of result.harnessRuns) {
