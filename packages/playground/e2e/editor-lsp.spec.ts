@@ -11,8 +11,7 @@ import { getOutputCode } from "./helpers";
 test.describe("Editor LSP Features", () => {
   test.beforeEach(async ({ page }) => {
     await page.goto("/");
-    // Wait for WASM init + initial compilation + TS worker init
-    await page.waitForTimeout(5000);
+    await expect(page.locator(".editor-container .monaco-editor")).toBeVisible();
   });
 
   // ── 1. Lint diagnostics ──
@@ -56,66 +55,29 @@ test.describe("Editor LSP Features", () => {
   // ── 2. Compiler diagnostics as markers ──
 
   test.describe("Compiler diagnostics", () => {
-    test("compiler error markers appear for broken template", async ({ page }) => {
-      // We need to type code that causes a compiler error with a span
-      // Use the Monaco editor's textarea to replace content
-      const editorArea = page.locator(".monaco-editor");
-      await editorArea.click();
-
-      // Select all and delete
+    test("marks a missing v-if expression and clears the marker after correction", async ({
+      page,
+    }) => {
+      const editor = page.locator(".editor-container .monaco-editor");
+      await editor.click();
       await page.keyboard.press("ControlOrMeta+a");
-      await page.keyboard.press("Delete");
-      await page.waitForTimeout(500);
+      await page.keyboard.insertText("<template>\n  <div v-if></div>\n</template>");
 
-      // Type a template with an invalid directive that should produce a compiler diagnostic
-      const brokenCode = [
-        '<script setup lang="ts">',
-        "const count = ref(0)",
-        "</script>",
-        "",
-        "<template>",
-        "  <div v-for>broken</div>",
-        "</template>",
-      ].join("\n");
+      const marker = editor.locator(".squiggly-error");
+      await expect(marker).toBeVisible();
+      await page.keyboard.press("F8");
+      const diagnostic = "v-if/v-else-if is missing expression.";
+      await expect(editor.getByRole("alert")).toContainText(diagnostic);
 
-      await page.keyboard.type(brokenCode, { delay: 5 });
-
-      // Wait for recompilation
-      await page.waitForTimeout(3000);
-
-      // The error panel at bottom should show errors
-      const errorsArea = page.locator(".errors, .error-list, .error-message");
-      // At minimum, the editor should not crash
-      const editorVisible = await page.locator(".monaco-editor").isVisible();
-      expect(editorVisible).toBe(true);
-    });
-
-    test("error markers clear when code is fixed", async ({ page }) => {
-      // Start with broken code
-      const editorArea = page.locator(".monaco-editor");
-      await editorArea.click();
+      await page.keyboard.press("Escape");
+      const error = page.locator(".message-container").filter({ hasText: diagnostic });
+      await expect(error).toBeVisible();
+      await editor.click();
       await page.keyboard.press("ControlOrMeta+a");
-      await page.keyboard.press("Delete");
-      await page.waitForTimeout(300);
-
-      // Type broken code
-      await page.keyboard.type("<template><div v-for>x</div></template>", { delay: 5 });
-      await page.waitForTimeout(2000);
-
-      // Now fix it
-      await page.keyboard.press("ControlOrMeta+a");
-      await page.keyboard.press("Delete");
-      await page.waitForTimeout(300);
-
-      await page.keyboard.type(
-        '<template><div v-for="item in items" :key="item">{{ item }}</div></template>',
-        { delay: 5 },
-      );
-      await page.waitForTimeout(2000);
-
-      // Error squigglies should be gone (or at least no crash)
-      const editorVisible = await page.locator(".monaco-editor").isVisible();
-      expect(editorVisible).toBe(true);
+      await page.keyboard.insertText("<template>\n  <div></div>\n</template>");
+      await expect(editor.locator(".view-line").filter({ hasText: "<div></div>" })).toBeVisible();
+      await expect(error).toHaveCount(0);
+      await expect(marker).toHaveCount(0);
     });
   });
 

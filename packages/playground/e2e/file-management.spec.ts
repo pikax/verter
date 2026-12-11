@@ -57,14 +57,6 @@ test.describe("File management", () => {
     await expect(otherTab).toBeVisible();
   });
 
-  test("Import Map tab is available", async ({ page }) => {
-    const importMapTab = page.locator(".file-selector .tab, .file-selector button", {
-      hasText: /import.?map/i,
-    });
-    const count = await importMapTab.count();
-    expect(count).toBeGreaterThanOrEqual(0);
-  });
-
   test("new .vue file has default template content", async ({ page }) => {
     await addFile(page, "Child.vue");
 

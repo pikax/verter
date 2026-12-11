@@ -24,8 +24,7 @@ function filterUnexpectedAuthoringErrors(errors: string[]): string[] {
 test.describe("New playground features", () => {
   test.beforeEach(async ({ page }) => {
     await page.goto("/");
-    // Wait for WASM init + initial compilation
-    await page.waitForTimeout(4000);
+    await expect(page.locator(".editor-panel")).toBeVisible();
   });
 
   // ── Phase 1: Code Actions (Lint Fix button) ──
@@ -202,19 +201,12 @@ test.describe("New playground features", () => {
     });
 
     test("rule browser shows rules grouped by category", async ({ page }) => {
-      const lintTab = page.locator(".output-tabs button", { hasText: "Lint" });
-      await lintTab.click();
-      await page.waitForTimeout(1000);
-
-      const rulesBtn = page.locator(".lint-toolbar .view-btn", { hasText: "Rules" });
-      await rulesBtn.click();
-      await page.waitForTimeout(500);
-
-      // If metadata is available, should have category sections
-      const sections = page.locator(".lint-section");
-      const count = await sections.count();
-      // May be 0 if WASM doesn't support getLintRuleMetadata yet
-      expect(count).toBeGreaterThanOrEqual(0);
+      await page.getByRole("button", { name: /^Lint\b/ }).click();
+      await page.getByRole("button", { name: /^Rules/ }).click();
+      const essential = page.locator(".lint-section").filter({
+        has: page.locator("summary", { hasText: /^vue-essential\s*\(/ }),
+      });
+      await expect(essential.getByText("require-v-for-key", { exact: true })).toBeVisible();
     });
 
     test("switching between Issues and Rules views works", async ({ page }) => {

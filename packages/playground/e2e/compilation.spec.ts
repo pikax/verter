@@ -47,13 +47,6 @@ test.describe("Compilation", () => {
     expect(code).toMatch(/\.(app|button)|data-v-|font-family|text-align/);
   });
 
-  test("compilation timing is displayed", async ({ page }) => {
-    // Look for timing display somewhere in the header or output
-    const timing = page.locator("text=/\\d+(\\.\\d+)?\\s*ms/");
-    const count = await timing.count();
-    expect(count).toBeGreaterThanOrEqual(0);
-  });
-
   test("preview renders without errors after compilation", async ({ page }) => {
     const errors: string[] = [];
     page.on("console", (msg) => {
@@ -67,13 +60,5 @@ test.describe("Compilation", () => {
     await expect(h1).toHaveText("Hello from Verter!");
 
     expect(filterCriticalErrors(errors)).toEqual([]);
-  });
-
-  test("invalid template shows error indication", async ({ page }) => {
-    // Type invalid Vue template into the editor
-    // This test is best-effort since we'd need to interact with Monaco
-    // Just verify the app doesn't crash with broken input
-    const editor = page.locator(".monaco-editor");
-    await expect(editor).toBeVisible({ timeout: 5000 });
   });
 });
