@@ -418,7 +418,7 @@ fn no_reject_row_leaks_a_main() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 #[cfg(feature = "svelte-oracle")]
-mod freshness {
+mod svelte_oracle_harness {
     use super::*;
     use std::collections::BTreeMap;
     use std::process::Command;

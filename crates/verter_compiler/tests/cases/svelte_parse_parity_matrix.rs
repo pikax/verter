@@ -435,7 +435,7 @@ fn every_required_finite_axis_has_at_least_one_committed_row() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 #[cfg(feature = "svelte-oracle")]
-mod freshness {
+mod svelte_oracle_harness {
     use super::*;
     use std::collections::BTreeMap;
     use std::process::Command;

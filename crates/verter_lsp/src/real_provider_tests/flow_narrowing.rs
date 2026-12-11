@@ -330,13 +330,18 @@ narrowing_partition!(flow_narrowing_semantics_partition_24, 24);
 narrowing_partition!(flow_narrowing_semantics_partition_25, 25);
 narrowing_partition!(flow_narrowing_semantics_partition_26, 26);
 
-async fn run_narrowing_matrix(session: &RealProviderTestSession, fixtures: Vec<SfcFixture>) {
+async fn run_narrowing_matrix(
+    session: &RealProviderTestSession,
+    build: fn(usize, bool) -> SfcFixture,
+    size: usize,
+) {
     let mut slot = FixtureSlot::new(session);
-    for fixture in &fixtures {
-        assert_fixture(session, &mut slot, fixture, |_| async {}).await;
-        if fixture.name.ends_with("Broken") {
-            // One planted error per callback (plus the canary): every
-            // callback body was type-checked.
+    for broken in [false, true] {
+        let fixture = build(size, broken);
+        assert_fixture(session, &mut slot, &fixture, |_| async {}).await;
+        slot.close(session).await;
+        if broken {
+            // One planted error per callback, plus the canary.
             assert_eq!(
                 fixture.expected.len(),
                 fixture.guarded_callbacks + 1,
@@ -345,44 +350,22 @@ async fn run_narrowing_matrix(session: &RealProviderTestSession, fixtures: Vec<S
             );
         }
     }
-    slot.close(session).await;
 }
 
-/// One provider session per matrix size. 128, 256, 512 and 1024 each publish
-/// and require exact diagnostics. A single session walking every size exceeded
-/// the debug budget. `assert_production_matrix_growth` counts linearity; it
-/// does not replace this sweep.
+/// Each size gets its own provider session. Reopen the document with each
+/// twin's full source and require its own canary and exact diagnostics.
 macro_rules! narrowing_matrix_case {
-    ($name:ident, $build:ident, $broken:literal) => {
+    ($name:ident, $build:ident, $($size:literal),+) => {
         paste::paste! {
-            real_provider_test!(
-                [<$name _128>],
-                fixture = FIXTURE,
-                async fn run(session) {
-                    run_narrowing_matrix(session, vec![ide_fixtures::$build(128, $broken)]).await;
-                }
-            );
-            real_provider_test!(
-                [<$name _256>],
-                fixture = FIXTURE,
-                async fn run(session) {
-                    run_narrowing_matrix(session, vec![ide_fixtures::$build(256, $broken)]).await;
-                }
-            );
-            real_provider_test!(
-                [<$name _512>],
-                fixture = FIXTURE,
-                async fn run(session) {
-                    run_narrowing_matrix(session, vec![ide_fixtures::$build(512, $broken)]).await;
-                }
-            );
-            real_provider_test!(
-                [<$name _1024>],
-                fixture = FIXTURE,
-                async fn run(session) {
-                    run_narrowing_matrix(session, vec![ide_fixtures::$build(1024, $broken)]).await;
-                }
-            );
+            $(
+                real_provider_test!(
+                    [<$name _ $size>],
+                    fixture = FIXTURE,
+                    async fn run(session) {
+                        run_narrowing_matrix(session, ide_fixtures::$build, $size).await;
+                    }
+                );
+            )+
         }
     };
 }
@@ -390,40 +373,32 @@ macro_rules! narrowing_matrix_case {
 narrowing_matrix_case!(
     flow_narrowing_linear_matrix_checks_every_callback,
     flat_matrix,
-    false
-);
-narrowing_matrix_case!(
-    flow_narrowing_linear_matrix_checks_every_callback_broken,
-    flat_matrix,
-    true
+    128,
+    256,
+    512,
+    1024
 );
 narrowing_matrix_case!(
     flow_narrowing_linear_matrix_checks_nested_callbacks,
     nested_matrix,
-    false
-);
-narrowing_matrix_case!(
-    flow_narrowing_linear_matrix_checks_nested_callbacks_broken,
-    nested_matrix,
-    true
+    128,
+    256,
+    512,
+    1024
 );
 narrowing_matrix_case!(
     flow_narrowing_linear_matrix_checks_component_callbacks,
     component_matrix,
-    false
-);
-narrowing_matrix_case!(
-    flow_narrowing_linear_matrix_checks_component_callbacks_broken,
-    component_matrix,
-    true
+    128,
+    256,
+    512,
+    1024
 );
 narrowing_matrix_case!(
     flow_narrowing_linear_matrix_checks_nested_component_callbacks,
     nested_component_matrix,
-    false
-);
-narrowing_matrix_case!(
-    flow_narrowing_linear_matrix_checks_nested_component_callbacks_broken,
-    nested_component_matrix,
-    true
+    128,
+    256,
+    512,
+    1024
 );

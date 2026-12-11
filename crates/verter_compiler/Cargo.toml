@@ -40,7 +40,7 @@ dhat-heap = []
 # Node subprocess is the deterministic generated-artifact checker, while it
 # keeps the HERMETIC committed-golden structural guard in
 # `tests/cases/svelte_goldens_in_sync.rs`. Run the live oracle with
-# `cargo test -p verter_compiler --features svelte-oracle --test main svelte_oracle_harness`.
+# `cargo test -p verter_compiler --features svelte-oracle --lib --test main -- svelte_oracle_harness::`.
 svelte-oracle = []
 # Opt-in Svelte conformance-observability side channel (the typed observations
 # the Svelte conformance corpus tooling consumes): a thread-local trace captured
