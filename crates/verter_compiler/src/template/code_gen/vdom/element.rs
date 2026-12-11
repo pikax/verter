@@ -10,7 +10,6 @@
 
 use crate::ast::types::{ChildrenMode, ElementNode, TemplateAst};
 use crate::code_transform::{AnchorKind, SegmentAnchor};
-use crate::framework::vue::vdom::HandlerPlan;
 use crate::template::binding::prefixed_expr::build_prefixed_expr;
 use crate::template::binding::prefixed_expr::find_prop_oxc_exp;
 use crate::template::binding::BindingResolver;
@@ -951,14 +950,11 @@ pub(crate) fn build_props_object_into(
     skip_prop_index: Option<usize>,
     force_js: bool,
     anchors: &mut Vec<SegmentAnchor>,
-    handler_cache_indices: Option<&FxHashMap<usize, HandlerPlan>>,
+    handler_cache_indices: Option<&FxHashMap<usize, usize>>,
 ) -> PropsResult {
-    let handler_plan = |prop_idx: usize| handler_cache_indices.and_then(|m| m.get(&prop_idx));
-    let is_scope_bound = |prop_idx: usize| handler_plan(prop_idx) == Some(&HandlerPlan::ScopeBound);
-    let cache_slot = |prop_idx: usize| match handler_plan(prop_idx) {
-        Some(&HandlerPlan::Cached(idx)) => Some(idx),
-        _ => None,
-    };
+    let is_scope_bound =
+        |prop_idx: usize| resolver.handler_captures_scope(element.props[prop_idx].start);
+    let cache_slot = |prop_idx: usize| handler_cache_indices.and_then(|map| map.get(&prop_idx));
     let mut dynamic_props: Vec<String> = Vec::with_capacity(4);
     // Collect spread expressions from v-bind/v-on without args.
     // These need _mergeProps() wrapping when mixed with regular props.
@@ -2343,8 +2339,8 @@ pub fn process_element_leave<'alloc>(
     // (dynamic props, component, fully-static subtree, hoist_static
     // disabled, …) and the logic below is the sole, unchanged authority.
     pre_reserved_hoist: Option<usize>,
-    // Per-property cache slots and scope captures from the handler planning pass.
-    handler_cache_indices: Option<&FxHashMap<usize, HandlerPlan>>,
+    // Per-property cache slots reserved by the handler planning pass.
+    handler_cache_indices: Option<&FxHashMap<usize, usize>>,
     // `_cache[N]` reserved to hold THIS element's ENTIRE static children
     // array (official Vue: when every one of a node's children is
     // individually cacheable, `cacheStatic` groups them into ONE cached

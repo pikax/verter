@@ -64,8 +64,6 @@ pub mod text;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::framework::vue::vdom::HandlerPlan;
-
 use crate::code_transform::{MappedGeneratedText, SegmentAnchor};
 
 use crate::ast::types::{
@@ -188,8 +186,7 @@ pub struct VdomCodeGen<'ast, 'alloc> {
     /// logic, which remains the sole authority for them — this map is
     /// purely additive, never a second hoist-decision engine.
     hoist_reservations: FxHashMap<usize, usize>,
-    /// Cache slots for stable handlers and markers for handlers that capture
-    /// a loop or slot binding, keyed by element `NodeId` then `prop_idx`.
+    /// Cache slots for stable handlers, keyed by element `NodeId` then `prop_idx`.
     /// Populated once by [`Self::reserve_handler_caches`] in
     /// `enter_template`, BEFORE `self.cache_index` starts being consumed by
     /// static-vnode/`v-memo` caching during the main bottom-up walk —
@@ -199,7 +196,7 @@ pub struct VdomCodeGen<'ast, 'alloc> {
     /// Reservation itself walks in the SAME bottom-up (children-then-self)
     /// order `leave_element` visits nodes, so relative ordering among
     /// handlers matches; it does not attempt to interleave with `v-memo`.
-    handler_cache_reservations: FxHashMap<usize, FxHashMap<usize, HandlerPlan>>,
+    handler_cache_reservations: FxHashMap<usize, FxHashMap<usize, usize>>,
     /// `_cache[N]` reserved to hold an element's ENTIRE static children
     /// array as one group, keyed by the element's own `NodeId`. Populated
     /// by [`Self::reserve_array_group_caches`] in `enter_template`: an
@@ -348,7 +345,7 @@ impl<'ast, 'alloc> VdomCodeGen<'ast, 'alloc> {
                 if oxc_el.zip(oxc_exp).is_some_and(|(element, exp)| {
                     self.oxc_ast.reads_scope(exp, element.props_scope)
                 }) {
-                    reservations.insert(prop_idx, HandlerPlan::ScopeBound);
+                    self.resolver.record_scoped_handler(prop.start);
                     continue;
                 }
                 if is_on {
@@ -366,13 +363,13 @@ impl<'ast, 'alloc> VdomCodeGen<'ast, 'alloc> {
                     {
                         let idx = self.cache_index;
                         self.cache_index += 1;
-                        reservations.insert(prop_idx, HandlerPlan::Cached(idx));
+                        reservations.insert(prop_idx, idx);
                     }
                 } else {
                     // This native model update handler has no template-scope capture.
                     let idx = self.cache_index;
                     self.cache_index += 1;
-                    reservations.insert(prop_idx, HandlerPlan::Cached(idx));
+                    reservations.insert(prop_idx, idx);
                 }
             }
             if !reservations.is_empty() {
