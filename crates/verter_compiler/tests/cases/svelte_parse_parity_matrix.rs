@@ -211,10 +211,13 @@ fn is_non_official_reject_exception(name: &str) -> bool {
 #[test]
 fn every_official_rejected_row_fails_closed_with_exact_official_code() {
     let mut failures = Vec::new();
-    for row in load_parity_corpus() {
-        if row.accepted {
-            continue;
-        }
+    let corpus = load_parity_corpus();
+    let mut rejected = corpus.iter().filter(|row| !row.accepted).peekable();
+    assert!(
+        rejected.peek().is_some(),
+        "expected rejected parse-parity fixtures"
+    );
+    for row in rejected {
         let result = compile(&row.source);
         match &result {
             // An emitted `Main` is always a leak — official rejects this input.
@@ -314,39 +317,6 @@ fn every_accepted_core_row_emits_a_main_and_no_accepted_row_is_over_rejected() {
         "the parse-parity corpus has accepted-row failures (an over-rejection, or a \
          §1.2-core accept that did not emit a Main):\n{}",
         failures.join("\n")
-    );
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// (3) The "no accepted-invalid leak" property is STRUCTURAL (no allowlist escape hatch).
-// ─────────────────────────────────────────────────────────────────────────────
-
-#[test]
-fn no_rejected_row_leaks_a_main() {
-    // The architect's bar, proven STRUCTURALLY (not by a constant): iterate every
-    // official-`rejected` fixture and assert NONE emits a `Main`. This is the real
-    // "no accepted-invalid" guarantee — it FAILS if a leak is reintroduced (a recovery
-    // point that emits a divergent module), with no `KNOWN_ACCEPTED_INVALID` escape hatch.
-    let mut leaks = Vec::new();
-    let mut rejected_seen = 0usize;
-    for row in load_parity_corpus() {
-        if row.accepted {
-            continue;
-        }
-        rejected_seen += 1;
-        if let Ok(js) = compile(&row.source) {
-            leaks.push(format!("{}: leaked a Main:\n{js}", row.name));
-        }
-    }
-    assert!(
-        rejected_seen > 0,
-        "expected the parse-parity corpus to contain rejected rows"
-    );
-    assert!(
-        leaks.is_empty(),
-        "official-rejected fixtures that leaked a Main (no accepted-invalid escape hatch \
-         exists):\n{}",
-        leaks.join("\n\n")
     );
 }
 
