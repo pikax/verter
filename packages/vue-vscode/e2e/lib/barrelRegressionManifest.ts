@@ -22,7 +22,7 @@ const BARREL_REGRESSION_TEST_IDS = [
 ] as const;
 
 const BARREL_EXPORTS_TEST_IDS = [
-  "barrel imports and component props type-check",
+  "barrel imports resolve and only the unlabeled Button reports a prop error",
   "hover on the barrel export exposes the component props",
   "the barrel module specifier opens the authored component definition",
   "the barrel export name resolves to the authored component",

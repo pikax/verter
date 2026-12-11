@@ -44,16 +44,23 @@ suite("Barrel exports", function () {
     return locations.map((location) => location.uri.toString());
   }
 
-  test("barrel imports and component props type-check", async function () {
+  test("barrel imports resolve and only the unlabeled Button reports a prop error", async function () {
     const diagnostics = await waitForDiagnosticsSettled(app.uri);
-    const errors = diagnostics.filter((d) => {
-      const code = typeof d.code === "object" ? d.code.value : d.code;
-      return [2307, 2322, 2769].includes(Number(code));
-    });
+    const errors = diagnostics
+      .map((d) => ({
+        code: Number(typeof d.code === "object" ? d.code.value : d.code),
+        line: d.range.start.line,
+        message: d.message,
+      }))
+      .filter(({ code }) => [2307, 2322, 2769].includes(code));
+    const incompleteButton = position(app, "<Button />", 1);
+    // The empty tag is also the completion probe. Its required label must be diagnosed.
     assert.deepEqual(
-      errors.map((d) => d.message),
-      [],
+      errors.map(({ code, line }) => ({ code, line })),
+      [{ code: 2322, line: incompleteButton.line }],
+      errors.map(({ message }) => message).join("\n"),
     );
+    assert.match(errors[0].message, /Property 'label' is missing/);
   });
 
   test("hover on the barrel export exposes the component props", async function () {
