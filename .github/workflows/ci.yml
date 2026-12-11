@@ -823,7 +823,7 @@ jobs:
         shard: [1, 2]
     env:
       # No spaces: NODE_OPTIONS splits on them.
-      SFC_SHARD_1: '^STP(6|9|10|16|18)\sverify:'
+      SFC_SHARD_1: '^STP(6|9|10|16|17|18)\sverify:'
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.97.1
