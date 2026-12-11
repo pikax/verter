@@ -63,13 +63,9 @@ test.describe("New playground features", () => {
   // ── Phase 2: Document Outline ──
 
   test.describe("Phase 2: Outline Panel", () => {
-    test("Outline tab is visible", async ({ page }) => {
-      const tab = page.locator(".output-tabs button", { hasText: "Outline" });
-      await expect(tab).toBeVisible({ timeout: 5000 });
-    });
-
     test("clicking Outline tab shows outline panel", async ({ page }) => {
       const tab = page.locator(".output-tabs button", { hasText: "Outline" });
+      await expect(tab).toBeVisible({ timeout: 5000 });
       await tab.click();
       await page.waitForTimeout(1000);
 
@@ -127,13 +123,9 @@ test.describe("New playground features", () => {
   // ── Phase 4: Source Map Panel ──
 
   test.describe("Phase 4: Source Map Panel", () => {
-    test("Map tab is visible", async ({ page }) => {
-      const tab = page.locator(".output-tabs button", { hasText: "Map" });
-      await expect(tab).toBeVisible({ timeout: 5000 });
-    });
-
     test("clicking Map tab shows source map panel", async ({ page }) => {
       const tab = page.locator(".output-tabs button", { hasText: "Map" });
+      await expect(tab).toBeVisible({ timeout: 5000 });
       await tab.click();
       await page.waitForTimeout(1000);
 
@@ -233,13 +225,9 @@ test.describe("New playground features", () => {
   // ── Phase 6: Virtual Files Panel ──
 
   test.describe("Phase 6: Virtual Files Panel", () => {
-    test("Files tab is visible", async ({ page }) => {
-      const tab = page.locator(".output-tabs button", { hasText: "Files" });
-      await expect(tab).toBeVisible({ timeout: 5000 });
-    });
-
     test("clicking Files tab shows virtual files panel", async ({ page }) => {
       const tab = page.locator(".output-tabs button", { hasText: "Files" });
+      await expect(tab).toBeVisible({ timeout: 5000 });
       await tab.click();
       await page.waitForTimeout(1000);
 
@@ -273,13 +261,9 @@ test.describe("New playground features", () => {
   // ── Phase 7: CSS Selector Matching ──
 
   test.describe("Phase 7: CSS Match Panel", () => {
-    test("CSS Match tab is visible", async ({ page }) => {
-      const tab = page.locator(".output-tabs button", { hasText: "CSS Match" });
-      await expect(tab).toBeVisible({ timeout: 5000 });
-    });
-
     test("clicking CSS Match tab shows match panel", async ({ page }) => {
       const tab = page.locator(".output-tabs button", { hasText: "CSS Match" });
+      await expect(tab).toBeVisible({ timeout: 5000 });
       await tab.click();
       await page.waitForTimeout(1000);
 

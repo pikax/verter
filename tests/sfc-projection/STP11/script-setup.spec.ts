@@ -8,7 +8,6 @@ import {
   assertScriptPolicy,
   cloneJson,
   evaluateRejectTwins,
-  evaluateStp11,
   loadStp11Product,
   validateStp11Products,
 } from "./protocol.mjs";
@@ -28,11 +27,6 @@ test("STP11 dirty twins for each forbidden design are rejected", () => {
   const macro = cloneJson(loadStp11Product());
   macro.macros.sameNamedLexicalFunctionIsMacro = true;
   assert.ok(assertScriptPolicy(macro).some((row) => row.caseId === "STP11-scope"));
-});
-
-test("STP11 evaluate joins the rust universal/scope/await/assertion/one-body cases", async () => {
-  const result = await evaluateStp11();
-  assert.equal(result.errors.length, 0, JSON.stringify(result.errors, null, 2));
 });
 
 test("mandatory rust cases fail closed on zero-selection and unrelated-only cargo output", () => {

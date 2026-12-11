@@ -17,13 +17,10 @@ test.describe("Output tabs", () => {
     await expect(previewTab).toBeVisible({ timeout: 5000 });
   });
 
-  test("Files tab is visible", async ({ page }) => {
+  test("Files tab exposes the style output", async ({ page }) => {
     const filesTab = page.locator(".output-tabs button", { hasText: "Files" });
     await expect(filesTab).toBeVisible({ timeout: 5000 });
-  });
-
-  test("Files tab exposes the style output", async ({ page }) => {
-    await page.locator(".output-tabs button", { hasText: "Files" }).click();
+    await filesTab.click();
     await expect(page.locator(".vfile-btn", { hasText: "style[0]" })).toBeVisible();
   });
 

@@ -7,22 +7,11 @@ import { test, expect } from "@playwright/test";
 import { getPreviewFrame, filterCriticalErrors, addFile } from "./helpers";
 
 test.describe("Playground UI rendering", () => {
-  test.beforeEach(async ({ page }) => {
+  test("SplitPane renders the editor, file tabs and output panels", async ({ page }) => {
     await page.goto("/");
-    await page.waitForTimeout(4000);
-  });
+    // Monaco mounting catches a lost template ref in the compiled editor container.
+    await expect(page.locator(".monaco-editor").first()).toBeVisible({ timeout: 10000 });
 
-  // @ai-generated - Regression: Monaco editor must mount inside the editor container.
-  // Previously, filter_setup_return in verter_host stripped template ref bindings
-  // (ref="editorContainer") from the setup return object, causing the ref to not bind
-  // and Monaco to never create its editor instance.
-  test("Monaco editor mounts in the left panel", async ({ page }) => {
-    const monacoEditor = page.locator(".monaco-editor");
-    await expect(monacoEditor.first()).toBeVisible({ timeout: 10000 });
-  });
-
-  // @ai-generated - SplitPane must render both panes with visible content
-  test("SplitPane renders both editor and output panels", async ({ page }) => {
     const firstPane = page.locator(".pane.first");
     const secondPane = page.locator(".pane.second");
 
@@ -38,16 +27,10 @@ test.describe("Playground UI rendering", () => {
     expect(secondBox!.width).toBeGreaterThan(100);
     expect(firstBox!.height).toBeGreaterThan(0);
     expect(secondBox!.height).toBeGreaterThan(0);
-  });
 
-  // @ai-generated - File tabs must be visible
-  test("file tabs are visible with default App.vue", async ({ page }) => {
     const appTab = page.locator(".file-selector .tab", { hasText: "App.vue" });
     await expect(appTab).toBeVisible({ timeout: 5000 });
-  });
 
-  // @ai-generated - Output tabs must be visible
-  test("output tabs are visible", async ({ page }) => {
     const previewTab = page.locator(".output-tabs button", { hasText: "Preview" });
     const filesTab = page.locator(".output-tabs button", { hasText: "Files" });
     const analysisTab = page.locator(".output-tabs button", { hasText: "Analysis" });
@@ -58,7 +41,7 @@ test.describe("Playground UI rendering", () => {
 });
 
 test.describe("Playground default template", () => {
-  test("should load without console errors", async ({ page }) => {
+  test("renders the preview and updates the count on each click", async ({ page }) => {
     const errors: string[] = [];
     page.on("console", (msg) => {
       if (msg.type() === "error") {
@@ -70,43 +53,15 @@ test.describe("Playground default template", () => {
     });
 
     await page.goto("/");
-    await page.waitForTimeout(4000);
-
-    expect(filterCriticalErrors(errors)).toEqual([]);
-  });
-
-  test("should render the preview with the default component", async ({ page }) => {
-    await page.goto("/");
-    await page.waitForTimeout(4000);
 
     const frame = await getPreviewFrame(page);
 
-    const h1 = frame.locator("h1");
-    await expect(h1).toBeVisible({ timeout: 5000 });
-    await expect(h1).toHaveText("Hello from Verter!");
+    const heading = frame.locator("h1");
+    await expect(heading).toBeVisible({ timeout: 5000 });
+    await expect(heading).toHaveText("Hello from Verter!");
 
     const button = frame.locator("button");
     await expect(button).toBeVisible({ timeout: 5000 });
-    await expect(button).toHaveText("Count: 0");
-  });
-
-  test("should support reactivity - clicking button increments count", async ({ page }) => {
-    const errors: string[] = [];
-    page.on("console", (msg) => {
-      if (msg.type() === "error") {
-        errors.push(msg.text());
-      }
-    });
-    page.on("pageerror", (err) => {
-      errors.push(err.message);
-    });
-
-    await page.goto("/");
-    await page.waitForTimeout(4000);
-
-    const frame = await getPreviewFrame(page);
-
-    const button = frame.locator("button");
     await expect(button).toHaveText("Count: 0", { timeout: 5000 });
 
     await button.click();
@@ -115,32 +70,8 @@ test.describe("Playground default template", () => {
     await button.click();
     await expect(button).toHaveText("Count: 2", { timeout: 3000 });
 
+    expect(errors.filter((error) => error.includes("nextSibling"))).toEqual([]);
     expect(filterCriticalErrors(errors)).toEqual([]);
-  });
-
-  test("should not have nextSibling errors during re-render", async ({ page }) => {
-    const errors: string[] = [];
-    page.on("console", (msg) => {
-      if (msg.type() === "error") {
-        errors.push(msg.text());
-      }
-    });
-    page.on("pageerror", (err) => {
-      errors.push(err.message);
-    });
-
-    await page.goto("/");
-    await page.waitForTimeout(4000);
-
-    const frame = await getPreviewFrame(page);
-
-    const button = frame.locator("button");
-    await expect(button).toBeVisible({ timeout: 5000 });
-    await button.click();
-    await page.waitForTimeout(1000);
-
-    const nextSiblingErrors = errors.filter((e) => e.includes("nextSibling"));
-    expect(nextSiblingErrors).toEqual([]);
   });
 });
 
