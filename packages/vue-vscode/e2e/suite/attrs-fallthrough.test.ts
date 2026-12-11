@@ -116,14 +116,4 @@ suite(`Attrs Fallthrough [${FIXTURE_NAME}]`, function () {
     );
     expect(tsErrors, "should have no TS errors mentioning FunctionalBtn").to.have.length(0);
   });
-
-  test("diagnostics summary", function () {
-    const allDiags = getVerterDiags();
-    const unknownProps = getUnknownPropDiags();
-    console.log(`    Total Verter diagnostics: ${allDiags.length}`);
-    console.log(`    Unknown-prop diagnostics: ${unknownProps.length}`);
-    for (const d of unknownProps) {
-      console.log(`      L${d.range.start.line + 1}: ${d.message}`);
-    }
-  });
 });

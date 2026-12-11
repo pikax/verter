@@ -22,7 +22,11 @@ Each test workspace is a self-contained fixture in `e2e/fixtures/`:
 | `no-config/`           | Bare folder with no tsconfig or package.json |
 | `single-file/`         | Single `.vue` file only                      |
 
-**All 29 tests run for every fixture** — no suite-level skips. The extension works with default tsgo/tsserver config even without tsconfig. Individual tests that check for specific template tokens (e.g. `{{ title }}`) pass with an N/A message when the token isn't in the fixture.
+Fixture discovery uses `e2e/lib/fixtureSuiteMap.ts`. Barrel suites load only on
+`barrel-exports`. Its default CI run requires all nine typed-surface checks.
+Run the export and navigation suite for that fixture with
+`E2E_ROUTES=barrel-exports@tsserver E2E_ONLY=barrel-exports.test pnpm --filter verter-vscode test:e2e:run`.
+The runner checks the selected suite's exact test inventory in either mode.
 
 ## Running Tests
 

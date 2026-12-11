@@ -149,11 +149,6 @@ describe("verter.config.build_cmd_args", function()
 end)
 
 describe("verter.config.build_cmd", function()
-  it("returns a function (root-aware cmd), not a static list", function()
-    local cmd = config.build_cmd(merged())
-    assert.are.equal("function", type(cmd))
-  end)
-
   it("spawns via rpc.start with the resolved root and forwards VERTER_LOG", function()
     -- Stub vim.lsp.rpc.start so NO real server is spawned; capture its args.
     local captured = nil
