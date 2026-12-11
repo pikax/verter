@@ -87,7 +87,7 @@ subset. Retained functions: `resolved_dag_budget`, `len`, `is_empty`,
 `try_get_analysis`, `try_get_artifact`, `try_get_last_known_good`,
 `has_node`, `node_ids`, `reset`, `restart_driver`, `quiesce`,
 `stage_task_boundary`, `wait_stage_tasks_before`,
-`register_resolved_deps`, `config`, `commit_artifact`,
+`register_resolved_deps`, `config`, `commit_artifact`, `historical_artifacts_over_capacity`,
 `remove_artifact_not_newer_than`, `overlay`, `invalidate`, `remove`,
 `close_file`, `has_driver_thread`, `driver_loop_native`, `drive_one`,
 `drive_all`, `wait_or_drive`, `wait_or_drive_with_caller`. Retained types:

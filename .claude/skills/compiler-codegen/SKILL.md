@@ -150,6 +150,13 @@ in its existing forward pass over the node arena:
   differ). `BindingContext::within` and the `v-for` / `v-slot` binding helpers
   read it in place through `verter_parser`'s `EnclosingScope` trait.
 
+Client renderers use the element's props scope when planning event and native
+model update handlers. A handler that captures a loop alias or slot parameter
+must be recreated for each binding and listed among the vnode's dynamic props.
+A handler with no capture remains eligible for caching inside the same loop.
+Parse inline statements as a function body so references before a `return`
+participate in scope checks and binding prefixing.
+
 Receiving rules: query names through a handle (`LexicalScopes::declares`,
 `declares_completion_of`, `own_names`) or the shared `EnclosingScope`; never
 flatten a handle's inherited names into a per-element / per-expression list, never

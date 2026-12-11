@@ -257,7 +257,13 @@ fn parse_statement_list<'alloc>(
     let binding_ctx = scope.binding_ctx(span.start, ide_completion);
 
     verter_audit::attribute_n!(CompilerExpressionParse, source_slice.len());
-    let ret = verter_parser::oxc_parse::Parser::new(alloc, source_slice, source_type).parse();
+    // Vue emits a statement handler as a function body, where `return` is legal.
+    let ret = verter_parser::oxc_parse::Parser::new(alloc, source_slice, source_type)
+        .with_options(oxc_parser::ParseOptions {
+            allow_return_outside_function: true,
+            ..Default::default()
+        })
+        .parse();
 
     if ret.fatal_error || !ret.diagnostics.is_empty() {
         let mut errors = ret.diagnostics.into_vec();
@@ -270,9 +276,7 @@ fn parse_statement_list<'alloc>(
             // even though the statement grammar could not read it either. Saying
             // `false` here would claim a single-expression shape the parse never
             // established, and codegen would put the unreadable text inside a
-            // `(…)` container: `@click="a = 1; return"` is a parse error as a
-            // Program (an illegal top-level `return`) yet is perfectly valid as
-            // the BODY of the emitted arrow.
+            // `(…)` container instead of a statement body.
             multi_statement: true,
             statements: None,
             errors: Some(errors),

@@ -4162,12 +4162,10 @@ const b = ref(null)
     );
 }
 
-/// A value the STATEMENT grammar cannot read is still not a single expression —
-/// that is why it took the statement path. `a = 1; return` is an illegal
-/// top-level `return` as a Program, yet is valid as the emitted arrow's BODY,
-/// so it must keep the statement container rather than fall into `(…)`.
+/// An event handler is a function body: a return statement preserves the
+/// statement container and the scope of the statements that precede it.
 #[test]
-fn handler_the_statement_grammar_rejects_still_gets_a_statement_body() {
+fn returning_event_handler_keeps_statement_bindings() {
     let source = r#"<script setup>
 import { ref } from 'vue'
 const a = ref(0)
@@ -4175,12 +4173,12 @@ const a = ref(0)
 <template><button @click="a = 1; return">x</button></template>"#;
     let vdom = compile_and_validate_template(source);
     assert!(
-        vdom.contains("$event => {a = 1; return}"),
+        vdom.contains("$event => {$setup.a = 1; return}"),
         "VDOM must keep the statement body, got:\n{vdom}"
     );
     let vapor = compile_and_validate_vapor_template(source);
     assert!(
-        vapor.contains("() => { a = 1; return }"),
+        vapor.contains("() => { _ctx.a = 1; return }"),
         "Vapor must keep the statement body -- and omit the unused $event \
          param, got:\n{vapor}"
     );

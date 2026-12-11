@@ -2,12 +2,15 @@ use super::*;
 
 #[test]
 fn handler_capturing_its_own_loop_item_is_fresh_per_row() {
-    let code = compile_and_validate_template(
-        r#"<template><button v-for="tab in tabs" :key="tab.mode" @click="store.select(tab.mode)" @focus="store.focus()">Select</button></template>"#,
-    );
-    assert!(code.contains("select(tab.mode)"), "{code}");
-    assert!(!code.contains("onClick: _cache"), "{code}");
-    assert!(code.contains("onFocus: _cache"), "{code}");
+    for handler in ["store.select(tab.mode)", "store.select(tab.mode); return"] {
+        let code = compile_and_validate_template(&format!(
+            r#"<template><button v-for="tab in tabs" :key="tab.mode" @click="{handler}" @focus="store.focus()">Select</button></template>"#,
+        ));
+        assert!(code.contains("_ctx.store.select(tab.mode)"), "{code}");
+        assert!(!code.contains("onClick: _cache"), "{code}");
+        assert!(code.contains("onFocus: _cache"), "{code}");
+        assert!(code.contains(r#"["onClick"]"#), "{code}");
+    }
 }
 
 #[test]

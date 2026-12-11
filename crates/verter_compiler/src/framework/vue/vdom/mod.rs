@@ -39,6 +39,7 @@ mod events;
 mod interpolation;
 mod model;
 mod plan;
+pub(crate) use plan::HandlerPlan;
 mod props;
 pub(crate) mod slot_content;
 mod slots;
