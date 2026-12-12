@@ -538,6 +538,21 @@ describe("CI Rust path eligibility", () => {
     );
   });
 
+  it("uses the shared compiler cache for the four debug editor binaries", () => {
+    const build = workflowJobs(ci).get("build-lsp-debug") ?? "";
+    expect(build).toContain("mozilla-actions/sccache-action@v0.0.11");
+    expect(build).toContain('SCCACHE_GHA_VERSION: "verter-rust-test-v1"');
+    expect(build).toContain('CARGO_PROFILE_TEST_DEBUG: "0"');
+    expect(build).toContain("RUSTC_WRAPPER: sccache");
+    expect(build).toContain(
+      `--config 'profile.dev.debug=0' --config 'profile.dev.strip="symbols"'`,
+    );
+    expect(build).not.toMatch(/--release|debug-assertions|overflow-checks/);
+    for (const bin of ["verter-lsp", "verter-relay-shim", "verter-dx-baseline", "verter-mcp"]) {
+      expect(build).toContain(`target/debug/${bin}`);
+    }
+  });
+
   it("pins Rust for the JS lane's semantic-comment extractor", () => {
     const body = workflowJobs(ci).get("js-build-test") ?? "";
     expect(body, "the JS lane invokes cargo while checking Svelte goldens").toContain(

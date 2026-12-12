@@ -121,6 +121,12 @@ describe("VS Code E2E route inventory", () => {
         // naive split cannot balance it (the tsserver tier's order happens to
         // spread them, so the contrast is shown on the pr tier only).
         if (tier === "pr") {
+          // Each full parity fixture costs about as much as a complete shard.
+          for (const { routes } of shards) {
+            if (routes.some(({ fixture }) => ["vue-parity", "svelte-parity"].includes(fixture))) {
+              expect(routes).toHaveLength(1);
+            }
+          }
           const heaviest = Math.max(...required.map(e2eRouteWeight));
           const naive = Array.from({ length: count }, (_, shard) =>
             required

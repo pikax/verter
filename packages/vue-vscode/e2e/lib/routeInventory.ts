@@ -301,30 +301,31 @@ export function selectE2eRunRoutes(options: {
 
 /**
  * Relative per-route duration weights used ONLY to balance CI shards. A weight
- * is roughly the route's wall-clock minutes inside one launched VS Code host;
- * the parity workloads dominate, the topology fixtures sit in the middle, and
+ * is roughly the route's wall-clock minutes, including its host launches.
+ * The two full parity routes each occupy a PR shard. The topology fixtures
+ * share an awaited decoration snapshot and sit in the middle, and
  * the contract, projectless and acceptance routes are the cheapest. Every
  * fixture in the inventory must appear here so a new fixture is weighted on
  * purpose rather than defaulting to a guess. Accuracy affects balance only,
  * never which routes run.
  */
 export const E2E_FIXTURE_WEIGHTS: Readonly<Record<string, number>> = {
-  "svelte-parity": 4.5,
-  "vue-parity": 4,
-  monorepo: 2,
-  "tsconfig-extends": 2,
-  "tsconfig-references": 2,
-  "path-aliases": 2,
-  "composite-paths": 2,
-  "single-project": 1,
-  "barrel-exports": 1,
-  "vue-contract": 1,
-  "svelte-contract": 1,
-  "mixed-parity": 1,
-  "multi-root-parity": 1,
-  "ecosystem-parity": 1,
-  "no-config": 1,
-  "single-file": 1,
+  "svelte-parity": 3,
+  "vue-parity": 3.1,
+  monorepo: 0.65,
+  "tsconfig-extends": 0.65,
+  "tsconfig-references": 0.65,
+  "path-aliases": 0.65,
+  "composite-paths": 0.65,
+  "single-project": 0.65,
+  "barrel-exports": 0.12,
+  "vue-contract": 0.4,
+  "svelte-contract": 0.35,
+  "mixed-parity": 0.18,
+  "multi-root-parity": 0.2,
+  "ecosystem-parity": 0.25,
+  "no-config": 0.1,
+  "single-file": 0.1,
   "editor-owned-project": 1,
   "out-of-tree-monorepo": 1,
 };

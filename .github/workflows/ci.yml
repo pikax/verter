@@ -422,10 +422,19 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: pnpm
-      # Core still owns generated-binding and compiler-tool tests that use the
-      # workspace's pinned JavaScript toolchain. Proto freshness has its own
-      # lint-style job and real providers have their own lifecycle jobs below.
-      - run: pnpm install --frozen-lockfile
+      # Generated-binding and compiler-tool tests use the pinned JS toolchain.
+      # Dependency guards invoke Cargo metadata/tree and need every manifest
+      # before nextest starts. Populate the independent stores concurrently
+      # and collect both exit statuses even when the install fails.
+      - name: Install JS and fetch locked Cargo dependencies
+        shell: bash
+        run: |
+          cargo fetch --locked &
+          fetch_pid=$!
+          install_status=0
+          pnpm install --frozen-lockfile || install_status=$?
+          wait "$fetch_pid"
+          exit "$install_status"
       - name: Install cargo-nextest
         uses: taiki-e/install-action@nextest
       - name: Download the shared Rust test archive
@@ -433,14 +442,6 @@ jobs:
         with:
           name: rust-nextest-archive
           path: artifacts
-      # The dependency guards resolve the real workspace with Cargo
-      # (`cargo metadata`/`cargo tree`), which needs every locked package's
-      # manifest. On this runner's empty registry the first such test would
-      # download them all inside its own time budget while holding Cargo's
-      # package-cache lock, which also stalls every concurrent Cargo-calling
-      # test. Fetch once here, off every test's clock.
-      - name: Fetch locked Cargo dependencies
-        run: cargo fetch --locked
       # nextest bounds each test (slow-timeout), but not the `--list` pass every
       # binary runs first; the step limit keeps a binary that never returns
       # from it from spending the whole job budget. A shard runs in about
@@ -1311,7 +1312,9 @@ jobs:
         env:
           HOME: /root
           RUSTUP_HOME: /github/home/.rustup
-        run: node scripts/browser-host-gate.mjs --skip-build
+          CARGO_INCREMENTAL: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+        run: node scripts/browser-host-gate.mjs --skip-build --cold-native-probe
 
   # ---------------------------------------------------------------------------
   # The ONE debug build of the Rust binaries every editor/DX integration job
@@ -1334,6 +1337,15 @@ jobs:
       needs.detect-changes.outputs.dx == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    env:
+      # Match the archive's CARGO_* environment. sccache hashes these
+      # variables even when Cargo selects the dev profile.
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      RUSTC_WRAPPER: sccache
+      SCCACHE_BASEDIRS: ${{ github.workspace }}
+      SCCACHE_GHA_ENABLED: "true"
+      SCCACHE_GHA_VERSION: "verter-rust-test-v1"
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.97.1
@@ -1341,11 +1353,19 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           key: build-lsp-debug
+      - uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: v0.17.0
+      # Preserve dev behavior, but omit line info and symbols from the four
+      # throwaway binaries. Command-line overrides keep shared cache keys stable.
       - name: Build verter-lsp, relay shim, DX baseline and MCP server (debug)
-        run: cargo build -p verter_lsp -p verter_relay_shim -p verter_dx_baseline -p verter_mcp
+        run: >-
+          cargo build --config 'profile.dev.debug=0' --config 'profile.dev.strip="symbols"'
+          -p verter_lsp -p verter_relay_shim -p verter_dx_baseline -p verter_mcp
       - uses: actions/upload-artifact@v6
         with:
           name: ci-lsp-debug-bins
+          compression-level: 1
           path: |
             target/debug/verter-lsp
             target/debug/verter-relay-shim

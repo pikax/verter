@@ -516,6 +516,44 @@ test("runGate fails closed when the browser captures but the native probe does n
   }
 });
 
+test("the cold native probe changes dependency optimization only for the exact libtest", async () => {
+  const root = makeSandbox();
+  try {
+    for (const coldNativeProbe of [false, true]) {
+      const calls = [];
+      const outcome = await runGate({
+        repoRoot: root,
+        skipBuild: true,
+        coldNativeProbe,
+        spawn(command, args) {
+          calls.push([command, ...args]);
+          return spawnOk()(command, args);
+        },
+        playwrightModule: {},
+        runBrowsers: browsersAll(),
+      });
+      assert.equal(outcome.ok, true, JSON.stringify(outcome.failures));
+      const [tree, probe] = calls;
+      assert.equal(calls.length, 2);
+      assert.equal(tree.includes("--config"), false);
+      assert.deepEqual(probe, [
+        "cargo",
+        "test",
+        ...(coldNativeProbe ? ["--config", 'profile.test.package."*".opt-level=0'] : []),
+        "-p",
+        "verter_wasm",
+        "--lib",
+        "feasibility_probe_tests::bwh1_native_feasibility_probe",
+        "--",
+        "--exact",
+        "--nocapture",
+      ]);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("runGate passes only with matching native/browser evidence", async () => {
   const root = makeSandbox();
   try {
