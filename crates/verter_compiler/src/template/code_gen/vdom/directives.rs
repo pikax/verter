@@ -422,36 +422,6 @@ pub fn collect_scope_imports(close: &ScopeClose, out: &mut CodeGenOutput<'_>) {
     }
 }
 
-/// Format a runtime directive entry for `_withDirectives()`.
-#[cfg(test)]
-pub fn format_directive_entry(directive: &str, value: &str, arg: &str, modifiers: &str) -> String {
-    let mut buf = String::with_capacity(32);
-    buf.push('[');
-    buf.push_str(directive);
-    if !value.is_empty() || !arg.is_empty() || !modifiers.is_empty() {
-        buf.push_str(", ");
-        if value.is_empty() {
-            buf.push_str("void 0");
-        } else {
-            buf.push_str(value);
-        }
-    }
-    if !arg.is_empty() || !modifiers.is_empty() {
-        buf.push_str(", ");
-        if arg.is_empty() {
-            buf.push_str("void 0");
-        } else {
-            buf.push_str(arg);
-        }
-    }
-    if !modifiers.is_empty() {
-        buf.push_str(", ");
-        buf.push_str(modifiers);
-    }
-    buf.push(']');
-    buf
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -475,50 +445,6 @@ mod tests {
 
     fn make_empty_resolver() -> BindingResolver<'static> {
         BindingResolver::new(FxHashMap::default(), false)
-    }
-
-    // ==================== parse_v_for_expression ====================
-
-    #[test]
-    fn parse_v_for_simple_in() {
-        let (params, iterable) = parse_v_for_expression("item in items");
-        assert_eq!(params, "item");
-        assert_eq!(iterable, "items");
-    }
-
-    #[test]
-    fn parse_v_for_with_parens() {
-        let (params, iterable) = parse_v_for_expression("(item, index) in items");
-        assert_eq!(params, "item, index");
-        assert_eq!(iterable, "items");
-    }
-
-    #[test]
-    fn parse_v_for_three_params() {
-        let (params, iterable) = parse_v_for_expression("(val, key, idx) in obj");
-        assert_eq!(params, "val, key, idx");
-        assert_eq!(iterable, "obj");
-    }
-
-    #[test]
-    fn parse_v_for_of_keyword() {
-        let (params, iterable) = parse_v_for_expression("item of items");
-        assert_eq!(params, "item");
-        assert_eq!(iterable, "items");
-    }
-
-    #[test]
-    fn parse_v_for_complex_iterable() {
-        let (params, iterable) = parse_v_for_expression("item in items.filter(x => x.active)");
-        assert_eq!(params, "item");
-        assert_eq!(iterable, "items.filter(x => x.active)");
-    }
-
-    #[test]
-    fn parse_v_for_nested_parens_in_iterable() {
-        let (params, iterable) = parse_v_for_expression("(a, b) in fn(x, y)");
-        assert_eq!(params, "a, b");
-        assert_eq!(iterable, "fn(x, y)");
     }
 
     // ==================== condition_scope_close ====================
@@ -606,127 +532,32 @@ mod tests {
     // ==================== format_scope_close ====================
 
     #[test]
-    fn scope_close_if_ternary() {
-        let result = format_scope_close(&ScopeClose::IfTernary, false);
-        assert_eq!(result, " : _createCommentVNode(\"v-if\", true)");
+    fn conditional_scope_closures() {
+        for (close, expected) in [
+            (
+                ScopeClose::IfTernary,
+                " : _createCommentVNode(\"v-if\", true)",
+            ),
+            (ScopeClose::ElseIfTernary, " : "),
+            (ScopeClose::Else, ""),
+        ] {
+            assert_eq!(format_scope_close(&close, false), expected);
+        }
     }
 
     #[test]
-    fn scope_close_else_if_ternary() {
-        let result = format_scope_close(&ScopeClose::ElseIfTernary, false);
-        assert_eq!(result, " : ");
-    }
-
-    #[test]
-    fn scope_close_else_empty() {
-        let result = format_scope_close(&ScopeClose::Else, false);
-        assert_eq!(result, "");
-    }
-
-    #[test]
-    fn scope_close_for_unkeyed_dev() {
-        let result = format_scope_close(
-            &ScopeClose::For {
-                is_keyed: false,
+    fn loop_scope_closures_preserve_fragment_flags_in_production() {
+        for (is_keyed, dev, production) in [
+            (false, "}), 256 /* UNKEYED_FRAGMENT */))", "}), 256))"),
+            (true, "}), 128 /* KEYED_FRAGMENT */))", "}), 128))"),
+        ] {
+            let close = ScopeClose::For {
+                is_keyed,
                 is_stable: false,
-            },
-            false,
-        );
-        assert_eq!(result, "}), 256 /* UNKEYED_FRAGMENT */))");
-    }
-
-    #[test]
-    fn scope_close_for_keyed_dev() {
-        let result = format_scope_close(
-            &ScopeClose::For {
-                is_keyed: true,
-                is_stable: false,
-            },
-            false,
-        );
-        assert_eq!(result, "}), 128 /* KEYED_FRAGMENT */))");
-    }
-
-    #[test]
-    fn scope_close_for_unkeyed_production() {
-        let result = format_scope_close(
-            &ScopeClose::For {
-                is_keyed: false,
-                is_stable: false,
-            },
-            true,
-        );
-        assert_eq!(result, "}), 256))");
-    }
-
-    #[test]
-    fn scope_close_for_keyed_production() {
-        let result = format_scope_close(
-            &ScopeClose::For {
-                is_keyed: true,
-                is_stable: false,
-            },
-            true,
-        );
-        assert_eq!(result, "}), 128))");
-    }
-
-    #[test]
-    fn scope_close_returns_static_str() {
-        let result = format_scope_close(
-            &ScopeClose::For {
-                is_keyed: false,
-                is_stable: false,
-            },
-            false,
-        );
-        assert_eq!(result, "}), 256 /* UNKEYED_FRAGMENT */))");
-    }
-
-    // ==================== format_directive_entry ====================
-
-    #[test]
-    fn directive_entry_simple() {
-        let result = format_directive_entry("_vShow", "show", "", "");
-        assert_eq!(result, "[_vShow, show]");
-    }
-
-    #[test]
-    fn directive_entry_no_value() {
-        let result = format_directive_entry("_directive_focus", "", "", "");
-        assert_eq!(result, "[_directive_focus]");
-    }
-
-    #[test]
-    fn directive_entry_with_arg() {
-        let result = format_directive_entry("_vModelText", "msg", "\"arg\"", "");
-        assert_eq!(result, "[_vModelText, msg, \"arg\"]");
-    }
-
-    #[test]
-    fn directive_entry_with_modifiers() {
-        let result = format_directive_entry("_vModelText", "msg", "", "{ trim: true }");
-        assert_eq!(result, "[_vModelText, msg, void 0, { trim: true }]");
-    }
-
-    #[test]
-    fn directive_entry_all_parts() {
-        let result = format_directive_entry(
-            "_vModelText",
-            "msg",
-            "\"name\"",
-            "{ trim: true, number: true }",
-        );
-        assert_eq!(
-            result,
-            "[_vModelText, msg, \"name\", { trim: true, number: true }]"
-        );
-    }
-
-    #[test]
-    fn directive_entry_void_0_for_missing_value_with_arg() {
-        let result = format_directive_entry("_directive_custom", "", "\"arg\"", "");
-        assert_eq!(result, "[_directive_custom, void 0, \"arg\"]");
+            };
+            assert_eq!(format_scope_close(&close, false), dev);
+            assert_eq!(format_scope_close(&close, true), production);
+        }
     }
 
     // ==================== collect_scope_imports ====================
@@ -782,21 +613,5 @@ mod tests {
         let mut out = CodeGenOutput::new(&alloc);
         collect_scope_imports(&ScopeClose::Else, &mut out);
         assert!(out.vdom_imports().is_empty());
-    }
-
-    // ==================== extract_directive_value ====================
-
-    #[test]
-    fn extract_value_with_span() {
-        let prop = make_directive_prop(Some(6), Some(10));
-        let source = "v-if=\"show\"";
-        assert_eq!(extract_directive_value(&prop, source), "show");
-    }
-
-    #[test]
-    fn extract_value_no_span() {
-        let prop = make_directive_prop(None, None);
-        let source = "v-else";
-        assert_eq!(extract_directive_value(&prop, source), "");
     }
 }

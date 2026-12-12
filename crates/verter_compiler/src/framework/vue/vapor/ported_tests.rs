@@ -1,142 +1,146 @@
 use super::test_support::assert_legacy;
-fn run_full_pipeline(source: &str) -> String {
-    assert_legacy(source).code
+
+// Check each contract against both the script-aware template pipeline and
+// the framework renderer. The latter also checks its own legacy output.
+fn pipeline_outputs(source: &str) -> [String; 2] {
+    [
+        crate::template::code_gen::vapor::run_full_pipeline(source),
+        assert_legacy(source).code,
+    ]
 }
+
 /// The fine-grained output where it resolves components once, at the top of
 /// `render`, as Vue does, rather than beside each use.
 fn render_code(source: &str) -> String {
     super::test_support::render(source).code
 }
+
 #[test]
 fn full_pipeline_static_div() {
     let source = "<template><div>hello</div></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("_template("),
-        "Expected _template, got: {result}"
-    );
-    assert!(
-        result.contains("function render("),
-        "Expected render function, got: {result}"
-    );
-    assert!(
-        result.contains("const n0 = t0()"),
-        "Expected template instantiation, got: {result}"
-    );
-    assert!(
-        result.contains("return n0"),
-        "Expected return, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("_template("),
+            "Expected _template, got: {result}"
+        );
+        assert!(
+            result.contains("function render("),
+            "Expected render function, got: {result}"
+        );
+        assert!(
+            result.contains("const n0 = t0()"),
+            "Expected template instantiation, got: {result}"
+        );
+        assert!(
+            result.contains("return n0"),
+            "Expected return, got: {result}"
+        );
+        // Vue 3.6: _template("<div>hello", true) — drops closing tag for last child
+        assert!(
+            result.contains("\"<div>hello\""),
+            "Expected minimized HTML '<div>hello', got: {result}"
+        );
+    }
 }
 
 #[test]
 fn full_pipeline_nested_static() {
     let source = "<template><div><span>inner</span></div></template>";
-    let result = run_full_pipeline(source);
-    // Static nested elements should all be in one template
-    assert!(
-        result.contains("_template("),
-        "Expected _template, got: {result}"
-    );
-    assert!(
-        !result.contains("_renderEffect"),
-        "Static content should have no effects, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        // Static nested elements should all be in one template
+        assert!(
+            result.contains("_template("),
+            "Expected _template, got: {result}"
+        );
+        assert!(
+            !result.contains("_renderEffect"),
+            "Static content should have no effects, got: {result}"
+        );
+        // Vue 3.6: _template("<div><span>inner", true) — drops all trailing close tags
+        assert!(
+            result.contains("\"<div><span>inner\""),
+            "Expected minimized HTML '<div><span>inner', got: {result}"
+        );
+    }
 }
 
 #[test]
 fn full_pipeline_interpolation() {
     let source = "<template><div>{{ msg }}</div></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("_renderEffect"),
-        "Expected _renderEffect for interpolation, got: {result}"
-    );
-    assert!(
-        result.contains("_setText"),
-        "Expected _setText for interpolation, got: {result}"
-    );
-    assert!(
-        result.contains("_toDisplayString"),
-        "Expected _toDisplayString, got: {result}"
-    );
-}
-
-#[test]
-fn html_minimization_simple_div() {
-    // Vue 3.6: _template("<div>hello", true) — drops closing tag for last child
-    let source = "<template><div>hello</div></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("\"<div>hello\""),
-        "Expected minimized HTML '<div>hello', got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("_renderEffect"),
+            "Expected _renderEffect for interpolation, got: {result}"
+        );
+        assert!(
+            result.contains("_setText"),
+            "Expected _setText for interpolation, got: {result}"
+        );
+        assert!(
+            result.contains("_toDisplayString"),
+            "Expected _toDisplayString, got: {result}"
+        );
+    }
 }
 
 #[test]
 fn html_minimization_empty_div() {
     // Vue 3.6: _template("<div>", true) — empty div drops closing tag
     let source = "<template><div></div></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("\"<div>\""),
-        "Expected minimized HTML '<div>', got: {result}"
-    );
-}
-
-#[test]
-fn html_minimization_nested() {
-    // Vue 3.6: _template("<div><span>inner", true) — drops all trailing close tags
-    let source = "<template><div><span>inner</span></div></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("\"<div><span>inner\""),
-        "Expected minimized HTML '<div><span>inner', got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("\"<div>\""),
+            "Expected minimized HTML '<div>', got: {result}"
+        );
+    }
 }
 
 #[test]
 fn html_minimization_multiple_children() {
     // Vue 3.6: <div><span>a</span><span>b — only the last child's closing tag is dropped
     let source = "<template><div><span>a</span><span>b</span></div></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("\"<div><span>a</span><span>b\""),
-        "Expected minimized HTML with last close tag dropped, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("\"<div><span>a</span><span>b\""),
+            "Expected minimized HTML with last close tag dropped, got: {result}"
+        );
+    }
 }
 
 #[test]
 fn html_minimization_self_closing_br() {
     // Vue 3.6: _template("<br>", true) — no self-close slash
     let source = "<template><br/></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("\"<br>\""),
-        "Expected '<br>' (no self-close slash), got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("\"<br>\""),
+            "Expected '<br>' (no self-close slash), got: {result}"
+        );
+    }
 }
 
 #[test]
 fn html_unquoted_attrs() {
     // Vue 3.6: _template("<div id=app>hi", true) — unquoted attrs when no spaces
     let source = "<template><div id=\"app\">hi</div></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("\"<div id=app>hi\""),
-        "Expected unquoted attr id=app, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("\"<div id=app>hi\""),
+            "Expected unquoted attr id=app, got: {result}"
+        );
+    }
 }
 
 #[test]
 fn html_unquoted_img_attrs() {
     // Vue 3.6: <img src=a.png alt=pic> — unquoted attrs
     let source = "<template><img src=\"a.png\" alt=\"pic\"></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("\"<img src=a.png alt=pic>\""),
-        "Expected unquoted img attrs, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("\"<img src=a.png alt=pic>\""),
+            "Expected unquoted img attrs, got: {result}"
+        );
+    }
 }
 
 #[test]
@@ -145,26 +149,28 @@ fn html_render_function_signature() {
     // signature — `bindingMetadata` defaults to `{}` for `vapor && !ssr`
     // (`compiler-sfc.cjs.js`; rc.5 script-less `slots.vue`).
     let source = "<template><div>hi</div></template>";
-    let result = run_full_pipeline(source);
-    assert!(
+    for result in pipeline_outputs(source) {
+        assert!(
         result.contains("function render(_ctx, $props, $emit, $attrs, $slots)"),
         "Expected Vapor render signature 'function render(_ctx, $props, $emit, $attrs, $slots)', got: {result}"
     );
-    assert!(
-        !result.contains("_cache"),
-        "Vapor render should not have _cache param, got: {result}"
-    );
+        assert!(
+            !result.contains("_cache"),
+            "Vapor render should not have _cache param, got: {result}"
+        );
+    }
 }
 
 #[test]
 fn html_set_attr_for_data_attributes() {
     // Vue 3.6: _setAttr for data-* attributes, not _setProp
     let source = "<template><div :data-id=\"id\">hi</div></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("_setAttr(n0, \"data-id\""),
-        "Expected _setAttr for data-* attributes, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("_setAttr(n0, \"data-id\""),
+            "Expected _setAttr for data-* attributes, got: {result}"
+        );
+    }
 }
 
 #[test]
@@ -174,34 +180,36 @@ fn event_click_bare_uses_on_not_delegated() {
     // delegatedEvents(arg.content)`). Bare `@click="handler"` uses `_on()`
     // (`vue/props-emit__vapor__*`).
     let source = "<template><button @click=\"handler\">click</button></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("_on(n0, \"click\", "),
-        "Expected _on(n0, \"click\", ...) for a bare (unmodified) click handler, got: {result}"
-    );
-    assert!(
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("_on(n0, \"click\", "),
+            "Expected _on(n0, \"click\", ...) for a bare (unmodified) click handler, got: {result}"
+        );
+        assert!(
         !result.contains("_delegateEvents") && !result.contains("$evtclick") && !result.contains("_createInvoker"),
         "A bare click handler must NOT delegate without an explicit .delegate modifier, got: {result}"
     );
+    }
 }
 
 #[test]
 fn event_click_delegate_modifier_delegates() {
     // Positive control: `.delegate` activates `_createInvoker` + `$evtclick` + `_delegateEvents`.
     let source = "<template><button @click.delegate=\"handler\">click</button></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("_delegateEvents(\"click\")"),
-        "Expected _delegateEvents, got: {result}"
-    );
-    assert!(
-        result.contains("$evtclick"),
-        "Expected $evtclick assignment, got: {result}"
-    );
-    assert!(
-        result.contains("_createInvoker"),
-        "Expected _createInvoker, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("_delegateEvents(\"click\")"),
+            "Expected _delegateEvents, got: {result}"
+        );
+        assert!(
+            result.contains("$evtclick"),
+            "Expected $evtclick assignment, got: {result}"
+        );
+        assert!(
+            result.contains("_createInvoker"),
+            "Expected _createInvoker, got: {result}"
+        );
+    }
 }
 
 #[test]
@@ -209,125 +217,134 @@ fn event_multiple_delegate_modifier_delegates() {
     // Multiple events, both explicitly opted into delegation.
     let source =
         "<template><button @click.delegate=\"a\" @mouseover.delegate=\"b\">hi</button></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("_delegateEvents("),
-        "Expected _delegateEvents, got: {result}"
-    );
-    assert!(
-        result.contains("$evtclick"),
-        "Expected $evtclick, got: {result}"
-    );
-    assert!(
-        result.contains("$evtmouseover"),
-        "Expected $evtmouseover, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("_delegateEvents("),
+            "Expected _delegateEvents, got: {result}"
+        );
+        assert!(
+            result.contains("$evtclick"),
+            "Expected $evtclick, got: {result}"
+        );
+        assert!(
+            result.contains("$evtmouseover"),
+            "Expected $evtmouseover, got: {result}"
+        );
+    }
 }
 
 #[test]
 fn event_multiple_bare_use_on_not_delegated() {
     // Negative control: without `.delegate`, all events bind via `_on()`.
     let source = "<template><button @click=\"a\" @mouseover=\"b\">hi</button></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("_on(n0, \"click\", ") && result.contains("_on(n0, \"mouseover\", "),
-        "Expected both events bound via _on(), got: {result}"
-    );
-    assert!(
-        !result.contains("_delegateEvents")
-            && !result.contains("$evtclick")
-            && !result.contains("$evtmouseover"),
-        "Bare handlers must not delegate, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("_on(n0, \"click\", ") && result.contains("_on(n0, \"mouseover\", "),
+            "Expected both events bound via _on(), got: {result}"
+        );
+        assert!(
+            !result.contains("_delegateEvents")
+                && !result.contains("$evtclick")
+                && !result.contains("$evtmouseover"),
+            "Bare handlers must not delegate, got: {result}"
+        );
+    }
 }
 
 #[test]
 fn v_show_simple() {
     // Vue 3.6: _applyVShow(n0, () => (_ctx.visible))
     let source = "<template><div v-show=\"visible\">content</div></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("_applyVShow(n0"),
-        "Expected _applyVShow, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("_applyVShow(n0"),
+            "Expected _applyVShow, got: {result}"
+        );
+    }
 }
 
 #[test]
 fn v_model_input() {
     // Vue 3.6: _applyTextModel(n0, () => (_ctx.text), _value => (_ctx.text = _value))
     let source = "<template><input v-model=\"text\"></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("_applyTextModel(n0"),
-        "Expected _applyTextModel, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("_applyTextModel(n0"),
+            "Expected _applyTextModel, got: {result}"
+        );
+    }
 }
 
 #[test]
 fn v_model_checkbox() {
     // Vue 3.6: _applyCheckboxModel
     let source = "<template><input type=\"checkbox\" v-model=\"checked\"></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("_applyCheckboxModel(n0"),
-        "Expected _applyCheckboxModel, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("_applyCheckboxModel(n0"),
+            "Expected _applyCheckboxModel, got: {result}"
+        );
+    }
 }
 
 #[test]
 fn v_model_with_trim_modifier() {
     // Vue 3.6: _applyTextModel(n0, getter, setter, { trim: true })
     let source = "<template><input v-model.trim=\"text\"></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("_applyTextModel(n0"),
-        "Expected _applyTextModel, got: {result}"
-    );
-    assert!(
-        result.contains("trim: true"),
-        "Expected trim modifier, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("_applyTextModel(n0"),
+            "Expected _applyTextModel, got: {result}"
+        );
+        assert!(
+            result.contains("trim: true"),
+            "Expected trim modifier, got: {result}"
+        );
+    }
 }
 
 #[test]
 fn v_model_with_number_modifier() {
     // Vue 3.6: _applyTextModel(n0, getter, setter, { number: true })
     let source = "<template><input v-model.number=\"val\"></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("number: true"),
-        "Expected number modifier, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("number: true"),
+            "Expected number modifier, got: {result}"
+        );
+    }
 }
 
 #[test]
 fn v_model_with_multiple_modifiers() {
     // Vue 3.6: _applyTextModel(n0, getter, setter, { trim: true, number: true })
     let source = "<template><input v-model.trim.number=\"val\"></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("trim: true"),
-        "Expected trim modifier, got: {result}"
-    );
-    assert!(
-        result.contains("number: true"),
-        "Expected number modifier, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("trim: true"),
+            "Expected trim modifier, got: {result}"
+        );
+        assert!(
+            result.contains("number: true"),
+            "Expected number modifier, got: {result}"
+        );
+    }
 }
 
 #[test]
 fn v_html_directive() {
     // Vue 3.6: _renderEffect(() => _setHtml(n0, _ctx.rawHtml))
     let source = "<template><div v-html=\"rawHtml\"></div></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("_setHtml(n0"),
-        "Expected _setHtml, got: {result}"
-    );
-    assert!(
-        result.contains("_renderEffect"),
-        "Expected _renderEffect for v-html, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("_setHtml(n0"),
+            "Expected _setHtml, got: {result}"
+        );
+        assert!(
+            result.contains("_renderEffect"),
+            "Expected _renderEffect for v-html, got: {result}"
+        );
+    }
 }
 
 #[test]
@@ -336,67 +353,72 @@ fn component_simple() {
     // _createComponentWithFallback SSR/vdom-interop fallback helper --
     // verified against the real compiler.
     let source = "<template><my-element></my-element></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("_resolveComponent(\"my-element\")"),
-        "Expected _resolveComponent, got: {result}"
-    );
-    assert!(
-        result.contains("_createComponent("),
-        "Expected _createComponent, got: {result}"
-    );
-    assert!(
-        !result.contains("_createComponentWithFallback("),
-        "must not use the fallback helper for a plain component, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("_resolveComponent(\"my-element\")"),
+            "Expected _resolveComponent, got: {result}"
+        );
+        assert!(
+            result.contains("_createComponent("),
+            "Expected _createComponent, got: {result}"
+        );
+        assert!(
+            !result.contains("_createComponentWithFallback("),
+            "must not use the fallback helper for a plain component, got: {result}"
+        );
+    }
 }
 
 #[test]
 fn component_with_static_props() {
     // _createComponent(comp, { title: "hello" }, null, true)
     let source = "<template><my-comp title=\"hello\"></my-comp></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("_createComponent("),
-        "Expected _createComponent, got: {result}"
-    );
-    assert!(
-        result.contains("title: \"hello\""),
-        "Expected static title prop, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("_createComponent("),
+            "Expected _createComponent, got: {result}"
+        );
+        assert!(
+            result.contains("title: \"hello\""),
+            "Expected static title prop, got: {result}"
+        );
+    }
 }
 
 #[test]
 fn component_with_dynamic_props() {
     // Vue 3.6: _createComponent(comp, { title: () => (expr) })
     let source = "<template><my-comp :title=\"msg\"></my-comp></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("title: () => (_ctx.msg)"),
-        "Expected dynamic title prop with arrow fn, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("title: () => (_ctx.msg)"),
+            "Expected dynamic title prop with arrow fn, got: {result}"
+        );
+    }
 }
 
 #[test]
 fn component_with_event() {
     // Vue 3.6: _createComponent(comp, { onClick: () => handler })
     let source = "<template><my-comp @click=\"handler\"></my-comp></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("onClick:"),
-        "Expected onClick prop, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("onClick:"),
+            "Expected onClick prop, got: {result}"
+        );
+    }
 }
 
 #[test]
 fn component_with_default_slot() {
     // Vue 3.6: _createComponent(comp, null, { default: () => { ... } })
     let source = "<template><my-comp><span>hello</span></my-comp></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("default: () => {"),
-        "Expected default slot closure, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("default: () => {"),
+            "Expected default slot closure, got: {result}"
+        );
+    }
 }
 
 #[test]
@@ -404,148 +426,159 @@ fn slot_default_outlet() {
     // Official rc.5: unnamed slot with no fallback omits trailing defaults —
     // `_createSlot()`, not `_createSlot("default", null)`.
     let source = "<template><slot></slot></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("_createSlot()"),
-        "Expected _createSlot() with all trailing default args omitted, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("_createSlot()"),
+            "Expected _createSlot() with all trailing default args omitted, got: {result}"
+        );
+    }
 }
 
 #[test]
 fn slot_named_outlet() {
     // Vue 3.6: _createSlot("header", null)
     let source = "<template><slot name=\"header\"></slot></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("_createSlot(\"header\""),
-        "Expected _createSlot(\"header\"), got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("_createSlot(\"header\""),
+            "Expected _createSlot(\"header\"), got: {result}"
+        );
+    }
 }
 
 #[test]
 fn slot_outlet_dynamic_prop_wraps_in_getter() {
     let source = "<script setup>\ndefineProps({ count: { type: Number, default: 0 } })\n</script>\n<template><slot name=\"footer\" :total=\"count\"></slot></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("_createSlot(\"footer\", { total: () => ($props.count) })"),
-        "Expected the dynamic prop wrapped in a getter, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("_createSlot(\"footer\", { total: () => ($props.count) })"),
+            "Expected the dynamic prop wrapped in a getter, got: {result}"
+        );
+    }
 }
 
 #[test]
 fn slot_outlet_constant_prop_skips_getter() {
     let source = "<template><slot name=\"footer\" :total=\"42\" :label=\"'x'\"></slot></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("total: 42") && !result.contains("total: () => (42)"),
-        "Expected a numeric-literal prop unwrapped, got: {result}"
-    );
-    assert!(
-        result.contains("label: 'x'") && !result.contains("() => ('x')"),
-        "Expected a string-literal prop unwrapped, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("total: 42") && !result.contains("total: () => (42)"),
+            "Expected a numeric-literal prop unwrapped, got: {result}"
+        );
+        assert!(
+            result.contains("label: 'x'") && !result.contains("() => ('x')"),
+            "Expected a string-literal prop unwrapped, got: {result}"
+        );
+    }
 }
 
 #[test]
 fn slot_outlet_static_attr_becomes_prop() {
     let source = "<template><slot name=\"footer\" variant=\"outline\"></slot></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("_createSlot(\"footer\", { variant: \"outline\" })"),
-        "Expected the static attribute passed through as a slot prop, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("_createSlot(\"footer\", { variant: \"outline\" })"),
+            "Expected the static attribute passed through as a slot prop, got: {result}"
+        );
+    }
 }
 
 #[test]
 fn scoped_slot_outlet_spread_is_silently_dropped() {
     let source = "<script setup>\nimport { ref } from 'vue'\nconst extra = ref({ a: 1 })\n</script>\n<template><slot v-bind=\"extra\"></slot></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("_createSlot()")
-            && !result.contains("_ctx.extra")
-            && !result.contains("$setup.extra"),
-        "disclosed gap: a v-bind spread's data must currently vanish \
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("_createSlot()")
+                && !result.contains("_ctx.extra")
+                && !result.contains("$setup.extra"),
+            "disclosed gap: a v-bind spread's data must currently vanish \
          entirely from the slot outlet, got: {result}"
-    );
+        );
+    }
 }
 
 #[test]
 fn scoped_slot_outlet_dynamic_key_emits_wrong_literal_key() {
     let source = "<script setup>\nimport { ref } from 'vue'\nconst key = ref('a')\nconst val = ref(1)\n</script>\n<template><slot :[key]=\"val\"></slot></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("[key]")
-            && !result.contains("_ctx.key]:")
-            && !result.contains("$setup.key]:"),
-        "disclosed gap: a dynamic slot-outlet key must currently emit as a \
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("[key]")
+                && !result.contains("_ctx.key]:")
+                && !result.contains("$setup.key]:"),
+            "disclosed gap: a dynamic slot-outlet key must currently emit as a \
          bogus literal key, never the computed runtime key, got: {result}"
-    );
+        );
+    }
 }
 
 #[test]
 fn v_if_simple() {
     // Vue 3.6: _createIf(() => (_ctx.show), () => { ... })
     let source = "<template><div v-if=\"show\">yes</div></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("_createIf("),
-        "Expected _createIf, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("_createIf("),
+            "Expected _createIf, got: {result}"
+        );
+    }
 }
 
 #[test]
 fn v_if_else_chain() {
     // Vue 3.6: _createIf(() => (cond), () => {...}, () => {...})
     let source = "<template><div v-if=\"show\">yes</div><div v-else>no</div></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("_createIf("),
-        "Expected _createIf, got: {result}"
-    );
-    // v-else branch should be nested as third arg
-    assert!(
-        result.contains(", () => {"),
-        "Expected v-else closure, got: {result}"
-    );
-    // Should only return one node (the whole chain is a single root)
-    assert!(
-        result.contains("return n0"),
-        "Expected single return n0, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("_createIf("),
+            "Expected _createIf, got: {result}"
+        );
+        // v-else branch should be nested as third arg
+        assert!(
+            result.contains(", () => {"),
+            "Expected v-else closure, got: {result}"
+        );
+        // Should only return one node (the whole chain is a single root)
+        assert!(
+            result.contains("return n0"),
+            "Expected single return n0, got: {result}"
+        );
+    }
 }
 
 #[test]
 fn v_if_else_if_else_chain() {
     // Vue 3.6: _createIf(() => (a), () => {...}, () => _createIf(() => (b), () => {...}, () => {...}))
     let source = "<template><div v-if=\"a\">A</div><div v-else-if=\"b\">B</div><div v-else>C</div></template>";
-    let result = run_full_pipeline(source);
-    // Outer _createIf
-    assert!(
-        result.contains("_createIf("),
-        "Expected _createIf, got: {result}"
-    );
-    // Nested _createIf for v-else-if
-    let count = result.matches("_createIf(").count();
-    assert_eq!(
-        count, 2,
-        "Expected 2 _createIf calls (one nested), got {count} in: {result}"
-    );
-    // Should only return one node
-    assert!(
-        result.contains("return n0"),
-        "Expected single return n0, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        // Outer _createIf
+        assert!(
+            result.contains("_createIf("),
+            "Expected _createIf, got: {result}"
+        );
+        // Nested _createIf for v-else-if
+        let count = result.matches("_createIf(").count();
+        assert_eq!(
+            count, 2,
+            "Expected 2 _createIf calls (one nested), got {count} in: {result}"
+        );
+        // Should only return one node
+        assert!(
+            result.contains("return n0"),
+            "Expected single return n0, got: {result}"
+        );
+    }
 }
 
 #[test]
 fn v_for_simple() {
     // Vue 3.6: _createFor(() => (_ctx.items), (item) => { ... })
     let source = "<template><div v-for=\"item in items\">{{ item }}</div></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("_createFor("),
-        "Expected _createFor, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("_createFor("),
+            "Expected _createFor, got: {result}"
+        );
+    }
 }
 
 #[test]
@@ -553,16 +586,17 @@ fn v_for_preserves_user_params() {
     // Official v-for renames loop vars to `_for_item{depth}`/`_for_key{depth}`
     // (position 1 is always "key"). User names do not survive the signature.
     let source = "<template><div v-for=\"(item, index) in items\">{{ item }}</div></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("(_for_item0, _for_key0) => {"),
-        "Expected renamed params (_for_item0, _for_key0), got: {result}"
-    );
-    assert!(
-        !result.contains("(item, index) => {"),
-        "the user's own variable names must not survive into the closure \
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("(_for_item0, _for_key0) => {"),
+            "Expected renamed params (_for_item0, _for_key0), got: {result}"
+        );
+        assert!(
+            !result.contains("(item, index) => {"),
+            "the user's own variable names must not survive into the closure \
          signature, got: {result}"
-    );
+        );
+    }
 }
 
 #[test]
@@ -570,15 +604,16 @@ fn v_for_with_key() {
     // Vue 3.6: _createFor(() => (items), (item) => {...}, (item) => (item.id))
     let source =
         "<template><div v-for=\"item in items\" :key=\"item.id\">{{ item }}</div></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("_createFor("),
-        "Expected _createFor, got: {result}"
-    );
-    assert!(
-        result.contains("item.id"),
-        "Expected :key expression item.id, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("_createFor("),
+            "Expected _createFor, got: {result}"
+        );
+        assert!(
+            result.contains("item.id"),
+            "Expected :key expression item.id, got: {result}"
+        );
+    }
 }
 
 #[test]
@@ -613,68 +648,72 @@ fn template_ref_static() {
 fn v_once_with_dynamic_binding() {
     // Vue 3.6: v-once effects become direct statements (no _renderEffect)
     let source = "<template><div v-once :id=\"foo\">content</div></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("_setProp(n0, \"id\""),
-        "Expected _setProp for v-once dynamic binding, got: {result}"
-    );
-    assert!(
-        !result.contains("_renderEffect"),
-        "v-once should NOT have _renderEffect, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("_setProp(n0, \"id\""),
+            "Expected _setProp for v-once dynamic binding, got: {result}"
+        );
+        assert!(
+            !result.contains("_renderEffect"),
+            "v-once should NOT have _renderEffect, got: {result}"
+        );
+    }
 }
 
 #[test]
 fn v_once_with_interpolation() {
     // Vue 3.6: v-once interpolation is direct _setText (no _renderEffect)
     let source = "<template><div v-once>{{ msg }}</div></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("_setText("),
-        "Expected _setText for v-once interpolation, got: {result}"
-    );
-    assert!(
-        !result.contains("_renderEffect"),
-        "v-once should NOT have _renderEffect, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("_setText("),
+            "Expected _setText for v-once interpolation, got: {result}"
+        );
+        assert!(
+            !result.contains("_renderEffect"),
+            "v-once should NOT have _renderEffect, got: {result}"
+        );
+    }
 }
 
 #[test]
 fn v_memo_static() {
     // Vue 3.6: v-memo with static content is a no-op (just static template)
     let source = "<template><div v-memo=\"[dep]\">content</div></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("_template("),
-        "Expected _template for v-memo static content, got: {result}"
-    );
-    assert!(
-        !result.contains("_renderEffect"),
-        "v-memo static should NOT have _renderEffect, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("_template("),
+            "Expected _template for v-memo static content, got: {result}"
+        );
+        assert!(
+            !result.contains("_renderEffect"),
+            "v-memo static should NOT have _renderEffect, got: {result}"
+        );
+    }
 }
 
 #[test]
 fn v_memo_dynamic() {
     // v-memo with dynamic content wraps render effect in _withMemo
     let source = r#"<template><div v-memo="[x]" :class="cls">{{ msg }}</div></template>"#;
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("_withMemo([x]"),
-        "Expected _withMemo([x]) for v-memo dynamic content, got: {result}"
-    );
-    assert!(
-        result.contains("_renderEffect"),
-        "v-memo dynamic should have _renderEffect wrapper, got: {result}"
-    );
-    assert!(
-        result.contains("_cache"),
-        "v-memo should reference _cache, got: {result}"
-    );
-    assert!(
-        !result.contains("v-memo"),
-        "v-memo attribute must not appear in output, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("_withMemo([x]"),
+            "Expected _withMemo([x]) for v-memo dynamic content, got: {result}"
+        );
+        assert!(
+            result.contains("_renderEffect"),
+            "v-memo dynamic should have _renderEffect wrapper, got: {result}"
+        );
+        assert!(
+            result.contains("_cache"),
+            "v-memo should reference _cache, got: {result}"
+        );
+        assert!(
+            !result.contains("v-memo"),
+            "v-memo attribute must not appear in output, got: {result}"
+        );
+    }
 }
 
 #[test]
@@ -699,31 +738,33 @@ fn non_root_component_emits_insertion_state() {
 #[test]
 fn non_root_slot_emits_insertion_state() {
     let source = "<template><div><slot></slot></div></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("_setInsertionState("),
-        "Expected _setInsertionState for non-root slot, got: {result}"
-    );
-    // Unnamed fallback-less slot omits trailing defaults; only content of the
-    // div, so insertion is 1-arg append.
-    assert!(
-        result.contains("_createSlot()"),
-        "Expected _createSlot() with all trailing default args omitted, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("_setInsertionState("),
+            "Expected _setInsertionState for non-root slot, got: {result}"
+        );
+        // Unnamed fallback-less slot omits trailing defaults; only content of the
+        // div, so insertion is 1-arg append.
+        assert!(
+            result.contains("_createSlot()"),
+            "Expected _createSlot() with all trailing default args omitted, got: {result}"
+        );
+    }
 }
 
 #[test]
 fn non_root_named_slot_emits_insertion_state() {
     let source = "<template><div><slot name=\"header\"></slot></div></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("_setInsertionState("),
-        "Expected _setInsertionState for non-root named slot, got: {result}"
-    );
-    assert!(
-        result.contains("_createSlot(\"header\""),
-        "Expected _createSlot(\"header\"), got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("_setInsertionState("),
+            "Expected _setInsertionState for non-root named slot, got: {result}"
+        );
+        assert!(
+            result.contains("_createSlot(\"header\""),
+            "Expected _createSlot(\"header\"), got: {result}"
+        );
+    }
 }
 
 #[test]
@@ -750,199 +791,213 @@ fn non_root_component_after_sibling() {
 fn component_with_named_slot() {
     let source =
         "<template><my-comp><template #header><span>Header</span></template></my-comp></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("\"header\": () => {"),
-        "Expected named slot 'header' closure, got: {result}"
-    );
-    assert!(
-        !result.contains("\"default\": () => {"),
-        "Should not have default slot when only named slot is present, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("\"header\": () => {"),
+            "Expected named slot 'header' closure, got: {result}"
+        );
+        assert!(
+            !result.contains("\"default\": () => {"),
+            "Should not have default slot when only named slot is present, got: {result}"
+        );
+    }
 }
 
 #[test]
 fn component_with_multiple_named_slots() {
     let source = "<template><my-comp><template #header><span>Header</span></template><template #footer><span>Footer</span></template></my-comp></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("\"header\": () => {"),
-        "Expected named slot 'header', got: {result}"
-    );
-    assert!(
-        result.contains("\"footer\": () => {"),
-        "Expected named slot 'footer', got: {result}"
-    );
-    assert!(
-        !result.contains("_: 2"),
-        "Vapor's plain named-slots object must not carry a VDOM-style \
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("\"header\": () => {"),
+            "Expected named slot 'header', got: {result}"
+        );
+        assert!(
+            result.contains("\"footer\": () => {"),
+            "Expected named slot 'footer', got: {result}"
+        );
+        assert!(
+            !result.contains("_: 2"),
+            "Vapor's plain named-slots object must not carry a VDOM-style \
          stability marker, got: {result}"
-    );
+        );
+    }
 }
 
 #[test]
 fn component_with_named_and_default_slots() {
     let source = "<template><my-comp><template #header><span>Header</span></template><span>Default content</span></my-comp></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("\"header\": () => {"),
-        "Expected named slot 'header', got: {result}"
-    );
-    assert!(
-        result.contains("\"default\": () => {"),
-        "Expected implicit default slot, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("\"header\": () => {"),
+            "Expected named slot 'header', got: {result}"
+        );
+        assert!(
+            result.contains("\"default\": () => {"),
+            "Expected implicit default slot, got: {result}"
+        );
+    }
 }
 
 #[test]
 fn component_with_scoped_slot() {
     let source = "<template><my-comp><template #default=\"{ item }\"><span>{{ item }}</span></template></my-comp></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("\"default\": (_slotProps0) => {"),
-        "Expected the destructured param collapsed to _slotProps0, got: {result}"
-    );
-    assert!(
-        result.contains("_slotProps0.item"),
-        "Expected the destructured `item` rewritten to _slotProps0.item, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("\"default\": (_slotProps0) => {"),
+            "Expected the destructured param collapsed to _slotProps0, got: {result}"
+        );
+        assert!(
+            result.contains("_slotProps0.item"),
+            "Expected the destructured `item` rewritten to _slotProps0.item, got: {result}"
+        );
+    }
 }
 
 #[test]
 fn component_with_named_scoped_slot() {
     let source = "<template><my-comp><template #header=\"{ title }\"><span>{{ title }}</span></template></my-comp></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("\"header\": (_slotProps0) => {"),
-        "Expected the destructured param collapsed to _slotProps0, got: {result}"
-    );
-    assert!(
-        result.contains("_slotProps0.title"),
-        "Expected the destructured `title` rewritten to _slotProps0.title, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("\"header\": (_slotProps0) => {"),
+            "Expected the destructured param collapsed to _slotProps0, got: {result}"
+        );
+        assert!(
+            result.contains("_slotProps0.title"),
+            "Expected the destructured `title` rewritten to _slotProps0.title, got: {result}"
+        );
+    }
 }
 
 #[test]
 fn component_with_scoped_slot_rest_element() {
     let source = "<template><my-comp><template #default=\"{ id, ...rest }\"><span>{{ id }}-{{ rest.x }}</span></template></my-comp></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("\"default\": (_slotProps0) => {"),
-        "Expected the destructured param collapsed to _slotProps0, got: {result}"
-    );
-    assert!(
-        result.contains("_slotProps0.id"),
-        "Expected the sibling leaf rewritten to _slotProps0.id, got: {result}"
-    );
-    assert!(
-        result.contains("_getRestElement(_slotProps0, [\"id\"]).x"),
-        "Expected the rest binding to resolve via _getRestElement, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("\"default\": (_slotProps0) => {"),
+            "Expected the destructured param collapsed to _slotProps0, got: {result}"
+        );
+        assert!(
+            result.contains("_slotProps0.id"),
+            "Expected the sibling leaf rewritten to _slotProps0.id, got: {result}"
+        );
+        assert!(
+            result.contains("_getRestElement(_slotProps0, [\"id\"]).x"),
+            "Expected the rest binding to resolve via _getRestElement, got: {result}"
+        );
+    }
 }
 
 #[test]
 fn component_with_scoped_slot_default_value() {
     let source = "<template><my-comp><template #default=\"{ id = 99 }\"><span>{{ id }}</span></template></my-comp></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("\"default\": (_slotProps0) => {"),
-        "Expected the destructured param collapsed to _slotProps0, got: {result}"
-    );
-    assert!(
-        result.contains("_getDefaultValue(_slotProps0.id, () => (99))"),
-        "Expected the defaulted binding to resolve via _getDefaultValue, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("\"default\": (_slotProps0) => {"),
+            "Expected the destructured param collapsed to _slotProps0, got: {result}"
+        );
+        assert!(
+            result.contains("_getDefaultValue(_slotProps0.id, () => (99))"),
+            "Expected the defaulted binding to resolve via _getDefaultValue, got: {result}"
+        );
+    }
 }
 
 #[test]
 fn component_with_bare_v_slot() {
     let source =
         "<template><my-comp><template v-slot><span>Content</span></template></my-comp></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("\"default\": () => {"),
-        "Expected bare v-slot to produce default slot, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("\"default\": () => {"),
+            "Expected bare v-slot to produce default slot, got: {result}"
+        );
+    }
 }
 
 #[test]
 fn component_with_hyphenated_slot_name() {
     let source = "<template><my-comp><template #my-slot><span>Content</span></template></my-comp></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("\"my-slot\": () => {"),
-        "Expected quoted hyphenated slot name, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("\"my-slot\": () => {"),
+            "Expected quoted hyphenated slot name, got: {result}"
+        );
+    }
 }
 
 #[test]
 fn builtin_component_transition() {
     let source = "<template><Transition name=\"fade\"><div>content</div></Transition></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("_Transition"),
-        "Expected _Transition helper, got: {result}"
-    );
-    assert!(
-        !result.contains("_resolveComponent"),
-        "Built-in should not use _resolveComponent, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("_Transition"),
+            "Expected _Transition helper, got: {result}"
+        );
+        assert!(
+            !result.contains("_resolveComponent"),
+            "Built-in should not use _resolveComponent, got: {result}"
+        );
+    }
 }
 
 #[test]
 fn builtin_component_keep_alive() {
     let source = "<template><KeepAlive><div>content</div></KeepAlive></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("_VaporKeepAlive"),
-        "Expected _VaporKeepAlive helper, got: {result}"
-    );
-    assert!(
-        !result.contains("_resolveComponent"),
-        "Built-in should not use _resolveComponent, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("_VaporKeepAlive"),
+            "Expected _VaporKeepAlive helper, got: {result}"
+        );
+        assert!(
+            !result.contains("_resolveComponent"),
+            "Built-in should not use _resolveComponent, got: {result}"
+        );
+    }
 }
 
 #[test]
 fn builtin_component_teleport() {
     let source = "<template><Teleport to=\"body\"><div>content</div></Teleport></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("_VaporTeleport"),
-        "Expected _VaporTeleport helper, got: {result}"
-    );
-    assert!(
-        !result.contains("_resolveComponent"),
-        "Built-in should not use _resolveComponent, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("_VaporTeleport"),
+            "Expected _VaporTeleport helper, got: {result}"
+        );
+        assert!(
+            !result.contains("_resolveComponent"),
+            "Built-in should not use _resolveComponent, got: {result}"
+        );
+    }
 }
 
 #[test]
 fn builtin_component_suspense() {
     let source = "<template><Suspense><div>content</div></Suspense></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("_Suspense"),
-        "Expected _Suspense helper, got: {result}"
-    );
-    assert!(
-        !result.contains("_resolveComponent"),
-        "Built-in should not use _resolveComponent, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("_Suspense"),
+            "Expected _Suspense helper, got: {result}"
+        );
+        assert!(
+            !result.contains("_resolveComponent"),
+            "Built-in should not use _resolveComponent, got: {result}"
+        );
+    }
 }
 
 #[test]
 fn builtin_component_kebab_case_keep_alive() {
     let source = "<template><keep-alive><div>content</div></keep-alive></template>";
-    let result = run_full_pipeline(source);
-    assert!(
-        result.contains("_VaporKeepAlive"),
-        "Expected _VaporKeepAlive for kebab-case keep-alive, got: {result}"
-    );
-    assert!(
-        !result.contains("_resolveComponent"),
-        "Built-in should not use _resolveComponent, got: {result}"
-    );
+    for result in pipeline_outputs(source) {
+        assert!(
+            result.contains("_VaporKeepAlive"),
+            "Expected _VaporKeepAlive for kebab-case keep-alive, got: {result}"
+        );
+        assert!(
+            !result.contains("_resolveComponent"),
+            "Built-in should not use _resolveComponent, got: {result}"
+        );
+    }
 }
 
 #[test]
@@ -954,9 +1009,9 @@ fn dom_child_index_counts_preceding_siblings_exactly() {
     // as Vue's `genAccessPath` writes it.
     // A dynamic element after three static element siblings → DOM index 3.
     // Dynamic 4th span text ref consumes id 0 (dynamic-before-nav), so root is `n1`.
-    let r = run_full_pipeline(
+    let r = assert_legacy(
         "<template><div><span>0</span><span>1</span><span>2</span><span>{{ d }}</span></div></template>",
-    );
+    ).code;
     assert!(
         r.contains("= _nthChild(n1, 3)"),
         "dynamic 4th element child must be DOM index 3, got:\n{r}"
@@ -971,8 +1026,8 @@ fn dom_child_index_counts_preceding_siblings_exactly() {
     );
 
     // span(0) comment(1) p(2): an enabled comment advances the index.
-    let r =
-        run_full_pipeline("<template><div><span>a</span><!-- c --><p>{{ b }}</p></div></template>");
+    let r = assert_legacy("<template><div><span>a</span><!-- c --><p>{{ b }}</p></div></template>")
+        .code;
     assert!(
         r.contains("= _nthChild(n1, 2)"),
         "an enabled comment must advance the DOM index to 2, got:\n{r}"
@@ -1004,40 +1059,43 @@ fn dom_child_index_counts_preceding_siblings_exactly() {
 
 #[test]
 fn root_element_own_interpolation_gets_txt_statement_and_imports() {
-    let result = run_full_pipeline("<template><p>{{ msg }}</p></template>");
-    assert!(
-        result.contains("const x0 = _txt(n0)"),
-        "root's own interpolation must get its own _txt() extraction statement, got:\n{result}"
-    );
-    assert!(
-        result.contains("_setText(x0, _toDisplayString("),
-        "got:\n{result}"
-    );
-    // `run_full_pipeline` returns template code only; Txt/SetText imports are
-    // covered by the seed-matrix runtime axis and `finalize_root_element`.
+    for result in pipeline_outputs("<template><p>{{ msg }}</p></template>") {
+        assert!(
+            result.contains("const x0 = _txt(n0)"),
+            "root's own interpolation must get its own _txt() extraction statement, got:\n{result}"
+        );
+        assert!(
+            result.contains("_setText(x0, _toDisplayString("),
+            "got:\n{result}"
+        );
+        // Both pipelines return template code only. Txt/SetText imports are
+        // covered by the seed-matrix runtime axis and `finalize_root_element`.
+    }
 }
 
 #[test]
 fn root_element_own_interpolation_plus_dynamic_prop_gets_txt_statement() {
     // Same defect with a sibling dynamic prop (`:disabled` + interpolation).
-    let result =
-        run_full_pipeline("<template><button :disabled=\"d\">{{ msg }}</button></template>");
-    assert!(result.contains("const x0 = _txt(n0)"), "got:\n{result}");
-    assert!(
-        result.contains("_setProp(n0, \"disabled\""),
-        "got:\n{result}"
-    );
-    assert!(
-        result.contains("_setText(x0, _toDisplayString("),
-        "got:\n{result}"
-    );
+    for result in
+        pipeline_outputs("<template><button :disabled=\"d\">{{ msg }}</button></template>")
+    {
+        assert!(result.contains("const x0 = _txt(n0)"), "got:\n{result}");
+        assert!(
+            result.contains("_setProp(n0, \"disabled\""),
+            "got:\n{result}"
+        );
+        assert!(
+            result.contains("_setText(x0, _toDisplayString("),
+            "got:\n{result}"
+        );
+    }
 }
 
 #[test]
 fn nested_slot_forwards_through_plain_wrapper_element() {
-    let result = run_full_pipeline(
+    for result in pipeline_outputs(
         "<template><div class=\"panel\"><header><slot name=\"header\">Untitled</slot></header><main><slot /></main></div></template>",
-    );
+    ) {
     // Fallback ("Untitled") gets its own hoisted template, like a v-if branch.
     assert!(
         result.contains(r#"_template("Untitled""#),
@@ -1062,13 +1120,14 @@ fn nested_slot_forwards_through_plain_wrapper_element() {
         "an unnamed slot with no fallback must omit all trailing default \
          args, got:\n{result}"
     );
+    }
 }
 
 #[test]
 fn nested_v_if_else_splits_into_separate_anchored_templates() {
-    let result = run_full_pipeline(
+    for result in pipeline_outputs(
         "<template><div class=\"root\"><p v-if=\"a\">A</p><p v-else>zero</p><ul></ul></div></template><script setup>const a = 1;</script>",
-    );
+    ) {
     assert!(
         result.contains(r#"_template("<p>A""#),
         "the v-if branch must hoist to its own template, got:\n{result}"
@@ -1085,25 +1144,27 @@ fn nested_v_if_else_splits_into_separate_anchored_templates() {
     );
     assert!(result.contains("_createIf("), "got:\n{result}");
     assert!(result.contains("_setInsertionState("), "got:\n{result}");
+    }
 }
 
 #[test]
 fn nested_v_if_else_without_following_sibling_needs_no_anchor() {
-    let result = run_full_pipeline(
+    for result in pipeline_outputs(
         "<template><div class=\"root\"><p v-if=\"a\">A</p><p v-else>zero</p></div></template><script setup>const a = 1;</script>",
-    );
+    ) {
     assert!(
         !result.contains("<!>"),
         "the v-if chain is the div's ONLY content — no anchor needed, got:\n{result}"
     );
     assert!(result.contains("_createIf("), "got:\n{result}");
+    }
 }
 
 #[test]
 fn nested_v_for_with_key_does_not_double_handle_key_as_a_prop() {
-    let result = run_full_pipeline(
+    for result in pipeline_outputs(
         "<template><div class=\"root\"><ul><li v-for=\"item in items\" :key=\"item\">{{ item }}</li></ul></div></template><script setup>const items = [];</script>",
-    );
+    ) {
     assert!(
         !result.contains("_setProp(") || !result.contains("\"key\""),
         "`:key` must never be emitted as a _setProp call, got:\n{result}"
@@ -1113,152 +1174,157 @@ fn nested_v_for_with_key_does_not_double_handle_key_as_a_prop() {
         "the key must still reach _createFor's trailing key callback, got:\n{result}"
     );
     assert!(result.contains("_createFor("), "got:\n{result}");
+    }
 }
 
 #[test]
 fn nested_v_for_source_rewrites_outer_loop_variable_through_member_access() {
-    let result = run_full_pipeline(
+    for result in pipeline_outputs(
         "<template><div><li v-for=\"item in items\"><p v-if=\"item.show\">\
          <span v-for=\"tag in item.tags\">{{ tag }}</span></p></li></div></template>\
          <script setup>const items = [];</script>",
-    );
-    assert!(
-        result.contains("_createFor(() => (_for_item0.value.tags)"),
-        "the inner v-for's source must rewrite the outer loop variable through the \
+    ) {
+        assert!(
+            result.contains("_createFor(() => (_for_item0.value.tags)"),
+            "the inner v-for's source must rewrite the outer loop variable through the \
          member-access chain exactly like official rc.5, got:\n{result}"
-    );
-    assert!(
-        !result.contains("_createFor(() => (item.tags)"),
-        "the outer loop variable `item` must never reach generated code unrenamed — a \
+        );
+        assert!(
+            !result.contains("_createFor(() => (item.tags)"),
+            "the outer loop variable `item` must never reach generated code unrenamed — a \
          raw `item.tags` reference is a runtime ReferenceError, got:\n{result}"
-    );
-    assert!(
-        result.contains("_for_item0.value.show"),
-        "the v-if condition's own outer-loop-variable member access must also rewrite \
+        );
+        assert!(
+            result.contains("_for_item0.value.show"),
+            "the v-if condition's own outer-loop-variable member access must also rewrite \
          (already covered by the existing in-body mechanism), got:\n{result}"
-    );
-    // Bound the INNER `_createFor` args with a paren scan — a fixed-width
-    // window can still contain the OUTER call's `9` flags.
-    let inner_call = isolate_call(&result, "_createFor(() => (_for_item0.value.tags)");
-    assert!(
+        );
+        // Bound the INNER `_createFor` args with a paren scan — a fixed-width
+        // window can still contain the OUTER call's `9` flags.
+        let inner_call = isolate_call(&result, "_createFor(() => (_for_item0.value.tags)");
+        assert!(
         inner_call.contains("9 /* FAST_REMOVE, IS_SINGLE_NODE */"),
         "the inner v-for is still official's sole-child of the `<p v-if>` for \
          onlyChild/FAST_REMOVE purposes — a v-if parent alone must not disqualify it \
          (official emits flags 9, not 8), got the inner _createFor call's own text \
          (bounded to exactly this call, not the outer one):\n{inner_call}\n\nfull output:\n{result}"
     );
-    assert!(
-        !inner_call.contains("8 /* IS_SINGLE_NODE */"),
-        "the inner call's own flags regressed to 8 (FAST_REMOVE lost), got:\n{inner_call}"
-    );
+        assert!(
+            !inner_call.contains("8 /* IS_SINGLE_NODE */"),
+            "the inner call's own flags regressed to 8 (FAST_REMOVE lost), got:\n{inner_call}"
+        );
+    }
 }
 
 #[test]
 fn quadruple_nested_v_for_v_if_v_for_matches_official_nesting_and_flags() {
-    let result = run_full_pipeline(
+    for result in pipeline_outputs(
         "<template><div><section v-for=\"group in groups\"><li v-for=\"item in group.items\">\
          <p v-if=\"item.show\"><span v-for=\"tag in item.tags\">{{ tag }}</span></p></li>\
          </section></div></template><script setup>const groups = [];</script>",
-    );
+    ) {
+        // Level 1: outer v-for over `groups`. Its own call text must contain
+        // EVERY inner construct (proving the whole chain nests inside it) and
+        // its own flags (bounded to itself, not a descendant's).
+        let outer_for = isolate_call(&result, "_createFor(() => (_ctx.groups)");
+        assert!(
+            outer_for.contains("_createFor(() => (_for_item0.value.items)"),
+            "level 2 must nest inside level 1's own callback, got:\n{outer_for}"
+        );
+        assert!(
+            outer_for
+                .trim_end()
+                .ends_with("9 /* FAST_REMOVE, IS_SINGLE_NODE */)"),
+            "level 1's own trailing flags must be its own, got:\n{outer_for}"
+        );
 
-    // Level 1: outer v-for over `groups`. Its own call text must contain
-    // EVERY inner construct (proving the whole chain nests inside it) and
-    // its own flags (bounded to itself, not a descendant's).
-    let outer_for = isolate_call(&result, "_createFor(() => (_ctx.groups)");
-    assert!(
-        outer_for.contains("_createFor(() => (_for_item0.value.items)"),
-        "level 2 must nest inside level 1's own callback, got:\n{outer_for}"
-    );
-    assert!(
-        outer_for
-            .trim_end()
-            .ends_with("9 /* FAST_REMOVE, IS_SINGLE_NODE */)"),
-        "level 1's own trailing flags must be its own, got:\n{outer_for}"
-    );
+        // Level 2: v-for over `group.items`, source rewritten through the
+        // level-1 loop variable.
+        let level2_for = isolate_call(&result, "_createFor(() => (_for_item0.value.items)");
+        assert!(
+            level2_for.contains("_createIf(() => (_for_item1.value.show)"),
+            "level 3 (v-if) must nest inside level 2's own callback, got:\n{level2_for}"
+        );
+        assert!(
+            level2_for
+                .trim_end()
+                .ends_with("9 /* FAST_REMOVE, IS_SINGLE_NODE */)"),
+            "level 2's own trailing flags must be its own, got:\n{level2_for}"
+        );
 
-    // Level 2: v-for over `group.items`, source rewritten through the
-    // level-1 loop variable.
-    let level2_for = isolate_call(&result, "_createFor(() => (_for_item0.value.items)");
-    assert!(
-        level2_for.contains("_createIf(() => (_for_item1.value.show)"),
-        "level 3 (v-if) must nest inside level 2's own callback, got:\n{level2_for}"
-    );
-    assert!(
-        level2_for
-            .trim_end()
-            .ends_with("9 /* FAST_REMOVE, IS_SINGLE_NODE */)"),
-        "level 2's own trailing flags must be its own, got:\n{level2_for}"
-    );
+        // Level 3: v-if, condition rewritten through the level-2 loop variable.
+        let level3_if = isolate_call(&result, "_createIf(() => (_for_item1.value.show)");
+        assert!(
+            level3_if.contains("_createFor(() => (_for_item1.value.tags)"),
+            "level 4 (inner v-for) must nest inside the v-if's own branch body, got:\n{level3_if}"
+        );
 
-    // Level 3: v-if, condition rewritten through the level-2 loop variable.
-    let level3_if = isolate_call(&result, "_createIf(() => (_for_item1.value.show)");
-    assert!(
-        level3_if.contains("_createFor(() => (_for_item1.value.tags)"),
-        "level 4 (inner v-for) must nest inside the v-if's own branch body, got:\n{level3_if}"
-    );
-
-    // Level 4: innermost v-for, source rewritten through the level-2 loop
-    // variable (the v-if branch's own scope carries no NEW loop variable).
-    let level4_for = isolate_call(&result, "_createFor(() => (_for_item1.value.tags)");
-    assert!(
-        level4_for.contains("_for_item2) => {"),
-        "level 4's own callback param must be the depth-2 rename, got:\n{level4_for}"
-    );
-    assert!(
-        level4_for
-            .trim_end()
-            .ends_with("9 /* FAST_REMOVE, IS_SINGLE_NODE */)"),
-        "level 4's own trailing flags must be its own, got:\n{level4_for}"
-    );
+        // Level 4: innermost v-for, source rewritten through the level-2 loop
+        // variable (the v-if branch's own scope carries no NEW loop variable).
+        let level4_for = isolate_call(&result, "_createFor(() => (_for_item1.value.tags)");
+        assert!(
+            level4_for.contains("_for_item2) => {"),
+            "level 4's own callback param must be the depth-2 rename, got:\n{level4_for}"
+        );
+        assert!(
+            level4_for
+                .trim_end()
+                .ends_with("9 /* FAST_REMOVE, IS_SINGLE_NODE */)"),
+            "level 4's own trailing flags must be its own, got:\n{level4_for}"
+        );
+    }
 }
 
 #[test]
 fn bare_static_v_if_with_no_scope_emits_explicit_null_negative_placeholder() {
-    let result = run_full_pipeline("<template><div v-if=\"a\">static</div></template>");
-    assert!(
-        result.contains(", null, "),
-        "a bare NO_SCOPE-eligible v-if must emit an explicit `null` for the \
+    for result in pipeline_outputs("<template><div v-if=\"a\">static</div></template>") {
+        assert!(
+            result.contains(", null, "),
+            "a bare NO_SCOPE-eligible v-if must emit an explicit `null` for the \
          skipped negative argument before the flags, got:\n{result}"
-    );
+        );
+    }
 }
 
 #[test]
 fn dynamic_id_ordering_if_construct_own_id_precedes_branch_content_ids() {
-    let r = run_full_pipeline(
-        "<template><div v-if=\"a\">A {{ x }}</div><div v-else>B</div></template>",
-    );
-    let (construct_id, pos) = first_id_after(&r, 0, "const n");
-    let (true_content_id, pos) = first_id_after(&r, pos, "const n");
-    let (false_content_id, _) = first_id_after(&r, pos, "const n");
-    assert!(
-        construct_id < true_content_id,
-        "if-construct's own id ({construct_id}) must precede the true branch's \
+    for r in
+        pipeline_outputs("<template><div v-if=\"a\">A {{ x }}</div><div v-else>B</div></template>")
+    {
+        let (construct_id, pos) = first_id_after(&r, 0, "const n");
+        let (true_content_id, pos) = first_id_after(&r, pos, "const n");
+        let (false_content_id, _) = first_id_after(&r, pos, "const n");
+        assert!(
+            construct_id < true_content_id,
+            "if-construct's own id ({construct_id}) must precede the true branch's \
          content id ({true_content_id}), got:\n{r}"
-    );
-    assert!(
-        true_content_id < false_content_id,
-        "true-branch content id ({true_content_id}) must precede the false \
+        );
+        assert!(
+            true_content_id < false_content_id,
+            "true-branch content id ({true_content_id}) must precede the false \
          branch's content id ({false_content_id}), got:\n{r}"
-    );
+        );
+    }
 }
 
 #[test]
 fn dynamic_id_ordering_for_construct_own_id_precedes_item_content_id() {
-    let r = run_full_pipeline("<template><li v-for=\"item in items\">{{ item }}</li></template>");
-    let (construct_id, pos) = first_id_after(&r, 0, "const n");
-    let (item_content_id, _) = first_id_after(&r, pos, "const n");
-    assert!(
-        construct_id < item_content_id,
-        "for-construct's own id ({construct_id}) must precede the item's own \
+    for r in pipeline_outputs("<template><li v-for=\"item in items\">{{ item }}</li></template>") {
+        let (construct_id, pos) = first_id_after(&r, 0, "const n");
+        let (item_content_id, _) = first_id_after(&r, pos, "const n");
+        assert!(
+            construct_id < item_content_id,
+            "for-construct's own id ({construct_id}) must precede the item's own \
          content id ({item_content_id}), got:\n{r}"
-    );
+        );
+    }
 }
 
 #[test]
 fn dynamic_id_ordering_nested_v_if_inside_v_for() {
-    let r = run_full_pipeline(
+    for r in pipeline_outputs(
         "<template><li v-for=\"item in items\"><span v-if=\"item.ok\">{{ item.label }}</span><span v-else>skip</span></li></template>",
-    );
+    ) {
     let (for_id, _) = construct_own_id_from(&r, 0, "_createFor(");
     let (if_id, if_call_pos) = construct_own_id_from(&r, 0, "_createIf(");
     assert!(
@@ -1276,13 +1342,14 @@ fn dynamic_id_ordering_nested_v_if_inside_v_for() {
         "nested if-construct's own id ({if_id}) must precede its branch \
          content ids ({true_id}, {false_id}) in order, got:\n{r}"
     );
+    }
 }
 
 #[test]
 fn dynamic_id_ordering_sibling_if_constructs_do_not_collide() {
-    let r = run_full_pipeline(
+    for r in pipeline_outputs(
         "<template><div><p v-if=\"a\">{{ x }}</p><p v-else>zero</p><span v-if=\"b\">{{ y }}</span><span v-else>zero2</span></div></template>",
-    );
+    ) {
     let (first_if, first_call_pos) = construct_own_id_from(&r, 0, "_createIf(");
     let (first_true, pos) = first_id_after(&r, first_call_pos, "const n");
     let (first_false, pos) = first_id_after(&r, pos, "const n");
@@ -1306,13 +1373,14 @@ fn dynamic_id_ordering_sibling_if_constructs_do_not_collide() {
          {first_true}, {first_false}) second=({second_if}, {second_true}, \
          {second_false}) from:\n{r}"
     );
+    }
 }
 
 #[test]
 fn v_on_bare_setup_const_function_reference_is_not_wrapped() {
-    let r = run_full_pipeline(
+    for r in pipeline_outputs(
         "<script setup>\nfunction onClick() {}\n</script>\n<template><button @click=\"onClick\">x</button></template>",
-    );
+    ) {
     assert!(
         r.contains("_on(n0, \"click\", _ctx.onClick)"),
         "a bare SETUP_CONST (function declaration) handler reference must \
@@ -1322,37 +1390,40 @@ fn v_on_bare_setup_const_function_reference_is_not_wrapped() {
         !r.contains("e => _ctx.onClick(e)"),
         "got an unexpected arrow-wrapped handler:\n{r}"
     );
+    }
 }
 
 #[test]
 fn v_on_bare_non_const_reference_is_still_wrapped() {
-    let r = run_full_pipeline(
+    for r in pipeline_outputs(
         "<script setup>\nimport { ref } from 'vue'\nconst onClick = ref(() => {})\n</script>\n<template><button @click=\"onClick\">x</button></template>",
-    );
+    ) {
     assert!(
         r.contains("e => _ctx.onClick.value(e)") || r.contains("e => _ctx.onClick(e)"),
         "a non-const (ref-backed) handler reference must still be \
          arrow-wrapped, got:\n{r}"
     );
+    }
 }
 
 #[test]
 fn v_on_dotted_member_expression_is_always_wrapped() {
-    let r = run_full_pipeline(
+    for r in pipeline_outputs(
         "<script setup>\nfunction useHandlers() { return { onClick() {} } }\nconst handlers = useHandlers()\n</script>\n<template><button @click=\"handlers.onClick\">x</button></template>",
-    );
+    ) {
     assert!(
         r.contains("e => _ctx.handlers.onClick(e)"),
         "a dotted member-expression handler must always be arrow-wrapped \
          regardless of the root binding's own type, got:\n{r}"
     );
+    }
 }
 
 #[test]
 fn root_element_statements_are_emitted_before_effects() {
-    let r = run_full_pipeline(
+    for r in pipeline_outputs(
         "<template><button :disabled=\"disabled\" @click=\"onClick\">{{ label }}</button></template>",
-    );
+    ) {
     let on_pos = r
         .find("_on(")
         .expect("expected an _on(...) call in the output");
@@ -1365,13 +1436,14 @@ fn root_element_statements_are_emitted_before_effects() {
          block, regardless of :disabled being written before @click in \
          source, got:\n{r}"
     );
+    }
 }
 
 #[test]
 fn root_own_ref_deferred_past_later_sibling_subtree() {
-    let r = run_full_pipeline(
+    for r in pipeline_outputs(
         "<script setup>\nimport { ref } from 'vue'\nconst count = ref(0)\nconst items = ['a', 'b', 'c']\n</script>\n<template>\n  <div class=\"root\">\n    <p v-if=\"count > 0\">{{ count }}</p>\n    <p v-else>zero</p>\n    <ul>\n      <li v-for=\"item in items\" :key=\"item\">{{ item }}</li>\n    </ul>\n  </div>\n</template>",
-    );
+    ) {
     assert!(
         r.contains("const n10 = t3()"),
         "root's own ref must be the HIGHEST id (10), allocated only after \
@@ -1403,13 +1475,14 @@ fn root_own_ref_deferred_past_later_sibling_subtree() {
         !r.contains("const n5 = t3()"),
         "root's own ref must not be prematurely minted as id 5, got:\n{r}"
     );
+    }
 }
 
 #[test]
 fn wrapping_elements_own_refs_deferred_past_later_sibling() {
-    let r = run_full_pipeline(
+    for r in pipeline_outputs(
         "<template>\n  <div class=\"panel\">\n    <header>\n      <slot name=\"header\">Untitled</slot>\n    </header>\n    <main>\n      <slot />\n    </main>\n  </div>\n</template>",
-    );
+    ) {
     assert!(
         r.contains("const n6 = t1()"),
         "root's own ref must be the HIGHEST id (6), allocated only after \
@@ -1436,49 +1509,53 @@ fn wrapping_elements_own_refs_deferred_past_later_sibling() {
         "the default slot's own construct id must be 4, right after the \
          header slot's own subtree (0-3) is fully consumed, got:\n{r}"
     );
+    }
 }
 
 #[test]
 fn v_if_nested_in_plain_wrapper_still_gets_false_no_scope() {
-    let r = run_full_pipeline(
+    for r in pipeline_outputs(
         "<script setup>\nimport { ref } from 'vue'\nconst count = ref(0)\n</script>\n<template><div class=\"root\"><p v-if=\"count > 0\">{{ count }}</p><p v-else>zero</p></div></template>",
-    );
+    ) {
     assert!(
         r.contains("FALSE_NO_SCOPE"),
         "a v-if nested inside a plain wrapping element (not another \
          block-creating construct) must still be NO_SCOPE-eligible, got:\n{r}"
     );
+    }
 }
 
 #[test]
 fn v_if_nested_in_v_for_still_denied_no_scope() {
-    let r = run_full_pipeline(
+    for r in pipeline_outputs(
         "<script setup>\nimport { ref } from 'vue'\nconst items = ref([1])\n</script>\n<template><ul><li v-for=\"item in items\" :key=\"item\"><span v-if=\"item\">a</span><span v-else>b</span></li></ul></template>",
-    );
+    ) {
     assert!(
         !r.contains("NO_SCOPE"),
         "a v-if nested inside a v-for's own item body must never be \
          NO_SCOPE-eligible (neither TRUE_ nor FALSE_), got:\n{r}"
     );
+    }
 }
 
 #[test]
 fn v_for_sole_child_of_plain_wrapper_gets_fast_remove_and_single_node() {
-    let r = run_full_pipeline(
+    for r in pipeline_outputs(
         "<script setup>\nimport { ref } from 'vue'\nconst items = ref(['a'])\n</script>\n<template><ul><li v-for=\"item in items\" :key=\"item\">{{ item }}</li></ul></template>",
-    );
+    ) {
     assert!(
         r.contains("9 /* FAST_REMOVE, IS_SINGLE_NODE */"),
         "sole v-for child of a plain wrapper must get FAST_REMOVE + \
          IS_SINGLE_NODE (9), got:\n{r}"
     );
+    }
 }
 
 #[test]
 fn v_for_with_sibling_omits_fast_remove() {
-    let r = run_full_pipeline(
+    for r in pipeline_outputs(
         "<script setup>\nimport { ref } from 'vue'\nconst items = ref(['a'])\n</script>\n<template><ul><li v-for=\"item in items\" :key=\"item\">{{ item }}</li><li>static</li></ul></template>",
-    );
+    ) {
     assert!(
         r.contains("8 /* IS_SINGLE_NODE */"),
         "a v-for with a sibling must get IS_SINGLE_NODE only (8), no \
@@ -1488,13 +1565,14 @@ fn v_for_with_sibling_omits_fast_remove() {
         !r.contains("FAST_REMOVE"),
         "FAST_REMOVE must not fire when the v-for has a sibling, got:\n{r}"
     );
+    }
 }
 
 #[test]
-fn v_for_item_renamed_and_unwrapped_in_body() {
-    let r = run_full_pipeline(
+fn v_for_renames_items_in_the_body_but_keeps_key_parameters() {
+    for r in pipeline_outputs(
         "<script setup>\nimport { ref } from 'vue'\nconst items = ref(['a', 'b', 'c'])\n</script>\n<template><ul><li v-for=\"item in items\" :key=\"item\">{{ item }}</li></ul></template>",
-    );
+    ) {
     assert!(
         r.contains("(_for_item0) => {"),
         "the main closure's own param must be renamed to _for_item0, got:\n{r}"
@@ -1508,24 +1586,19 @@ fn v_for_item_renamed_and_unwrapped_in_body() {
         !r.contains("_toDisplayString(item)"),
         "the raw loop-variable name must not survive inside the body, got:\n{r}"
     );
-}
 
-#[test]
-fn v_for_key_callback_stays_unrenamed() {
-    let r = run_full_pipeline(
-        "<script setup>\nimport { ref } from 'vue'\nconst items = ref(['a', 'b', 'c'])\n</script>\n<template><ul><li v-for=\"item in items\" :key=\"item\">{{ item }}</li></ul></template>",
-    );
     assert!(
         r.contains("(item) => (item)"),
         "the :key callback must keep the raw, unrenamed loop-variable name, got:\n{r}"
     );
+    }
 }
 
 #[test]
 fn v_for_object_pattern_destructures_to_path_access() {
-    let r = run_full_pipeline(
+    for r in pipeline_outputs(
         "<script setup>\nimport { ref } from 'vue'\nconst users = ref([{ id: 1, name: 'a' }])\n</script>\n<template><ul><li v-for=\"{ id, name } in users\" :key=\"id\">{{ name }}</li></ul></template>",
-    );
+    ) {
     assert!(
         r.contains("(_for_item0) => {"),
         "the main closure's own param must rename to _for_item0 even for a \
@@ -1547,36 +1620,39 @@ fn v_for_object_pattern_destructures_to_path_access() {
         r.contains("({ id, name }) => (id)"),
         "the :key callback must keep the raw destructuring pattern, got:\n{r}"
     );
+    }
 }
 
 #[test]
 fn v_for_array_pattern_destructures_to_index_access() {
-    let r = run_full_pipeline(
+    for r in pipeline_outputs(
         "<script setup>\nimport { ref } from 'vue'\nconst pairs = ref([[1, 2]])\n</script>\n<template><ul><li v-for=\"[a, b] in pairs\">{{ a }} {{ b }}</li></ul></template>",
-    );
+    ) {
     assert!(r.contains("(_for_item0) => {"), "got:\n{r}");
     assert!(
         r.contains("_for_item0.value[0]") && r.contains("_for_item0.value[1]"),
         "array-pattern elements must rewrite to positional index access, got:\n{r}"
     );
+    }
 }
 
 #[test]
 fn v_for_nested_object_pattern_accumulates_path() {
-    let r = run_full_pipeline(
+    for r in pipeline_outputs(
         "<script setup>\nimport { ref } from 'vue'\nconst list = ref([{ user: { name: 'x' } }])\n</script>\n<template><ul><li v-for=\"{ user: { name } } in list\">{{ name }}</li></ul></template>",
-    );
+    ) {
     assert!(
         r.contains("_for_item0.value.user.name"),
         "a nested destructure must accumulate a multi-hop path, got:\n{r}"
     );
+    }
 }
 
 #[test]
 fn v_for_rest_element_pattern_destructures_via_get_rest_element() {
-    let r = run_full_pipeline(
+    for r in pipeline_outputs(
         "<script setup>\nimport { ref } from 'vue'\nconst list = ref([{ id: 1, x: 2 }])\n</script>\n<template><ul><li v-for=\"{ id, ...rest } in list\">{{ id }}-{{ rest.x }}</li></ul></template>",
-    );
+    ) {
     assert!(
         r.contains("(_for_item0) => {"),
         "the main closure's own param must rename to _for_item0 even for a \
@@ -1596,13 +1672,14 @@ fn v_for_rest_element_pattern_destructures_via_get_rest_element() {
         "the raw authored pattern must NOT survive as the closure's own \
          param once destructuring is attempted, got:\n{r}"
     );
+    }
 }
 
 #[test]
 fn v_for_array_default_value_destructures_via_get_default_value() {
-    let r = run_full_pipeline(
+    for r in pipeline_outputs(
         "<script setup>\nimport { ref } from 'vue'\nconst list = ref([[undefined, 2]])\n</script>\n<template><ul><li v-for=\"[a = 99, b] in list\">{{ a }}-{{ b }}</li></ul></template>",
-    );
+    ) {
     assert!(
         r.contains("(_for_item0) => {"),
         "the main closure's own param must rename to _for_item0 even for a \
@@ -1616,13 +1693,14 @@ fn v_for_array_default_value_destructures_via_get_default_value() {
         !r.contains("_ctx.a"),
         "must not fall through to _ctx.a, got:\n{r}"
     );
+    }
 }
 
 #[test]
 fn v_for_object_shorthand_default_value_stays_disclosed_gap() {
-    let r = run_full_pipeline(
+    for r in pipeline_outputs(
         "<script setup>\nimport { ref } from 'vue'\nconst list = ref([{}])\n</script>\n<template><ul><li v-for=\"{ id = 99 } in list\">{{ id }}</li></ul></template>",
-    );
+    ) {
     assert!(
         r.contains("_ctx.id"),
         "disclosed gap: an object-shorthand default in v-for still falls \
@@ -1632,13 +1710,14 @@ fn v_for_object_shorthand_default_value_stays_disclosed_gap() {
          binding-pattern support and this test (and its doc comment) should \
          be replaced with a real destructuring assertion, got:\n{r}"
     );
+    }
 }
 
 #[test]
 fn v_for_sibling_loops_both_get_depth_zero() {
-    let r = run_full_pipeline(
+    for r in pipeline_outputs(
         "<script setup>\nimport { ref } from 'vue'\nconst as_ = ref(['a'])\nconst bs = ref(['b'])\n</script>\n<template><div><ul><li v-for=\"a in as_\">{{ a }}</li></ul><ol><li v-for=\"b in bs\">{{ b }}</li></ol></div></template>",
-    );
+    ) {
     assert!(
         r.contains("(_for_item0) => {") && r.matches("(_for_item0) => {").count() == 2,
         "sibling v-for loops must BOTH get depth 0 (the counter returns to \
@@ -1648,6 +1727,7 @@ fn v_for_sibling_loops_both_get_depth_zero() {
         !r.contains("_for_item1"),
         "no sibling v-for should ever reach depth 1, got:\n{r}"
     );
+    }
 }
 fn isolate_call<'a>(text: &'a str, needle: &str) -> &'a str {
     let start = text

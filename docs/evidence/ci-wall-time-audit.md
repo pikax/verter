@@ -108,6 +108,36 @@ node scripts/sfc-projection/verify-node.mjs --node STP21 --engine all --require-
 node --test scripts/ci-impact.test.mjs scripts/check-ci-aggregate.test.mjs scripts/ci-change-corpus.test.mjs scripts/compiler-ci-lane-selftest.mjs
 ```
 
+## Results on the first draft run
+
+The [first attempt on #1284](https://github.com/pikax/verter/actions/runs/48951925106/attempts/1) took 25m 51s, down 37s. The two projection jobs used **34m 55s less combined runner time**. The first attempt failed during JetBrains setup when Maven Central returned HTTP 429 for the Kotlin Gradle plugin BOM. The [failed-job retry](https://github.com/pikax/verter/actions/runs/48951925106/attempts/2) passed without a code change. The retry is excluded from all elapsed times below.
+
+| Job                  | Previous duration | Draft duration | Draft finish after trigger |
+| -------------------- | ----------------: | -------------: | -------------------------: |
+| Projection 1         |           22m 41s |         4m 15s |                     4m 52s |
+| Projection 2         |           23m 18s |         6m 49s |                     7m 26s |
+| Rust test build      |            9m 08s |        17m 23s |                    18m 00s |
+| Last Rust core shard |            5m 46s |         5m 59s |                    24m 02s |
+| Providers            |           19m 07s |        24m 00s |                    24m 37s |
+| Transport            |            7m 17s |         7m 02s |                    25m 31s |
+
+Transport started 145s later than before. The WASM build started 248s later and took 103s less time to run. The Rust archive build recorded 365 cache misses and no hits. Its four consumers started 486s later. This run measures the improvement within projection more clearly than the change in overall elapsed time.
+
+## Vue compiler test reduction
+
+The second audit targeted a 20% reduction in a group of 457 compiler tests. **281 remain, down 176 (38.5%).** This reduces test registrations and repeated setup. Both renderers still run, and these small tests account for little of the elapsed time in CI.
+
+| Group                                                                                                  | Net reduction | What remains                                                                                                                                                                                                                                                                                                                                                     |
+| ------------------------------------------------------------------------------------------------------ | ------------: | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Vapor fixtures](../../crates/verter_compiler/src/framework/vue/vapor/ported_tests.rs)                 |            96 | 93 pairs had identical test bodies. Each surviving test checks both the script-aware template pipeline and the framework renderer, including its legacy comparison. Three repeated inputs now each render once per path for both sets of assertions. Separate tests retain differing template-ref, component, navigation, golden and conditional-flag contracts. |
+| Comment processing in both VDOM implementations                                                        |            12 | Each comment is processed once for the edit spans, helper import where applicable, and final string. Empty and disabled comments retain separate controls.                                                                                                                                                                                                       |
+| [Shared directive helpers](../../crates/verter_compiler/src/template/code_gen/shared/helpers_tests.rs) |            19 | Six distinct loop expressions retain the exact parameters and iterable under `parses_v_for_parameters_and_iterables`. The two `shared_extract_directive_value` cases already check the same property spans, input and expected values.                                                                                                                           |
+| Test-only formatters                                                                                   |            15 | The six tests per copy of `format_directive_entry` and three for `format_render_effect` only exercised independent implementations compiled under `cfg(test)`. Both helpers are gone. Real output checks include `custom_directive_with_arg_and_modifiers`, `vshow_plus_vmodel_combined` and `a_bound_class_records_a_render_effect`.                            |
+| Conditional and loop scope endings                                                                     |            12 | Each renderer checks the three conditional endings and both keyed states in development and production. The old static-string case repeated the unkeyed development assertion.                                                                                                                                                                                   |
+| Text classification and object keys                                                                    |            22 | Each implementation still checks all seven text inputs or eleven key spellings. Identical examples across different implementations stay in both.                                                                                                                                                                                                                |
+
+The same instrumented `verter_compiler` library selection passed at 457, 334 and 281 tests. The selection covered both Vapor test modules, both VDOM comment, directive, props and text test modules, the shared helpers and Vue syntax. Rust's LLVM export reported identical covered regions in all 97 files with coverage outside the edited test code, after aligning line offsets and excluding the removed test-only helpers. No branch counters were available. A separate comparison matched every original paired Vapor input and assertion to its surviving test. The changes removed 2,368 net lines from compiler tests and their support. They change no shipped code.
+
 ## Next experiments in priority order
 
 1. **Time both shards on comparable full PRs.** Record cache hits, queue delay, time spent in the first Cargo build and completion of the last required prerequisite. Include cold and warm runs. A faster shard can still finish last if it starts later.
