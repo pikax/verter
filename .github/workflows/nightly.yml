@@ -72,7 +72,9 @@ jobs:
           package-manager-cache: false
       - run: pnpm install --frozen-lockfile
         if: matrix.group == 'compiler'
+      # The self-tests inspect the whole matrix and exercise every group.
       - name: Verify compiler contracts lane and cache ownership
+        if: strategy.job-index == 0
         run: node --test scripts/compiler-ci-lane-selftest.mjs
       - name: Run workspace compile contracts
         shell: bash

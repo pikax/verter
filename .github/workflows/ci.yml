@@ -613,7 +613,9 @@ jobs:
           package-manager-cache: false
       - run: pnpm install --frozen-lockfile
         if: matrix.group == 'compiler'
+      # The self-tests inspect the whole matrix and exercise every group.
       - name: Verify compiler contracts lane and cache ownership
+        if: strategy.job-index == 0
         run: node --test scripts/compiler-ci-lane-selftest.mjs
       - name: Run workspace compile contracts
         shell: bash
@@ -798,19 +800,13 @@ jobs:
       - name: Verify package tarballs
         run: node scripts/verify-packages.mjs
 
-  # The sfc-projection node verifiers (`pnpm run test:sfc-projection`). Each
-  # node's protocol runs `cargo test` in verter_compiler or verter_session
-  # (rebuilding verter_compiler once per applied dirty-twin source patch) and
-  # typechecks its probes on both TypeScript engines, so the gate is that
-  # crate closure plus the node trees, not any JavaScript change.
+  # The projection verifiers run tests in verter_compiler and verter_session
+  # and check probes on both TypeScript engines. Changes to those crates,
+  # their dependencies or the projection fixtures select this gate.
   #
-  # Two shards. The node verifiers in verify-node.test.mjs are ~15 of this
-  # lane's ~16 minutes (week to 2026-10-15), seven of them 85-152 s each, run
-  # one after another. Shard 1 runs the verifiers SFC_SHARD_1 names (by
-  # `--test-name-pattern`); shard 2 runs the whole `test:sfc-projection`
-  # chain with the same pattern SKIPPED. The two are complements of one
-  # pattern, so a verifier added later, or renamed, runs in shard 2 rather
-  # than in neither; shard 1 fails if its pattern selects nothing.
+  # Shard 1 runs the verifiers matched by SFC_SHARD_1. Shard 2 runs the
+  # full chain with that pattern skipped, including new or renamed tests.
+  # Shard 1 fails if its pattern selects nothing.
   sfc-projection:
     name: SFC projection verifiers (${{ matrix.shard }}/2)
     needs: detect-changes
@@ -827,8 +823,6 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.97.1
-      # Reuse the compiled dependency graph across runs; each dirty twin then
-      # rebuilds only the patched crate.
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -844,16 +838,11 @@ jobs:
       # silently depends on it.
       - name: Build TS packages
         run: pnpm run build:ts
-      # rust-cache exports CARGO_INCREMENTAL=0 for the job. The dirty twins
-      # re-edit one verter_compiler source file and rebuild the crate once per
-      # twin, so a non-incremental rebuild of the whole crate per twin
-      # (measured ~2.3x slower than incremental) dominates this lane;
-      # re-enable incremental for this step only.
       - name: Verify the sfc-projection nodes (shard 1/2)
         if: matrix.shard == 1
         shell: bash
         run: |
-          CARGO_INCREMENTAL=1 node --test "--test-name-pattern=$SFC_SHARD_1" \
+          node --test "--test-name-pattern=$SFC_SHARD_1" \
             scripts/sfc-projection/verify-node.test.mjs | tee "$RUNNER_TEMP/sfc-shard-1.log"
           if ! grep -Eq '^ℹ tests [1-9]' "$RUNNER_TEMP/sfc-shard-1.log"; then
             echo "::error::SFC_SHARD_1 selected no verifier; update the pattern to the verifiers' titles"
@@ -863,7 +852,7 @@ jobs:
         if: matrix.shard == 2
         env:
           NODE_OPTIONS: --test-skip-pattern=${{ env.SFC_SHARD_1 }}
-        run: CARGO_INCREMENTAL=1 pnpm run test:sfc-projection
+        run: pnpm run test:sfc-projection
 
   # The ARH0/ARH1/ARH2/ARH4/ARH7 verifiers join their products to the
   # live tree (hotspot sources, crate manifests, the cross-crate consumer
