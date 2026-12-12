@@ -2157,15 +2157,17 @@ async function main() {
     // short-circuited by a listing the partition step rejects. Deriving it means a new provider selector
     // lands in this fixture automatically rather than silently un-executing this scenario.
     const suitesJson = {};
-    const suiteFor = (pkg) =>
-      (suitesJson[`${pkg}::main`] ||= {
+    const suiteFor = (pkg, target = "main") => {
+      const binaryId = target === "lib" ? pkg : `${pkg}::${target}`;
+      return (suitesJson[binaryId] ||= {
         "package-name": pkg,
-        "binary-id": `${pkg}::main`,
-        "binary-path": join(stubDir, `${pkg}-main`),
+        "binary-id": binaryId,
+        "binary-path": join(stubDir, `${pkg}-${target}`),
         testcases: {},
       });
+    };
     for (const selector of PROVIDER_LIVE_SELECTORS) {
-      const suite = suiteFor(selector.package);
+      const suite = suiteFor(selector.package, selector.testTarget);
       if (selector.kind === "exact") {
         for (const name of selector.values) suite.testcases[name] = {};
       } else {

@@ -14,7 +14,8 @@
  *     VS Code shards and editor contracts behind them — for a change to a
  *     crate none of those artifacts link. A lane is impacted instead when a
  *     directly changed crate is in the transitive dependency closure of one
- *     of that lane's root crates, as `cargo metadata` reports it.
+ *     of that lane's root crates, as `cargo metadata` reports it. Reviewed
+ *     local test modules select their own crate without downstream propagation.
  *
  * Two kinds of gate come out of it (`LANE_GATES`):
  *   - a SUBSYSTEM gate ("the native binding changed", "wasm changed") is the
@@ -102,6 +103,7 @@ export const PROVIDER_PACKAGES = Object.freeze([
 ]);
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const CACHED_BUILD_INPUTS = ["scripts/run-cached.mjs", "scripts/sccache-env.mjs"];
 
 /**
  * The sfc-projection fixtures and probes verter_compiler's own tests
@@ -224,7 +226,7 @@ export const PATH_FILTERS = Object.freeze({
     "scripts/manifests/**",
     "scripts/check-compiler-generated-artifacts.mjs",
     "scripts/generate-svelte-*.mjs",
-    "scripts/run-cached.mjs",
+    ...CACHED_BUILD_INPUTS,
     // verter_validation_probe's lane contract reads its own workflow.
     ".github/workflows/validation-probe.yml",
     "Cargo.toml",
@@ -290,6 +292,8 @@ export const PATH_FILTERS = Object.freeze({
       // @verter/benchmark's perf-gate spec (native-test) reads its workflow.
       ".github/workflows/perf-gate.yml",
       "scripts/gen-svelte-goldens.mjs",
+      "scripts/build-host.mjs",
+      "scripts/host-target.mjs",
       "scripts/sccache-env.mjs",
       "scripts/sccache-env.test.mjs",
       // Same-file pairing as sccache-env: the layout test guards its
@@ -481,11 +485,13 @@ export const PATH_FILTERS = Object.freeze({
     "pnpm-workspace.yaml",
   ],
   // Editor-client integration surface (Helix / Lapce / Zed / Neovim). The
-  // four lanes share the single `build-editor-lsp` artifact; the crate half
+  // four lanes share the single `editor-lsp` artifact; the crate half
   // of this gate is the verter_lsp + verter-editor-client dependency closure.
   // The Lapce and Zed extensions' clippy and rustfmt runs inherit the root
   // configuration.
   editors: [
+    "scripts/build-host.mjs",
+    "scripts/host-target.mjs",
     "editors/**",
     "extensions/lapce/**",
     "extensions/zed/**",
@@ -523,6 +529,7 @@ export const PATH_FILTERS = Object.freeze({
   // lane builds its plugin through the test helper, and the native-free
   // plugin specs run under the root vitest config.
   providers: [
+    ...CACHED_BUILD_INPUTS,
     "packages/typescript-plugin/**",
     "packages/language-shared/**",
     "scripts/provider-ci*.mjs",
@@ -706,7 +713,7 @@ function outOfWorkspaceOwner(index, file) {
  * Every name must be a workspace member; `classifyCiImpact` refuses otherwise.
  */
 export const LANE_ROOTS = Object.freeze({
-  // The release N-API binding (`build-native-node`) and its consumers.
+  // The N-API binding from build-host and its consumers.
   native: ["verter_napi"],
   // The wasm32 artifact (`wasm-build`) and the browser gate behind it.
   wasm: ["verter_wasm"],
@@ -948,6 +955,17 @@ function matchHatch(relPath, index) {
   return null;
 }
 
+// These Rust modules belong to the owning crate's integration harness or
+// cfg(test) library. Changes still select the crate itself and all path
+// filters. Other files (including shared fixtures, the parent module that
+// controls cfg, and unreviewed *_tests.rs paths) propagate as usual.
+const LOCAL_TEST_MODULES = [
+  "crates/verter_compiler/tests/cases/",
+  "crates/verter_compiler/src/svelte/runtime/client_tests/",
+  "crates/verter_session/tests/cases/",
+  "crates/verter_session/src/project_semantic_dispatch_tests/",
+];
+
 /**
  * Pure decision core.
  *
@@ -977,6 +995,7 @@ export function classifyCiImpact(changedFiles, metadata, laneRoots = LANE_ROOTS,
 
   const fullReasons = [];
   const directCrates = new Set();
+  const propagate = new Set();
   const ownedNonRust = [];
   let everything = false;
   for (const file of changedFiles) {
@@ -989,6 +1008,9 @@ export function classifyCiImpact(changedFiles, metadata, laneRoots = LANE_ROOTS,
     const crate = mapPathToCrate(index, file) ?? outOfWorkspaceOwner(index, file);
     if (crate) {
       directCrates.add(crate.name);
+      if (!file.endsWith(".rs") || !LOCAL_TEST_MODULES.some((dir) => file.startsWith(dir))) {
+        propagate.add(crate.name);
+      }
       continue;
     }
     if (ownedFiles.has(file) || isCiInert(file)) {
@@ -1004,7 +1026,8 @@ export function classifyCiImpact(changedFiles, metadata, laneRoots = LANE_ROOTS,
   }
 
   const full = fullReasons.length > 0;
-  const impacted = full ? new Set() : transitiveDependents(reverse, directCrates);
+  const impacted = full ? new Set() : transitiveDependents(reverse, propagate);
+  if (!full) for (const name of directCrates) impacted.add(name);
   const lanes = {};
   for (const [lane, roots] of Object.entries(laneRoots)) {
     lanes[lane] = full || roots.some((root) => impacted.has(root));
@@ -1158,10 +1181,20 @@ export function releaseGates(gates, release) {
   return Object.fromEntries(Object.keys(gates).map((gate) => [gate, "false"]));
 }
 
-/** `$GITHUB_OUTPUT` lines: one `gate_<name>` per gate, then the fallback flag. */
-export function formatGithubOutput(gates, impact, release = "") {
+/** Only ordinary PRs may unify the two products' dependency features. */
+function hostBuilds(gates, release, event) {
+  const builds = [];
+  if (gates.native_artifact === "true") builds.push("native");
+  if (gates.editors === "true") builds.push("editor");
+  if (event === "pull_request" && !release && builds.length === 2) return ["joint"];
+  return builds;
+}
+
+/** GitHub job gates, host artifact matrix, fallback flag and release kind. */
+export function formatGithubOutput(gates, impact, release = "", event = "") {
   return [
     ...Object.entries(gates).map(([gate, value]) => `gate_${gate}=${value}`),
+    `host_builds=${JSON.stringify(hostBuilds(gates, release, event))}`,
     `impact_full=${impact.full && release !== "landed" ? "true" : "false"}`,
     `release=${release}`,
   ];
@@ -1302,7 +1335,7 @@ export function main(argv = process.argv.slice(2), env = process.env, cwd = proc
   }
 
   const gates = releaseGates(composeLaneGates(filterHits, impact), release);
-  const lines = formatGithubOutput(gates, impact, release);
+  const lines = formatGithubOutput(gates, impact, release, env.GITHUB_EVENT_NAME);
   if (githubOutput) appendFileSync(githubOutput, `${lines.join("\n")}\n`);
   const selection = summaryMarkdown(changedFiles, filterHits, impact, gates);
   const summary =

@@ -77,15 +77,15 @@ Not claimed here (owned elsewhere): an overloaded component's undeclared fallthr
 
 ## Why the negative cases discriminate
 
-Each `reject` row, and each accept row's forbidden twin, is exercised in `protocol.mjs`:
+The protocol checks the named Rust tests and compares TypeScript diagnostics on original and rewritten probes.
 
-- Rust source patches against `generic_interop.rs` (`assertDirtyTwinsRejected` requires a unique anchor, proves the plant landed, writes it, requires every named discriminator to report `FAILED` in the unit lane and, where named, in the production `--test main` carrier lane, then restores clean):
+- Rust unit and production carrier tests cover these regressions.
   - callee reduced to the tolerant single signature — `generic_use_construction_applies_the_exact_contract_first`, `probe_fixtures_are_the_rendered_products`, carrier test
   - open-argument constructors passed through (widened) — `foreign_contract_declarations_keep_published_shapes`, `probe_fixtures_are_the_rendered_products`
   - use scope without the parent binder — `generic_use_scope_carries_the_authored_binder`, `probe_fixtures_are_the_rendered_products`, carrier test
   - a fabricated witness for an unavailable use — `generic_use_availability_keeps_unavailable_uses_unwitnessed`, carrier test
   - the contract's non-constructor result fabricated as `any` — `foreign_contract_declarations_keep_published_shapes`
-- TypeScript rewrites of a copy of a pinned probe (`assertTsTwinsRejected`, on every resolved engine, the clean probe first holding the opposite verdict):
+- `assertTsTwinsRejected` checks that each rewrite changes its expected diagnostic on both engines. Only the probe inputs and their sibling contract are copied to a temporary directory.
   - callee reduced to the tolerant single signature — the first of six overloads (`kind: "circle"`) stops resolving in the positive probe
   - open-argument constructors widened — the Options API `count: '1'` construction error disappears
   - the contract's non-constructor result as `any` — the functional component's `level: 4` error disappears

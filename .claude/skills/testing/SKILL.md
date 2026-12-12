@@ -468,7 +468,7 @@ The canonical full verification pass:
 5. `pnpm proto:check` — proto regeneration/format freshness in the lint-style lane, never as a Rust test.
 6. `cargo clippy --workspace --all-targets -- -D warnings`
 7. `cargo check --workspace --release` — the only thing in the loop that compiles the REAL release profile (opt-level 3 + fat LTO); surface 1 is debug and the shipped-cfg lane uses the cheap `no-debug-assertions` profile. `debug_assert!` gates on `cfg!`, a RUNTIME constant, so its body still name-resolves in release: a `#[cfg(debug_assertions)]` helper called inside one is an E0425 in every release build (napi and wasm artifacts included) while compiling clean in debug. It is a CHECK and RUNS NO TESTS, so it cannot observe the runtime half of that class — a state mutation written inside a `debug_assert!` argument compiles fine and silently never executes in a shipped build. `verter_shipped_cfg_contract` under `no-debug-assertions` is what covers that half — the ONLY tests in the repo that execute with `debug_assertions` off — and step 1's gate runs it as its shipped-cfg lane. Mirrored in CI by the `rust-build-configs` job, which owns the same two commands directly.
-8. `cargo clippy --target wasm32-unknown-unknown -p verter_wasm -- -D warnings` — host clippy cannot see target-gated code, and the `wasm32-wasip1`/`wasip2` clippy jobs cover the SEPARATE `extensions/lapce` + `extensions/zed` manifests, not this one. Same `rust-build-configs` job in CI.
+8. `cargo clippy --target wasm32-unknown-unknown -p verter_wasm -- -D warnings` — host clippy cannot see target-gated code. The `rust-clippy` job also checks instrumented WASM and lints the transport feature. The `wasm-boundary` job runs the JavaScript boundary tests in parallel with `wasm-build`, with the same artifact change filter. Both are required by `ci-success`.
 9. `cargo fmt --all --check`
 10. `pnpm test` for TypeScript changes
 
@@ -508,8 +508,26 @@ provider state. The tsserver job installs the workspace and builds exactly
 `@verter/language-shared` plus `@verter/typescript-plugin` before running
 `node scripts/provider-ci.mjs run tsserver` with `VERTER_REQUIRE_TSSERVER=1`.
 The tsgo job installs the pinned local engine before running its serial lane with
-`VERTER_REQUIRE_TSGO=1`. Provider runner failures are hard failures; there is no
+`VERTER_REQUIRE_TSGO=1`. The LSP, type-runtime and session selectors use
+`--lib` or `--test main` for the binary that owns each case. Archive
+verification rejects a matching case in any other binary. Whole-package
+selectors keep all their targets. Keep each package's Cargo feature graph
+independent, including test-only engine features. Provider runner failures are hard failures; there is no
 skip or freshness tolerance in the core gate.
+
+The archive, tsgo, transport and nightly scale builds share an sccache
+namespace for compatible compilation units. Their CI test profiles retain
+debug assertions and overflow checks but omit line tables. The scale build
+can populate the default-branch cache even when a merge reuses PR results.
+The transport job compiles its feature-specific test executable alongside
+the two bindings. Execution requires all three artifacts and checks the exact
+test count and the number passed.
+
+`scripts/ci-impact.mjs` keeps reviewed Rust test modules local to their
+owning crate and explicit path consumers. A source change in the same diff
+still propagates through the full dependency graph. When moving a module
+into production or sharing it with another crate, update its classification
+and test the affected consumer gates.
 
 The serial provider runner emits advisory `PROVIDER TEST TIME` lines and saves
 `provider-timings/{tsserver,tsgo}.json` below the Cargo target directory. CI

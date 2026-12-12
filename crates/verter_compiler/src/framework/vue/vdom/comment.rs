@@ -122,18 +122,11 @@ mod tests {
         assert_eq!(out.edits.prepends.len(), 0);
         assert_eq!(out.overwrites()[0], (0, 5, "_createCommentVNode(\""));
         assert_eq!(out.overwrites()[1], (10, 14, "\")"));
-    }
+        assert!(
+            out.vdom_imports().has(VdomHelper::CreateCommentVNode),
+            "Expected CreateCommentVNode import"
+        );
 
-    #[test]
-    fn simple_comment_e2e() {
-        let alloc = Allocator::default();
-        let mut out = VdomOut::new(crate::code_transform::EditRecorder::new(&alloc));
-        let source = "<!-- hello -->";
-        let comment = make_comment(0, 5, 10, 14);
-
-        process_comment(&comment, source, true, &mut out);
-
-        // content is "hello" (content_start=5 excludes leading space, content_end=10 excludes trailing space)
         let result = apply_to_string(source, out, &alloc);
         assert_eq!(result, "_createCommentVNode(\"hello\")");
     }
@@ -152,21 +145,6 @@ mod tests {
         assert_eq!(out.edits.prepends.len(), 0);
         assert_eq!(out.overwrites()[0], (0, 4, "_createCommentVNode(\""));
         assert_eq!(out.overwrites()[1], (4, 7, "\")"));
-    }
-
-    #[test]
-    fn simple_comment_registers_import() {
-        let alloc = Allocator::default();
-        let mut out = VdomOut::new(crate::code_transform::EditRecorder::new(&alloc));
-        let source = "<!-- hello -->";
-        let comment = make_comment(0, 5, 10, 14);
-
-        process_comment(&comment, source, true, &mut out);
-
-        assert!(
-            out.vdom_imports().has(VdomHelper::CreateCommentVNode),
-            "Expected CreateCommentVNode import"
-        );
     }
 
     // ==================== Comments enabled: complex path ====================
@@ -189,16 +167,6 @@ mod tests {
         assert_eq!(out.overwrites()[1], (13, 17, "\")"));
         assert_eq!(out.overwrites()[2], (5, 13, ""));
         assert_eq!(out.edits.prepends[0], (5, "say \\\"hi\\\""));
-    }
-
-    #[test]
-    fn comment_with_quotes_e2e() {
-        let alloc = Allocator::default();
-        let mut out = VdomOut::new(crate::code_transform::EditRecorder::new(&alloc));
-        let source = "<!-- say \"hi\" -->";
-        let comment = make_comment(0, 5, 13, 17);
-
-        process_comment(&comment, source, true, &mut out);
 
         let result = apply_to_string(source, out, &alloc);
         assert_eq!(result, "_createCommentVNode(\"say \\\"hi\\\"\")");
@@ -217,16 +185,6 @@ mod tests {
         assert_eq!(out.edits.prepends.len(), 1);
         assert_eq!(out.edits.prepends[0], (4, "line1\\nline2"));
         assert_eq!(out.overwrites()[2], (4, 15, ""));
-    }
-
-    #[test]
-    fn comment_with_newline_e2e() {
-        let alloc = Allocator::default();
-        let mut out = VdomOut::new(crate::code_transform::EditRecorder::new(&alloc));
-        let source = "<!--line1\nline2-->";
-        let comment = make_comment(0, 4, 15, 18);
-
-        process_comment(&comment, source, true, &mut out);
 
         let result = apply_to_string(source, out, &alloc);
         assert_eq!(result, "_createCommentVNode(\"line1\\nline2\")");
@@ -245,16 +203,6 @@ mod tests {
         assert_eq!(out.edits.prepends.len(), 1);
         assert_eq!(out.edits.prepends[0], (4, "a\\\\b"));
         assert_eq!(out.overwrites()[2], (4, 7, ""));
-    }
-
-    #[test]
-    fn comment_with_backslash_e2e() {
-        let alloc = Allocator::default();
-        let mut out = VdomOut::new(crate::code_transform::EditRecorder::new(&alloc));
-        let source = r"<!--a\b-->";
-        let comment = make_comment(0, 4, 7, 10);
-
-        process_comment(&comment, source, true, &mut out);
 
         let result = apply_to_string(source, out, &alloc);
         assert_eq!(result, "_createCommentVNode(\"a\\\\b\")");
@@ -301,16 +249,6 @@ mod tests {
         assert_eq!(out.overwrites()[0], (5, 10, "_createCommentVNode(\""));
         assert_eq!(out.overwrites()[1], (13, 16, "\")"));
         assert_eq!(out.edits.prepends.len(), 0);
-    }
-
-    #[test]
-    fn comment_at_offset_e2e() {
-        let alloc = Allocator::default();
-        let mut out = VdomOut::new(crate::code_transform::EditRecorder::new(&alloc));
-        let source = "<div><!-- hi --></div>";
-        let comment = make_comment(5, 10, 13, 16);
-
-        process_comment(&comment, source, true, &mut out);
 
         let result = apply_to_string(source, out, &alloc);
         assert_eq!(result, "<div>_createCommentVNode(\"hi \")</div>");

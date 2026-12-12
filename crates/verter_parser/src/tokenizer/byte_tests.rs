@@ -607,109 +607,24 @@ fn test_v_pre_after_gt_in_attribute() {
 // ==================== Directive dynamic argument tests ====================
 
 #[test]
-fn test_directive_static_argument() {
-    let events = collect_events("<div v-foo:arg />");
-
-    let dir_args: Vec<_> = events
-        .iter()
-        .filter_map(|e| match e {
-            Event::DirArg { is_dynamic, .. } => Some(*is_dynamic),
-            _ => None,
-        })
-        .collect();
-
-    assert_eq!(dir_args.len(), 1, "Should have one DirArg event");
-    assert!(!dir_args[0], "Static argument should have is_dynamic=false");
-}
-
-#[test]
-fn test_directive_dynamic_argument() {
-    let events = collect_events("<div v-foo:[arg] />");
-
-    let dir_args: Vec<_> = events
-        .iter()
-        .filter_map(|e| match e {
-            Event::DirArg { is_dynamic, .. } => Some(*is_dynamic),
-            _ => None,
-        })
-        .collect();
-
-    assert_eq!(dir_args.len(), 1, "Should have one DirArg event");
-    assert!(dir_args[0], "Dynamic argument should have is_dynamic=true");
-}
-
-#[test]
-fn test_directive_dynamic_argument_nested_brackets() {
-    let events = collect_events("<div v-foo:[arr[0]] />");
-
-    let dir_args: Vec<_> = events
-        .iter()
-        .filter_map(|e| match e {
-            Event::DirArg { is_dynamic, .. } => Some(*is_dynamic),
-            _ => None,
-        })
-        .collect();
-
-    assert_eq!(dir_args.len(), 1, "Should have one DirArg event");
-    assert!(
-        dir_args[0],
-        "Dynamic argument with nested brackets should have is_dynamic=true"
-    );
-}
-
-#[test]
-fn test_directive_static_vs_dynamic_arguments() {
-    let events = collect_events("<div v-foo:static v-bar:[dynamic] />");
-
-    let dir_args: Vec<_> = events
-        .iter()
-        .filter_map(|e| match e {
-            Event::DirArg { is_dynamic, .. } => Some(*is_dynamic),
-            _ => None,
-        })
-        .collect();
-
-    assert_eq!(dir_args.len(), 2, "Should have two DirArg events");
-    assert!(!dir_args[0], "First argument should be static");
-    assert!(dir_args[1], "Second argument should be dynamic");
-}
-
-#[test]
-fn test_directive_dynamic_argument_with_modifier() {
-    let events = collect_events("<div v-foo:[arg].mod />");
-
-    let dir_args: Vec<_> = events
-        .iter()
-        .filter_map(|e| match e {
-            Event::DirArg { is_dynamic, .. } => Some(*is_dynamic),
-            _ => None,
-        })
-        .collect();
-
-    assert_eq!(dir_args.len(), 1, "Should have one DirArg event");
-    assert!(
-        dir_args[0],
-        "Dynamic argument with modifier should have is_dynamic=true"
-    );
-}
-
-#[test]
-fn test_directive_static_argument_with_modifier() {
-    let events = collect_events("<div v-foo:arg.mod />");
-
-    let dir_args: Vec<_> = events
-        .iter()
-        .filter_map(|e| match e {
-            Event::DirArg { is_dynamic, .. } => Some(*is_dynamic),
-            _ => None,
-        })
-        .collect();
-
-    assert_eq!(dir_args.len(), 1, "Should have one DirArg event");
-    assert!(
-        !dir_args[0],
-        "Static argument with modifier should have is_dynamic=false"
-    );
+fn directive_arguments_keep_their_dynamic_flags_in_source_order() {
+    for (input, expected) in [
+        ("<div v-foo:arg />", &[false][..]),
+        ("<div v-foo:[arg] />", &[true]),
+        ("<div v-foo:[arr[0]] />", &[true]),
+        ("<div v-foo:static v-bar:[dynamic] />", &[false, true]),
+        ("<div v-foo:[arg].mod />", &[true]),
+        ("<div v-foo:arg.mod />", &[false]),
+    ] {
+        let flags: Vec<_> = collect_events(input)
+            .iter()
+            .filter_map(|e| match e {
+                Event::DirArg { is_dynamic, .. } => Some(*is_dynamic),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(flags, expected, "{input}");
+    }
 }
 
 #[test]
@@ -1479,188 +1394,40 @@ fn test_interpolation_single_byte_delimiters() {
 // the last character, so `input[start..end]` gives the full text.
 
 #[test]
-fn test_open_tag_end_span_is_exclusive() {
-    // OpenTagEnd.end should be AFTER the `>`
-    let input = "<div>text</div>";
-    let events = collect_events(input);
-
-    let open_tag_end = events
-        .iter()
-        .find_map(|e| match e {
-            Event::OpenTagEnd { end } => Some(*end),
+fn open_tag_end_includes_the_closing_angle_bracket() {
+    for (input, tag) in [
+        ("<div>text</div>", "<div>"),
+        (r#"<div class="foo">text</div>"#, r#"<div class="foo">"#),
+        ("<div v-show></div>", "<div v-show>"),
+    ] {
+        let end = collect_events(input).iter().find_map(|e| match e {
+            Event::OpenTagEnd { end } => Some(*end as usize),
             _ => None,
-        })
-        .expect("Should have OpenTagEnd event");
-
-    // end should be 5 (after '>'), so input[0..5] = "<div>"
-    assert_eq!(
-        &input[..open_tag_end as usize],
-        "<div>",
-        "OpenTagEnd.end should be exclusive (after >)"
-    );
+        });
+        assert_eq!(end, Some(tag.len()), "{input}");
+    }
 }
 
 #[test]
-fn test_open_tag_end_span_with_attributes() {
-    let input = r#"<div class="foo">text</div>"#;
-    let events = collect_events(input);
-
-    let open_tag_end = events
-        .iter()
-        .find_map(|e| match e {
-            Event::OpenTagEnd { end } => Some(*end),
-            _ => None,
-        })
-        .expect("Should have OpenTagEnd event");
-
-    assert_eq!(
-        &input[..open_tag_end as usize],
-        r#"<div class="foo">"#,
-        "OpenTagEnd.end should be after > including attributes"
-    );
-}
-
-#[test]
-fn test_self_closing_tag_span_no_attrs() {
-    let input = "<br/>";
-    let events = collect_events(input);
-
-    let end = events
-        .iter()
-        .find_map(|e| match e {
-            Event::SelfClosingTag { end } => Some(*end),
-            _ => None,
-        })
-        .expect("Should have SelfClosingTag event");
-
-    assert_eq!(
-        &input[..end as usize],
+fn self_closing_tag_end_includes_the_closing_angle_bracket() {
+    for input in [
         "<br/>",
-        "SelfClosingTag.end should be exclusive (after >)"
-    );
-}
-
-#[test]
-fn test_self_closing_tag_span_with_space() {
-    let input = "<br />";
-    let events = collect_events(input);
-
-    let end = events
-        .iter()
-        .find_map(|e| match e {
-            Event::SelfClosingTag { end } => Some(*end),
-            _ => None,
-        })
-        .expect("Should have SelfClosingTag event");
-
-    assert_eq!(
-        &input[..end as usize],
         "<br />",
-        "SelfClosingTag.end should be exclusive (after >)"
-    );
-}
-
-#[test]
-fn test_self_closing_tag_span_with_directive() {
-    // This specifically tests the directive code paths that had the bug
-    let input = r#"<div v-if="show"/>"#;
-    let events = collect_events(input);
-
-    let end = events
-        .iter()
-        .find_map(|e| match e {
-            Event::SelfClosingTag { end } => Some(*end),
-            _ => None,
-        })
-        .expect("Should have SelfClosingTag event");
-
-    assert_eq!(
-        &input[..end as usize],
         r#"<div v-if="show"/>"#,
-        "SelfClosingTag.end with directive should be exclusive (after >)"
-    );
-}
-
-#[test]
-fn test_self_closing_tag_span_with_directive_arg() {
-    let input = r#"<div v-bind:class="x"/>"#;
-    let events = collect_events(input);
-
-    let end = events
-        .iter()
-        .find_map(|e| match e {
-            Event::SelfClosingTag { end } => Some(*end),
-            _ => None,
-        })
-        .expect("Should have SelfClosingTag event");
-
-    assert_eq!(
-        &input[..end as usize],
         r#"<div v-bind:class="x"/>"#,
-        "SelfClosingTag.end with directive arg should be exclusive (after >)"
-    );
-}
-
-#[test]
-fn test_self_closing_tag_span_with_directive_modifier() {
-    let input = r#"<div @click.prevent="fn"/>"#;
-    let events = collect_events(input);
-
-    let end = events
-        .iter()
-        .find_map(|e| match e {
-            Event::SelfClosingTag { end } => Some(*end),
-            _ => None,
-        })
-        .expect("Should have SelfClosingTag event");
-
-    assert_eq!(
-        &input[..end as usize],
         r#"<div @click.prevent="fn"/>"#,
-        "SelfClosingTag.end with modifier should be exclusive (after >)"
-    );
-}
-
-#[test]
-fn test_self_closing_tag_span_v_pre() {
-    let input = "<input v-pre/>";
-    let events = collect_events(input);
-
-    let end = events
-        .iter()
-        .find_map(|e| match e {
-            Event::SelfClosingTag { end } => Some(*end),
-            _ => None,
-        })
-        .expect("Should have SelfClosingTag event");
-
-    assert_eq!(
-        &input[..end as usize],
         "<input v-pre/>",
-        "SelfClosingTag.end with v-pre should be exclusive (after >)"
-    );
-}
-
-#[test]
-fn test_self_closing_tag_span_with_dynamic_arg() {
-    let input = r#"<div v-bind:[key]="val"/>"#;
-    let events = collect_events(input);
-
-    let end = events
-        .iter()
-        .find_map(|e| match e {
-            Event::SelfClosingTag { end } => Some(*end),
-            _ => None,
-        })
-        .expect("Should have SelfClosingTag event");
-
-    assert_eq!(
-        &input[..end as usize],
         r#"<div v-bind:[key]="val"/>"#,
-        "SelfClosingTag.end with dynamic arg should be exclusive (after >)"
-    );
+        "<div v-foo:bar/>",
+        "<div @click.prevent/>",
+    ] {
+        let end = collect_events(input).iter().find_map(|e| match e {
+            Event::SelfClosingTag { end } => Some(*end as usize),
+            _ => None,
+        });
+        assert_eq!(end, Some(input.len()), "{input}");
+    }
 }
-
 #[test]
 fn test_close_tag_span() {
     let input = "<div></div>";
@@ -2124,40 +1891,35 @@ fn test_multiple_interpolations_all_spans_correct() {
 }
 
 #[test]
-fn test_rcdata_script_content() {
-    let input = "<script>let x = 1;</script>";
-    let events = collect_events(input);
-
-    // Should have text inside script
-    let text = events.iter().find_map(|e| match e {
-        Event::Text { start, end } => Some((*start, *end)),
-        _ => None,
-    });
-    assert!(text.is_some(), "Should have text inside script");
-    let (start, end) = text.unwrap();
-    assert_eq!(
-        &input[start as usize..end as usize],
-        "let x = 1;",
-        "Script content should be text"
-    );
-}
-
-#[test]
-fn test_rcdata_style_content() {
-    let input = "<style>.red { color: red; }</style>";
-    let events = collect_events(input);
-
-    let text = events.iter().find_map(|e| match e {
-        Event::Text { start, end } => Some((*start, *end)),
-        _ => None,
-    });
-    assert!(text.is_some(), "Should have text inside style");
-    let (start, end) = text.unwrap();
-    assert_eq!(
-        &input[start as usize..end as usize],
-        ".red { color: red; }",
-        "Style content should be text"
-    );
+fn rcdata_preserves_text_and_treats_nested_markup_as_text() {
+    for (input, expected) in [
+        ("<script>let x = 1;</script>", "let x = 1;"),
+        (
+            "<style>.red { color: red; }</style>",
+            ".red { color: red; }",
+        ),
+        ("<textarea>content here</textarea>", "content here"),
+        ("<TEXTAREA>content</TEXTAREA>", "content"),
+        (
+            "<textarea><div>not a tag</div></textarea>",
+            "<div>not a tag</div>",
+        ),
+    ] {
+        let events = collect_events(input);
+        let text = events.iter().find_map(|e| match e {
+            Event::Text { start, end } => Some(&input[*start as usize..*end as usize]),
+            _ => None,
+        });
+        assert_eq!(text, Some(expected), "{input}");
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, Event::OpenTagName { .. }))
+                .count(),
+            1,
+            "{input}"
+        );
+    }
 }
 
 #[test]
@@ -2263,67 +2025,6 @@ fn test_directive_no_value_self_closing() {
     assert!(
         events.iter().any(|e| matches!(e, Event::DirName { .. })),
         "Should have DirName event"
-    );
-}
-
-#[test]
-fn test_directive_no_value_open_tag() {
-    // Directive with no value ending in >
-    let input = "<div v-show></div>";
-    let events = collect_events(input);
-
-    let end = events
-        .iter()
-        .find_map(|e| match e {
-            Event::OpenTagEnd { end } => Some(*end),
-            _ => None,
-        })
-        .expect("Should have OpenTagEnd event");
-
-    assert_eq!(
-        &input[..end as usize],
-        "<div v-show>",
-        "OpenTagEnd.end should be exclusive"
-    );
-}
-
-#[test]
-fn test_directive_arg_no_value_self_closing() {
-    let input = "<div v-foo:bar/>";
-    let events = collect_events(input);
-
-    let end = events
-        .iter()
-        .find_map(|e| match e {
-            Event::SelfClosingTag { end } => Some(*end),
-            _ => None,
-        })
-        .expect("Should have SelfClosingTag event");
-
-    assert_eq!(
-        &input[..end as usize],
-        "<div v-foo:bar/>",
-        "SelfClosingTag.end should be exclusive"
-    );
-}
-
-#[test]
-fn test_directive_modifier_no_value_self_closing() {
-    let input = "<div @click.prevent/>";
-    let events = collect_events(input);
-
-    let end = events
-        .iter()
-        .find_map(|e| match e {
-            Event::SelfClosingTag { end } => Some(*end),
-            _ => None,
-        })
-        .expect("Should have SelfClosingTag event");
-
-    assert_eq!(
-        &input[..end as usize],
-        "<div @click.prevent/>",
-        "SelfClosingTag.end should be exclusive"
     );
 }
 
@@ -2710,119 +2411,22 @@ fn test_unexpected_solidus_text_preserved() {
     );
 }
 
-// ==================== Textarea RCDATA tests ====================
-
-/// @ai-generated - Tests that <textarea> content is treated as RCDATA
 #[test]
-fn test_textarea_rcdata() {
-    let input = "<textarea>content here</textarea>";
-    let events = collect_events(input);
-
-    let text = events.iter().find_map(|e| match e {
-        Event::Text { start, end } => Some(&input[*start as usize..*end as usize]),
-        _ => None,
-    });
-    assert_eq!(
-        text,
-        Some("content here"),
-        "Textarea content should be treated as RCDATA text"
-    );
-}
-
-/// @ai-generated - Tests case-insensitive textarea RCDATA handling
-#[test]
-fn test_textarea_rcdata_case_insensitive() {
-    let input = "<TEXTAREA>content</TEXTAREA>";
-    let events = collect_events(input);
-
-    let text = events.iter().find_map(|e| match e {
-        Event::Text { start, end } => Some(&input[*start as usize..*end as usize]),
-        _ => None,
-    });
-    assert_eq!(
-        text,
-        Some("content"),
-        "TEXTAREA (uppercase) should be treated as RCDATA"
-    );
-}
-
-/// @ai-generated - Tests that HTML tags inside textarea are not parsed
-#[test]
-fn test_textarea_no_nested_parsing() {
-    let input = "<textarea><div>not a tag</div></textarea>";
-    let events = collect_events(input);
-
-    // The <div> inside textarea should be text, not an OpenTagName
-    let open_tags: Vec<_> = events
-        .iter()
-        .filter_map(|e| match e {
-            Event::OpenTagName { start, end } => Some(&input[*start as usize..*end as usize]),
-            _ => None,
-        })
-        .collect();
-
-    // Should only have <textarea>, not <div>
-    assert_eq!(
-        open_tags.len(),
-        1,
-        "Only <textarea> should be parsed as a tag, not inner <div>, got: {:?}",
-        open_tags
-    );
-
-    let text = events.iter().find_map(|e| match e {
-        Event::Text { start, end } => Some(&input[*start as usize..*end as usize]),
-        _ => None,
-    });
-    assert_eq!(
-        text,
-        Some("<div>not a tag</div>"),
-        "Content inside textarea should be raw text including HTML tags"
-    );
-}
-
-/// @ai-generated - Tests that interpolation IS parsed inside textarea RCDATA (unlike script/style)
-#[test]
-fn test_textarea_interpolation_in_rcdata() {
-    let input = "<textarea>{{ msg }}</textarea>";
-    let events = collect_events(input);
-
-    let has_interpolation = events
-        .iter()
-        .any(|e| matches!(e, Event::Interpolation { .. }));
-    assert!(
-        has_interpolation,
-        "Interpolation inside textarea RCDATA should be detected (unlike script/style)"
-    );
-}
-
-/// @ai-generated - Tests that interpolation is NOT parsed inside script RCDATA
-#[test]
-fn test_script_no_interpolation_in_rcdata() {
-    let input = "<script>{{ msg }}</script>";
-    let events = collect_events(input);
-
-    let has_interpolation = events
-        .iter()
-        .any(|e| matches!(e, Event::Interpolation { .. }));
-    assert!(
-        !has_interpolation,
-        "Interpolation inside script RCDATA should NOT be detected"
-    );
-}
-
-/// @ai-generated - Tests that interpolation is NOT parsed inside style RCDATA
-#[test]
-fn test_style_no_interpolation_in_rcdata() {
-    let input = "<style>{{ msg }}</style>";
-    let events = collect_events(input);
-
-    let has_interpolation = events
-        .iter()
-        .any(|e| matches!(e, Event::Interpolation { .. }));
-    assert!(
-        !has_interpolation,
-        "Interpolation inside style RCDATA should NOT be detected"
-    );
+fn rcdata_interpolation_depends_on_the_element() {
+    for (input, expected) in [
+        ("<textarea>{{ msg }}</textarea>", true),
+        ("<script>{{ msg }}</script>", false),
+        ("<style>{{ msg }}</style>", false),
+    ] {
+        let events = collect_events(input);
+        assert_eq!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::Interpolation { .. })),
+            expected,
+            "{input}"
+        );
+    }
 }
 
 // ============================================================
@@ -2962,68 +2566,31 @@ fn test_v_preview_not_v_pre() {
 
 // --- Phase 3: Entity handling ---
 
-/// @ai-generated - Named entity in text should emit TextEntity
 #[test]
-fn test_entity_named_in_text() {
-    let input = "hello &amp; world";
-    let events = collect_events(input);
-    let has_entity = events.iter().any(|e| matches!(e, Event::TextEntity { .. }));
-    assert!(has_entity, "Should emit TextEntity for &amp;");
-}
-
-/// @ai-generated - Numeric entity in text should emit TextEntity
-#[test]
-fn test_entity_numeric_in_text() {
-    let input = "A is &#65; in ASCII";
-    let events = collect_events(input);
-    let has_entity = events.iter().any(|e| matches!(e, Event::TextEntity { .. }));
-    assert!(has_entity, "Should emit TextEntity for &#65;");
-}
-
-/// @ai-generated - Hex entity in text should emit TextEntity
-#[test]
-fn test_entity_hex_in_text() {
-    let input = "A is &#x41; in hex";
-    let events = collect_events(input);
-    let has_entity = events.iter().any(|e| matches!(e, Event::TextEntity { .. }));
-    assert!(has_entity, "Should emit TextEntity for &#x41;");
-}
-
-/// @ai-generated - Bare ampersand (no semicolon) should NOT emit TextEntity
-#[test]
-fn test_bare_ampersand_no_entity() {
-    let input = "a & b";
-    let events = collect_events(input);
-    let has_entity = events.iter().any(|e| matches!(e, Event::TextEntity { .. }));
-    assert!(!has_entity, "Bare & should not emit TextEntity");
-}
-
-/// @ai-generated - Multiple entities in text
-#[test]
-fn test_multiple_entities_in_text() {
-    let input = "&lt;div&gt; &amp; &quot;hello&quot;";
-    let events = collect_events(input);
-    let entity_count = events
-        .iter()
-        .filter(|e| matches!(e, Event::TextEntity { .. }))
-        .count();
-    assert!(
-        entity_count >= 4,
-        "Should emit at least 4 TextEntity events, got {}",
-        entity_count
-    );
-}
-
-/// @ai-generated - Entity spans should be correct
-#[test]
-fn test_entity_span_correctness() {
-    let input = "a&amp;b";
-    let events = collect_events(input);
-    for e in &events {
-        if let Event::TextEntity { start, end } = e {
-            let span = &input[*start as usize..*end as usize];
-            assert_eq!(span, "&amp;", "Entity span should be exactly '&amp;'");
-        }
+fn text_entities_preserve_their_exact_source_spans() {
+    for (input, expected) in [
+        ("hello &amp; world", &["&amp;"][..]),
+        ("A is &#65; in ASCII", &["&#65;"]),
+        ("A is &#x41; in hex", &["&#x41;"]),
+        ("a & b", &[]),
+        (
+            "&lt;div&gt; &amp; &quot;hello&quot;",
+            &["&lt;", "&gt;", "&amp;", "&quot;", "&quot;"],
+        ),
+        ("a&amp;b", &["&amp;"]),
+        (
+            "a&CounterClockwiseContourIntegral;b",
+            &["&CounterClockwiseContourIntegral;"],
+        ),
+    ] {
+        let spans: Vec<_> = collect_events(input)
+            .iter()
+            .filter_map(|event| match event {
+                Event::TextEntity { start, end } => Some(&input[*start as usize..*end as usize]),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(spans, expected, "{input}");
     }
 }
 
@@ -3439,20 +3006,6 @@ fn test_entity_at_eof() {
     assert!(events.iter().any(|e| matches!(e, Event::Text { .. })));
 }
 
-/// @ai-generated - Very long entity name exceeding old limit (was 12, now 40)
-#[test]
-fn test_long_entity_name() {
-    // &CounterClockwiseContourIntegral; is 38 chars (valid HTML5 entity)
-    let input = "a&CounterClockwiseContourIntegral;b";
-    let events = collect_events(input);
-
-    let has_entity = events.iter().any(|e| matches!(e, Event::TextEntity { .. }));
-    assert!(
-        has_entity,
-        "Long entity names (up to 40 chars) should be recognized"
-    );
-}
-
 /// @ai-generated - CDATA not closed (EOF inside CDATA)
 #[test]
 fn test_cdata_not_closed() {
@@ -3729,125 +3282,24 @@ fn test_processing_instruction_eof_no_close() {
 // ==================== v-pre with shorthand directives ====================
 
 #[test]
-fn test_v_pre_suppresses_shorthand_bind() {
-    // :class is shorthand for v-bind:class — should be suppressed by v-pre
-    let events = collect_events(r#"<div v-pre :class="foo">{{ msg }}</div>"#);
-
-    let dir_names: Vec<_> = events
-        .iter()
-        .filter(|e| matches!(e, Event::DirName { .. }))
-        .collect();
-
-    assert_eq!(
-        dir_names.len(),
-        0,
-        "Shorthand :class should NOT emit DirName inside v-pre, got {:?}",
-        dir_names
-    );
-
-    // Interpolation should be text, not Interpolation
-    let has_interpolation = events
-        .iter()
-        .any(|e| matches!(e, Event::Interpolation { .. }));
-    assert!(
-        !has_interpolation,
-        "Interpolation inside v-pre should be text"
-    );
+fn v_pre_suppresses_shorthands_in_either_attribute_order() {
+    for input in [
+        r#"<div v-pre :class="foo">{{ msg }}</div>"#,
+        r#"<div v-pre @click="handler">text</div>"#,
+        r#"<div v-pre #default>text</div>"#,
+        r#"<div v-pre .prop="val">text</div>"#,
+        r#"<div :class="foo" v-pre>{{ msg }}</div>"#,
+        r#"<button @click="handler" v-pre>text</button>"#,
+    ] {
+        let events = collect_events(input);
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, Event::DirName { .. } | Event::Interpolation { .. })),
+            "{input}: {events:?}"
+        );
+    }
 }
-
-#[test]
-fn test_v_pre_suppresses_shorthand_on() {
-    // @click is shorthand for v-on:click — should be suppressed by v-pre
-    let events = collect_events(r#"<div v-pre @click="handler">text</div>"#);
-
-    let dir_names: Vec<_> = events
-        .iter()
-        .filter(|e| matches!(e, Event::DirName { .. }))
-        .collect();
-
-    assert_eq!(
-        dir_names.len(),
-        0,
-        "Shorthand @click should NOT emit DirName inside v-pre"
-    );
-}
-
-#[test]
-fn test_v_pre_suppresses_shorthand_slot() {
-    // #default is shorthand for v-slot:default — should be suppressed by v-pre
-    let events = collect_events(r#"<div v-pre #default>text</div>"#);
-
-    let dir_names: Vec<_> = events
-        .iter()
-        .filter(|e| matches!(e, Event::DirName { .. }))
-        .collect();
-
-    assert_eq!(
-        dir_names.len(),
-        0,
-        "Shorthand #default should NOT emit DirName inside v-pre"
-    );
-}
-
-#[test]
-fn test_v_pre_suppresses_shorthand_dot() {
-    // .prop is shorthand for v-bind.prop — should be suppressed by v-pre
-    let events = collect_events(r#"<div v-pre .prop="val">text</div>"#);
-
-    let dir_names: Vec<_> = events
-        .iter()
-        .filter(|e| matches!(e, Event::DirName { .. }))
-        .collect();
-
-    assert_eq!(
-        dir_names.len(),
-        0,
-        "Shorthand .prop should NOT emit DirName inside v-pre"
-    );
-}
-
-#[test]
-fn test_v_pre_last_suppresses_shorthand_bind() {
-    // v-pre comes AFTER :class — prepass should still suppress it
-    let events = collect_events(r#"<div :class="foo" v-pre>{{ msg }}</div>"#);
-
-    let dir_names: Vec<_> = events
-        .iter()
-        .filter(|e| matches!(e, Event::DirName { .. }))
-        .collect();
-
-    assert_eq!(
-        dir_names.len(),
-        0,
-        "Shorthand :class should NOT emit DirName when v-pre comes after it"
-    );
-
-    let has_interpolation = events
-        .iter()
-        .any(|e| matches!(e, Event::Interpolation { .. }));
-    assert!(
-        !has_interpolation,
-        "Interpolation inside v-pre should be text"
-    );
-}
-
-#[test]
-fn test_v_pre_last_suppresses_shorthand_on() {
-    // v-pre comes AFTER @click — prepass should still suppress it
-    let events = collect_events(r#"<button @click="handler" v-pre>text</button>"#);
-
-    let dir_names: Vec<_> = events
-        .iter()
-        .filter(|e| matches!(e, Event::DirName { .. }))
-        .collect();
-
-    assert_eq!(
-        dir_names.len(),
-        0,
-        "Shorthand @click should NOT emit DirName when v-pre comes after it"
-    );
-}
-
 #[test]
 fn test_no_v_pre_shorthand_still_works() {
     // Without v-pre, shorthand directives should still emit DirName

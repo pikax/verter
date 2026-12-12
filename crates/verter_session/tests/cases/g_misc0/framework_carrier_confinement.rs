@@ -8,7 +8,7 @@
 //! construction to its own adapter's artifacts), not a remintable
 //! adapter-id capability.
 //!
-//!  * `parsed_sfc_confined_to_vue_bridge` — production references to
+//!  * Production references to
 //!    BOTH Vue parse tokens — the `ParsedSfc` type AND the `parse_sfc`
 //!    producer function (a type-inferred `let parsed = parse_sfc(…)`
 //!    call carries no `ParsedSfc` token and would escape a
@@ -21,7 +21,7 @@
 //!    data through the blessed `vue_parse()` /
 //!    `carrier_for::<VueParseCarrier>` accessors.
 //!
-//!  * `carrier_downcast_confined_to_owning_adapter` — the raw
+//!  * The raw
 //!    `#[doc(hidden)] __carrier_downcast_ref` / `__carrier_downcast_arc`
 //!    helpers (the UNREGISTERED-artifact form — the registered-artifact
 //!    form was deleted entirely; registered typed-carrier recovery goes
@@ -88,39 +88,61 @@ const TYPED_CARRIER_ALLOWLIST: &[&str] = &[
 // ───────────────────────────── the guards ─────────────────────────────
 
 #[test]
-fn parsed_sfc_confined_to_vue_bridge() {
-    let violations =
-        scan_tokens_outside_allowlist(&["ParsedSfc", "parse_sfc"], VUE_BRIDGE_ALLOWLIST);
-    assert!(
-        violations.is_empty(),
-        "Vue parse tokens (`ParsedSfc` type / `parse_sfc` producer call) must stay \
-         confined to the Vue bridge allowlist {VUE_BRIDGE_ALLOWLIST:?}; all other \
-         production code reaches Vue parse data through the blessed `vue_parse()` \
-         accessor over `FrameworkParseArtifact`. Violations:\n{violations:#?}"
-    );
-}
-
-#[test]
 fn carrier_downcast_confined_to_owning_adapter() {
-    // The raw token-gated downcast helpers.
-    let raw_violations = scan_tokens_outside_allowlist(
-        &["__carrier_downcast_ref", "__carrier_downcast_arc"],
-        RAW_DOWNCAST_ALLOWLIST,
-    );
+    // All three policies inspect the same production sources. Keep their path
+    // exceptions independent even when an identifier appears on the same line.
+    let mut violations = Vec::new();
+    let mut raw_violations = Vec::new();
+    let mut typed_violations = Vec::new();
+    let root = workspace_root();
+    for file in collect_production_sources() {
+        let rel = file
+            .strip_prefix(&root)
+            .unwrap_or(&file)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let text =
+            std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("cannot read {rel}: {e}"));
+        if text.lines().take(5).any(|line| line.contains(SELF_MARKER)) {
+            continue;
+        }
+        let mut processed = None;
+        for (tokens, allowlist, findings) in [
+            (
+                &["ParsedSfc", "parse_sfc"][..],
+                VUE_BRIDGE_ALLOWLIST,
+                &mut violations,
+            ),
+            (
+                &["__carrier_downcast_ref", "__carrier_downcast_arc"][..],
+                RAW_DOWNCAST_ALLOWLIST,
+                &mut raw_violations,
+            ),
+            (
+                &["VueParseCarrier"][..],
+                TYPED_CARRIER_ALLOWLIST,
+                &mut typed_violations,
+            ),
+        ] {
+            // Preprocessing blanks text. It cannot introduce an identifier.
+            if allowlist.iter().any(|prefix| rel.starts_with(prefix))
+                || !tokens.iter().any(|token| text.contains(token))
+            {
+                continue;
+            }
+            let source = processed.get_or_insert_with(|| preprocess(&text));
+            for (idx, line) in source.lines().enumerate() {
+                if let Some(token) = tokens.iter().find(|t| line_contains_identifier(line, t)) {
+                    findings.push(format!("{rel}:{}: {token}: `{}`", idx + 1, line.trim()));
+                }
+            }
+        }
+    }
     assert!(
-        raw_violations.is_empty(),
-        "the raw `__carrier_downcast_ref`/`__carrier_downcast_arc` helpers may appear \
-         ONLY in the blessed wrapper homes {RAW_DOWNCAST_ALLOWLIST:?}; every other \
-         consumer routes through `carrier_for::<T>`. Violations:\n{raw_violations:#?}"
-    );
-
-    // Typed carrier use stays inside the owning adapter/compiler paths.
-    let typed_violations =
-        scan_tokens_outside_allowlist(&["VueParseCarrier"], TYPED_CARRIER_ALLOWLIST);
-    assert!(
-        typed_violations.is_empty(),
-        "`VueParseCarrier` (the typed Vue carrier) may be used ONLY inside the owning \
-         adapter/compiler paths {TYPED_CARRIER_ALLOWLIST:?}. Violations:\n{typed_violations:#?}"
+        violations.is_empty() && raw_violations.is_empty() && typed_violations.is_empty(),
+        "Vue parse tokens outside the Vue bridge {VUE_BRIDGE_ALLOWLIST:?}: {violations:#?}\n\
+         Raw downcasts outside adapter wrappers {RAW_DOWNCAST_ALLOWLIST:?}: {raw_violations:#?}\n\
+         Typed carrier outside its owner {TYPED_CARRIER_ALLOWLIST:?}: {typed_violations:#?}"
     );
 }
 
@@ -231,51 +253,6 @@ mod tests {\n\
     assert!(is_test_file(Path::new("crates/x/src/foo_tests.rs")));
     assert!(is_test_file(Path::new("crates/x/tests/guard.rs")));
     assert!(!is_test_file(Path::new("crates/x/src/foo.rs")));
-}
-
-// ───────────────────────────── scan machinery ─────────────────────────────
-
-/// Scan all production sources for identifier-boundary token hits
-/// outside the given allowlist of `/`-separated path prefixes.
-fn scan_tokens_outside_allowlist(tokens: &[&str], allowlist: &[&str]) -> Vec<String> {
-    scan_outside_allowlist(allowlist, |line| {
-        tokens
-            .iter()
-            .find(|t| line_contains_identifier(line, t))
-            .map(|t| t.to_string())
-    })
-}
-
-fn scan_outside_allowlist(
-    allowlist: &[&str],
-    classify: impl Fn(&str) -> Option<String>,
-) -> Vec<String> {
-    let root = workspace_root();
-    let files = collect_production_sources();
-    let mut violations = Vec::new();
-    for file in &files {
-        let rel = file
-            .strip_prefix(&root)
-            .unwrap_or(file)
-            .to_string_lossy()
-            .replace('\\', "/");
-        if allowlist.iter().any(|prefix| rel.starts_with(prefix)) {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(file) else {
-            continue;
-        };
-        if text.lines().take(5).any(|line| line.contains(SELF_MARKER)) {
-            continue;
-        }
-        let processed = preprocess(&text);
-        for (idx, line) in processed.lines().enumerate() {
-            if let Some(what) = classify(line) {
-                violations.push(format!("{rel}:{}: {what}: `{}`", idx + 1, line.trim()));
-            }
-        }
-    }
-    violations
 }
 
 // ─────────── shared scanner helpers (mirrors no_legacy_walker.rs) ───────────

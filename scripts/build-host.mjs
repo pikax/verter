@@ -1,16 +1,10 @@
 #!/usr/bin/env node
-// One shared Cargo host invocation building verter_napi + verter_lsp
-// together under the same explicit --target and --profile, with NAPI
-// packaging (binding generation, platform-suffix rename, .d.ts, Windows
-// artefact copy) run as a SEPARATE step afterward. This is the "one Cargo
-// host invocation" + "NAPI packaging separated from its compilation" rule:
-// every shared dependency (oxc_allocator, tokio, serde, verter_compiler,
-// verter_session, ...) compiles ONCE under target/<target>/<profile>/deps/
-// instead of two separate invocations landing in different target
-// directories (NAPI explicit-triple, LSP implicit-host) that shared
-// nothing.
+// Build verter_napi and verter_lsp under the same explicit target and
+// profile. Developer builds run the NAPI packaging command separately.
+// In PR CI, --single-pass lets NAPI drive Cargo for both packages so
+// packaging cannot trigger a second build with a narrower feature set.
 //
-// Usage: node scripts/build-host.mjs [--profile <name>]
+// Usage: node scripts/build-host.mjs [--profile <name>] [--single-pass]
 // Default profile: artifact-dev — the host developer artifact profile both
 // NAPI and the LSP share (see Cargo.toml's `[profile.artifact-dev]`).
 
@@ -34,50 +28,35 @@ function run(command, args, options = {}) {
 
 function parseArgs(argv) {
   let profile = "artifact-dev";
+  let singlePass = false;
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === "--profile") {
       profile = argv[i + 1];
       i++;
+    } else if (argv[i] === "--single-pass") {
+      singlePass = true;
     }
   }
   if (!profile) {
     throw new Error("--profile requires a value");
   }
-  return { profile };
+  return { profile, singlePass };
 }
 
-const { profile } = parseArgs(process.argv.slice(2));
+const { profile, singlePass } = parseArgs(process.argv.slice(2));
 const target = resolveHostTarget();
+const packages = ["-p", "verter_napi", "-p", "verter_lsp"];
 
 process.stdout.write(`[build-host] target=${target} profile=${profile}\n`);
 
-// Step 1: ONE combined cargo invocation compiles both crates.
-run("cargo", [
-  "build",
-  "-p",
-  "verter_napi",
-  "-p",
-  "verter_lsp",
-  "--target",
-  target,
-  "--profile",
-  profile,
-]);
+if (!singlePass) {
+  run("cargo", ["build", ...packages, "--target", target, "--profile", profile]);
+}
 
-// Step 2: NAPI packaging. Cargo already built the cdylib in step 1 under
-// the identical --target/--profile, and the SHARED dependency tree (tokio,
-// oxc_allocator, verter_session, verter_compiler, ...) is NOT rebuilt here —
-// confirmed empirically via `CARGO_LOG=cargo::core::compiler::fingerprint=info`:
-// no shared crate appears dirty or recompiles across repeated runs. But this
-// step's own internal `cargo build -p verter_napi` (napi CLI, narrower unit
-// selection than step 1's combined `-p verter_napi -p verter_lsp`) is NOT a
-// fingerprint-cache no-op either: verter_napi's OWN build/link unit shows
-// `UnitDependencyInfoChanged` (a different unit graph than step 1's) plus an
-// `EnvVarChanged` on `NAPI_TYPE_DEF_TMP_FOLDER` (napi's own build.rs toggling
-// its type-def scratch dir), so verter_napi recompiles/relinks a second time
-// here — a genuine, bounded (~3-5s locally) partial rebuild, not zero cost.
-// The rest of this step's work is binding generation, the platform-suffixed
-// `.node` rename, and `.d.ts` emission.
+// NAPI sets up the type-definition output before invoking Cargo. In
+// single-pass mode pnpm consumes the first "--" and NAPI consumes the
+// second, forwarding both -p arguments to Cargo. Without the first "--",
+// NAPI would interpret -p as its own addon selection.
 run("node", [path.join(NATIVE_DIR, "scripts", "clean-dist.mjs")]);
 // `shell: true` — on Windows `pnpm` resolves to the `pnpm.cmd` shim, and
 // Node's `spawn(..., { shell: false })` (the default) cannot launch a
@@ -87,6 +66,7 @@ run(
   "pnpm",
   [
     "exec",
+    ...(singlePass ? ["--"] : []),
     "napi",
     "build",
     "-o",
@@ -100,6 +80,7 @@ run(
     profile,
     "--manifest-path",
     path.join("..", "..", "crates", "verter_napi", "Cargo.toml"),
+    ...(singlePass ? ["--", ...packages] : []),
   ],
   { cwd: NATIVE_DIR, shell: true },
 );

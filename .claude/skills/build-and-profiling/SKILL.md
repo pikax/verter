@@ -27,6 +27,13 @@ playground E2E tests
 (publication-ready artifacts) adds the full WASM lane (bindgen + cached `wasm-opt` via
 `scripts/wasm-opt-cache.mjs`). See `CLAUDE.md` → Build.
 
+Ordinary PRs that select both host products use
+`node scripts/build-host.mjs --profile release --single-pass`. The N-API CLI
+drives one Cargo invocation with both packages and generates the binding.
+The server is in the triple-qualified release directory. The PR workflow
+applies `.github/actions/pr-codegen` to optimized host and WASM builds only.
+Keep shipping-profile measurements on the normal release commands.
+
 ## TypeScript Project Opening Samples
 
 The semantic benchmark's ordinary and session setup phases collect their root

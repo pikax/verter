@@ -1,0 +1,12 @@
+name: PR artifact code generation
+description: Keep release runtime checks while reducing optimization work for PR smoke tests
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        {
+          echo 'CARGO_PROFILE_RELEASE_LTO=off'
+          echo 'CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16'
+          echo 'CARGO_PROFILE_RELEASE_OPT_LEVEL=1'
+        } >> "$GITHUB_ENV"

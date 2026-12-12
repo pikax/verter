@@ -233,8 +233,15 @@ export async function verifyArchive(
   return 0;
 }
 
-function selectorCargoInvocation(selector) {
+function selectorCargoArgs(selector) {
   const args = ["test", "--locked", "--no-fail-fast", "-p", selector.package];
+  if (selector.testTarget === "lib") args.push("--lib");
+  else if (selector.testTarget) args.push("--test", selector.testTarget);
+  return args;
+}
+
+function selectorCargoInvocation(selector) {
+  const args = selectorCargoArgs(selector);
   const libtestArgs = ["--test-threads=1"];
   switch (selector.kind) {
     case "package":
@@ -262,17 +269,7 @@ export function providerCargoInvocations(lane) {
     (selector) => {
       if (selector.kind !== "exact") return [selectorCargoInvocation(selector)];
       return selector.values.map((testName) => ({
-        args: [
-          "test",
-          "--locked",
-          "--no-fail-fast",
-          "-p",
-          selector.package,
-          testName,
-          "--",
-          "--exact",
-          "--test-threads=1",
-        ],
+        args: [...selectorCargoArgs(selector), testName, "--", "--exact", "--test-threads=1"],
         label: `${selector.label}: ${testName}`,
       }));
     },

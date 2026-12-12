@@ -41,11 +41,11 @@ jobs:
     # `crates/**`). A consumer lane — the native binding, the wasm32 artifact,
     # the debug and release LSP builds and everything behind them — therefore
     # runs when a changed crate is in the transitive dependency closure of
-    # that lane's root crates, as `cargo metadata` reports it, rather than for
-    # any Rust change. Workspace manifests, the lockfile, the toolchain pin and
-    # proc-macro crates force every impact-bearing gate on; this workflow, the
-    # local actions, the classifier and any path it cannot place force every
-    # gate on. A change to CI-inert paths only (docs) runs no lane.
+    # that lane's root crates. Reviewed Rust test modules affect their owning
+    # crate and explicit path consumers only. Workspace manifests, the lockfile,
+    # the toolchain pin and proc-macro crates force every impact-bearing gate
+    # on. This workflow, the local actions, the classifier and any path it
+    # cannot place force every gate on. CI-inert paths alone run no lane.
     outputs:
       rust: ${{ steps.gates.outputs.gate_rust }}
       proto: ${{ steps.gates.outputs.gate_proto }}
@@ -73,6 +73,7 @@ jobs:
       # producer that was not.
       transport: ${{ steps.gates.outputs.gate_transport }}
       native_artifact: ${{ steps.gates.outputs.gate_native_artifact }}
+      host_builds: ${{ steps.gates.outputs.host_builds }}
       wasm_artifact: ${{ steps.gates.outputs.gate_wasm_artifact }}
       impact_full: ${{ steps.gates.outputs.impact_full }}
       # `project` or `ide` on a release pull request (the rehearsal runs
@@ -167,6 +168,24 @@ jobs:
             --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
 
   # ---------------------------------------------------------------------------
+  # Give artifact producers and long Rust builds the first available slots.
+  # Shorter checks follow this tree-wide guard, which runs even on docs-only
+  # changes. CI Required checks its result directly and needs no checkout.
+  typescript-pin:
+    name: TypeScript pin
+    needs: detect-changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: No new TypeScript version reference outside the guard baseline
+        run: node scripts/typescript-pin.mjs --guard
+
+  # ---------------------------------------------------------------------------
   # `dtolnay/rust-toolchain@1.97.1` (not `@stable`) in every job below, and in
   # every other workflow. The version MUST equal `rust-toolchain.toml`'s
   # `channel` — see that file for why the compiler is pinned at all.
@@ -192,7 +211,7 @@ jobs:
 
   proto-fmt:
     name: Proto Generated Format/Freshness
-    needs: detect-changes
+    needs: [detect-changes, typescript-pin]
     if: needs.detect-changes.outputs.proto == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -212,6 +231,9 @@ jobs:
     if: needs.detect-changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.97.1
@@ -222,6 +244,29 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           key: rust-clippy
       - run: cargo clippy --workspace --all-targets -- -D warnings
+
+  # The host cannot see wasm32-only bindings. Keep the Rust trigger even
+  # when no consumer needs a packaged WASM artifact.
+  rust-clippy-wasm:
+    name: Rust Clippy (wasm32)
+    needs: detect-changes
+    if: needs.detect-changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.97.1
+        with:
+          components: clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          key: rust-clippy-wasm
+      - name: Clippy (wasm32-unknown-unknown)
+        run: cargo clippy --target wasm32-unknown-unknown -p verter_wasm -- -D warnings
+      - name: Check the instrumented wasm32 build
+        run: cargo check --target wasm32-unknown-unknown -p verter_wasm --features semantic-observe
 
   # ---------------------------------------------------------------------------
   # The build configurations no other job compiles.
@@ -251,62 +296,42 @@ jobs:
   #   crate's two profile-sanity canaries fail loudly if the alternate profile
   #   did not take effect, so a run that silently used `dev` cannot read green.
   #
-  # - wasm32-unknown-unknown. `rust-clippy` above is host-only and cannot see
-  #   target-gated code at all. The existing `editor-lapce` / `editor-zed` jobs
-  #   do run wasm clippy, but against `wasm32-wasip1`/`wasip2` and the SEPARATE
-  #   `extensions/*` manifests; nothing linted the wasm32 build that the
-  #   playground and `@verter/wasm` consumers actually run.
-  #
-  # - The `transport-authoritative` FEATURE. Its suite compiles only when that
-  #   opt-in cargo feature is on, so no job above sees it: a signature change in
-  #   a crate it calls leaves it uncompilable while every default job stays
-  #   green, and the breakage surfaces only when someone runs the suite by hand.
-  #   That already happened — a `transform_vue_style` parameter addition and a
-  #   field-to-method change landed against call sites in that suite and nothing
-  #   failed. Checking the feature keeps the drift loud. Execution of the
-  #   native/WASM comparison lanes lives in `transport-route-equivalence`,
-  #   which consumes the `wasm-build` and `build-native-node` artifacts.
-  #   This clippy step is NOT that lane.
-  #
   # `cargo check` (not `build`) for release: this is a compile-configuration
   # gate, not an artifact producer, and skipping codegen keeps it cheap.
   # ---------------------------------------------------------------------------
   rust-build-configs:
-    name: Rust Build Configurations
+    name: Rust Build Configurations (${{ matrix.profile }})
     needs: detect-changes
     if: needs.detect-changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
-    # Raised from 60 when the two shipped-configuration steps landed: they add a
-    # whole-workspace compile-only check plus a package-scoped build+run under a
-    # profile whose unit hashes are disjoint from every other job's, so neither
-    # shares a cached artifact with the release check above.
+    # Distinct profiles cannot reuse each other's compilation units. Keep
+    # the shipped check and its execution together on the same runner.
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [release, no-debug-assertions]
     timeout-minutes: 95
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.97.1
-        with:
-          components: clippy
-          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-          key: rust-build-configs
+          key: rust-build-configs-${{ matrix.profile }}
       - name: Install cargo-nextest
+        if: matrix.profile == 'no-debug-assertions'
         uses: taiki-e/install-action@nextest
       - name: Check the release configuration
+        if: matrix.profile == 'release'
         run: cargo check --workspace --release
       - name: Check the shipped configuration (debug-assertions off)
+        if: matrix.profile == 'no-debug-assertions'
         run: cargo check --workspace --all-targets --profile no-debug-assertions
       - name: Run the shipped-configuration contract (debug-assertions off)
+        if: matrix.profile == 'no-debug-assertions'
         run: |
           cargo nextest run --no-fail-fast -p verter_shipped_cfg_contract \
             --cargo-profile no-debug-assertions
-      - name: Clippy (wasm32-unknown-unknown)
-        run: cargo clippy --target wasm32-unknown-unknown -p verter_wasm -- -D warnings
-      - name: Check the instrumented wasm32 build
-        run: cargo check --target wasm32-unknown-unknown -p verter_wasm --features semantic-observe
-      - name: Clippy (transport-equivalence feature)
-        run: cargo clippy -p verter_session --tests --features transport-authoritative -- -D warnings
 
   # Build the provider-free default-feature Rust test universe once. Real
   # providers have separate serial libtest jobs below because each third-party
@@ -318,19 +343,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 95
     env:
-      # The GitHub backend makes repeat builds portable across fresh runners.
-      # Bump the namespace only for an intentional cache-generation reset.
+      # Four consumers download and extract this archive. Omit debug
+      # line tables in CI while keeping test assertions and overflow checks.
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      # Use the same namespace as providers, transport and the nightly
+      # workspace build. sccache keys each compilation by its actual inputs.
       SCCACHE_GHA_ENABLED: "true"
       SCCACHE_GHA_VERSION: "verter-rust-test-v1"
     steps:
       - uses: actions/checkout@v5
+      # The wasm-boundary job owns the wasm32 toolchain and tests.
       - uses: dtolnay/rust-toolchain@1.97.1
-        with:
-          # REQUIRED by the gate's wasm JavaScript-boundary lane. Those tests are
-          # `#[cfg(target_arch = "wasm32")]`, so no host-target run can execute
-          # them; without this target the gate's prerequisite preflight fails
-          # loudly rather than skipping them.
-          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -341,9 +364,6 @@ jobs:
           # to finish ever wrote a cache and the other six restored a
           # `target/` that did not match their build.
           key: rust-test
-      # Start with the compile-heavy canonical gate only. The existing target
-      # cache remains useful for registry/final artifacts while sccache proves
-      # its hit rate before a wider matrix rollout.
       - uses: mozilla-actions/sccache-action@v0.0.11
         with:
           version: v0.17.0
@@ -477,7 +497,7 @@ jobs:
   # The full semantic-observe suite runs in nightly.yml.
   rust-observe:
     name: Rust Test (instrumentation smoke)
-    needs: detect-changes
+    needs: [detect-changes, typescript-pin]
     if: needs.detect-changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -517,7 +537,8 @@ jobs:
     timeout-minutes: 95
     env:
       SCCACHE_GHA_ENABLED: "true"
-      SCCACHE_GHA_VERSION: "verter-providers-v1"
+      SCCACHE_GHA_VERSION: "verter-rust-test-v1"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.97.1
@@ -543,7 +564,7 @@ jobs:
       - name: Run serial tsgo provider tests
         env:
           VERTER_REQUIRE_TSGO: "1"
-        run: node scripts/provider-ci.mjs run tsgo
+        run: node scripts/run-cached.mjs -- 'node scripts/provider-ci.mjs run tsgo'
       - name: Upload provider test timings
         if: always()
         continue-on-error: true
@@ -613,7 +634,9 @@ jobs:
           package-manager-cache: false
       - run: pnpm install --frozen-lockfile
         if: matrix.group == 'compiler'
+      # The self-tests inspect the whole matrix and exercise every group.
       - name: Verify compiler contracts lane and cache ownership
+        if: strategy.job-index == 0
         run: node --test scripts/compiler-ci-lane-selftest.mjs
       - name: Run workspace compile contracts
         shell: bash
@@ -706,7 +729,7 @@ jobs:
 
   js-build-test:
     name: JS Build & Test
-    needs: detect-changes
+    needs: [detect-changes, typescript-pin]
     if: needs.detect-changes.outputs.js == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -798,22 +821,16 @@ jobs:
       - name: Verify package tarballs
         run: node scripts/verify-packages.mjs
 
-  # The sfc-projection node verifiers (`pnpm run test:sfc-projection`). Each
-  # node's protocol runs `cargo test` in verter_compiler or verter_session
-  # (rebuilding verter_compiler once per applied dirty-twin source patch) and
-  # typechecks its probes on both TypeScript engines, so the gate is that
-  # crate closure plus the node trees, not any JavaScript change.
+  # The projection verifiers run tests in verter_compiler and verter_session
+  # and check probes on both TypeScript engines. Changes to those crates,
+  # their dependencies or the projection fixtures select this gate.
   #
-  # Two shards. The node verifiers in verify-node.test.mjs are ~15 of this
-  # lane's ~16 minutes (week to 2026-10-15), seven of them 85-152 s each, run
-  # one after another. Shard 1 runs the verifiers SFC_SHARD_1 names (by
-  # `--test-name-pattern`); shard 2 runs the whole `test:sfc-projection`
-  # chain with the same pattern SKIPPED. The two are complements of one
-  # pattern, so a verifier added later, or renamed, runs in shard 2 rather
-  # than in neither; shard 1 fails if its pattern selects nothing.
+  # Shard 1 runs the verifiers matched by SFC_SHARD_1. Shard 2 runs the
+  # full chain with that pattern skipped, including new or renamed tests.
+  # Shard 1 fails if its pattern selects nothing.
   sfc-projection:
     name: SFC projection verifiers (${{ matrix.shard }}/2)
-    needs: detect-changes
+    needs: [detect-changes, typescript-pin]
     if: needs.detect-changes.outputs.sfc_projection == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -827,8 +844,6 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.97.1
-      # Reuse the compiled dependency graph across runs; each dirty twin then
-      # rebuilds only the patched crate.
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -844,16 +859,11 @@ jobs:
       # silently depends on it.
       - name: Build TS packages
         run: pnpm run build:ts
-      # rust-cache exports CARGO_INCREMENTAL=0 for the job. The dirty twins
-      # re-edit one verter_compiler source file and rebuild the crate once per
-      # twin, so a non-incremental rebuild of the whole crate per twin
-      # (measured ~2.3x slower than incremental) dominates this lane;
-      # re-enable incremental for this step only.
       - name: Verify the sfc-projection nodes (shard 1/2)
         if: matrix.shard == 1
         shell: bash
         run: |
-          CARGO_INCREMENTAL=1 node --test "--test-name-pattern=$SFC_SHARD_1" \
+          node --test "--test-name-pattern=$SFC_SHARD_1" \
             scripts/sfc-projection/verify-node.test.mjs | tee "$RUNNER_TEMP/sfc-shard-1.log"
           if ! grep -Eq '^ℹ tests [1-9]' "$RUNNER_TEMP/sfc-shard-1.log"; then
             echo "::error::SFC_SHARD_1 selected no verifier; update the pattern to the verifiers' titles"
@@ -863,7 +873,7 @@ jobs:
         if: matrix.shard == 2
         env:
           NODE_OPTIONS: --test-skip-pattern=${{ env.SFC_SHARD_1 }}
-        run: CARGO_INCREMENTAL=1 pnpm run test:sfc-projection
+        run: pnpm run test:sfc-projection
 
   # The ARH0/ARH1/ARH2/ARH4/ARH7 verifiers join their products to the
   # live tree (hotspot sources, crate manifests, the cross-crate consumer
@@ -875,7 +885,7 @@ jobs:
   # Node builtins only: no pnpm install, no build or Git history required.
   architecture-health:
     name: Architecture health contracts
-    needs: detect-changes
+    needs: [detect-changes, typescript-pin]
     if: needs.detect-changes.outputs.arch == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -911,7 +921,7 @@ jobs:
 
   svelte-oracle:
     name: Svelte Oracle (live, feature-gated)
-    needs: detect-changes
+    needs: [detect-changes, typescript-pin]
     if: needs.detect-changes.outputs.svelte_oracle == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -946,7 +956,7 @@ jobs:
 
   svelte-conformance:
     name: Svelte CSS Conformance (manifest + goldens drift)
-    needs: detect-changes
+    needs: [detect-changes, typescript-pin]
     if: needs.detect-changes.outputs.svelte_conformance == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -982,7 +992,7 @@ jobs:
 
   svelte-client-smokes:
     name: Svelte Client Behavioral Smokes
-    needs: detect-changes
+    needs: [detect-changes, typescript-pin]
     if: needs.detect-changes.outputs.svelte_client_smokes == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -1010,7 +1020,7 @@ jobs:
   # runner plus the release native build on every compiler change.
   svelte-compiler-benchmark:
     name: Svelte Compiler Benchmark contract
-    needs: detect-changes
+    needs: [detect-changes, typescript-pin]
     # Native owns the benchmark spec, JS checks the goldens, and core runs the
     # manifest assertion. CI Required also requires each selected owner to pass.
     if: >-
@@ -1060,29 +1070,16 @@ jobs:
   #
   # The build lives HERE, not in a job of its own, because both expensive
   # prerequisites already exist as artifacts: wasm32 from `wasm-build` and the
-  # release `.node` from `build-native-node` (which `@verter/unplugin`, and so
+  # release `.node` from `build-host` (which `@verter/unplugin`, and so
   # `verter()`, loads). Running `pnpm --filter @verter/playground build` instead
   # would recompile both from source — the ~4 minutes of wasm toolchain this
   # job was explicitly restructured to stop paying twice.
   #
-  # THE TOTAL DELIBERATE COST, not just this job's share of it. Inside these
-  # steps it is `build:ts` plus `vite build`, with no Rust toolchain. But the
-  # larger half is paid upstream: `build-native-node` now also fires on the
-  # `playground` filter, and that is a release `napi build --release` under a
-  # 40-minute timeout, newly triggered by any of the 111 tracked files under
-  # packages/playground/** — a README or `.gitignore` edit included — with this
-  # job serialized behind it. That widening is load-bearing, not incidental:
-  # under the previous `rust || js` condition those same 111 files satisfy this
-  # job's own `if:` while its producer skips, and a skipped job skips its
-  # dependents, so the job would be silently disabled. See its `if:` below.
-  #
-  # The consequence to know before reading a red run: a playground-only PR can
-  # now fail on a Rust COMPILE error out of `build-native-node` while
-  # `rust-test`, `rust-clippy` and `rust-fmt` are all skipped, none of the three
-  # being on the `playground` filter.
+  # A playground-only change still needs both artifacts. The host matrix
+  # selects the native binding alone, even when the Rust test gate is off.
   playground-test:
     name: Playground Unit Tests & Build
-    needs: [detect-changes, wasm-build, build-native-node]
+    needs: [detect-changes, wasm-build, build-host]
     if: needs.detect-changes.outputs.playground == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -1156,6 +1153,8 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/pr-codegen
+        if: github.event_name == 'pull_request' && needs.detect-changes.outputs.release == ''
       # The package's own `build` in steps (`build:bindgen`, `build:ts`, then
       # `opt:wasm`), deliberately NOT the root `pnpm build:wasm` host-developer
       # lane. On a push to main it is the full publication-ready lane.
@@ -1209,23 +1208,38 @@ jobs:
       # needs no workspace resolution.
       - name: Verify committed carrier fixtures against the built WASM
         run: node packages/playground/scripts/capture-wasm-carrier-fixtures.mjs --check
-      # The workspace's `#[wasm_bindgen_test]` cases prove the closed-shape
-      # refusals where a browser caller meets them — against a real JS object
-      # graph, on the wasm target. They are `#[cfg(target_arch = "wasm32")]`,
-      # so the shared nextest archive the Rust lanes run CANNOT contain a
-      # single one; only a wasm-target run executes them.
-      #
-      # This is that run, and it lives here because this is the job already
-      # provisioned for it: the `wasm32-unknown-unknown` target and the pinned
-      # `wasm-bindgen-cli` above are exactly what the lane needs. The local
-      # gate runs the same lane through the same `gate-internals.mjs`
-      # helpers, so the two cannot disagree on what passing means.
-      - name: WASM JavaScript-boundary lane
-        run: node scripts/wasm-js-boundary-lane.mjs --exhaustive
       - name: Build TS packages
         run: pnpm run build:ts
       - name: Test @verter/wasm
         run: pnpm --filter @verter/wasm test
+
+  # These wasm32 tests compile their own test modules. They need the same
+  # toolchain and change filter as the artifact build, but consume no artifact.
+  # Consumers can start as soon as the package and fixture checks pass.
+  wasm-boundary:
+    name: WASM JavaScript boundary
+    needs: [detect-changes, typescript-pin]
+    if: needs.detect-changes.outputs.wasm_artifact == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.97.1
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          key: wasm-boundary
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen-cli@0.2.129
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: WASM JavaScript-boundary lane
+        run: node scripts/wasm-js-boundary-lane.mjs --exhaustive
 
   # The wasm half of the instrumentation lane: a release module built with
   # `semantic-observe`, so the @verter/wasm specs that read captured records
@@ -1256,6 +1270,8 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/pr-codegen
+        if: github.event_name == 'pull_request' && needs.detect-changes.outputs.release == ''
       - name: Build instrumented WASM (semantic-observe)
         run: pnpm --filter @verter/wasm run build:observe
       # Fail before any suite runs if the feature did not reach the module:
@@ -1346,7 +1362,7 @@ jobs:
   #
   # Debug (not release) is deliberate: these are the binaries the e2e/DX lanes
   # have always driven. The editor CONTRACT jobs need a release binary for
-  # realistic stdio latency and use `build-editor-lsp` instead.
+  # realistic stdio latency and use `build-host` instead.
   # ---------------------------------------------------------------------------
   build-lsp-debug:
     name: Build debug LSP binaries
@@ -1357,9 +1373,19 @@ jobs:
       needs.detect-changes.outputs.dx == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      RUSTC_WRAPPER: sccache
+      SCCACHE_BASEDIRS: ${{ github.workspace }}
+      SCCACHE_GHA_ENABLED: "true"
+      SCCACHE_GHA_VERSION: "verter-rust-test-v1"
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.97.1
+      - uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: v0.17.0
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -1583,43 +1609,80 @@ jobs:
             /tmp/verter-e2e-*.log.runsummary
           if-no-files-found: ignore
 
-  # The ONE release build of the native N-API binding. Gated on `native`:
-  # verter_napi's dependency closure (any change to a crate the binding
-  # links), any JS change (native-test's closure spans the JS workspace
-  # deps it imports) and playground changes (its build consumes this
-  # artifact). A change to a crate the binding does not link — the LSP
-  # server, the MCP server, tooling crates — no longer pays this build.
-  build-native-node:
-    name: Build native binding
+  # Only build the optimized artifacts that consumers selected. A regular PR
+  # requesting both can compile the shared host dependency graph once. Release
+  # rehearsals and pushes retain independent Cargo feature resolution.
+  build-host:
+    name: Build host artifacts (${{ matrix.artifact }})
     needs: detect-changes
-    if: needs.detect-changes.outputs.native_artifact == 'true'
+    if: needs.detect-changes.outputs.native_artifact == 'true' || needs.detect-changes.outputs.editors == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        artifact: ${{ fromJSON(needs.detect-changes.outputs.host_builds) }}
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.97.1
       - uses: Swatinem/rust-cache@v2
+        if: matrix.artifact != 'joint'
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-          key: build-native-node
+          key: build-host-${{ matrix.artifact }}
+      # Only PRs use the joint graph, so main never seeds a target cache
+      # for it. Reuse individual compile units across revisions of the PR.
+      - uses: mozilla-actions/sccache-action@v0.0.11
+        if: matrix.artifact == 'joint'
+        with:
+          version: v0.17.0
       - uses: pnpm/action-setup@v6
+        if: matrix.artifact != 'editor'
       - uses: actions/setup-node@v5
+        if: matrix.artifact != 'editor'
         with:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Build native binding (release)
+        if: matrix.artifact != 'editor'
+      - uses: ./.github/actions/pr-codegen
+        if: github.event_name == 'pull_request' && needs.detect-changes.outputs.release == ''
+      - name: Build native binding and editor server together
+        if: matrix.artifact == 'joint'
+        env:
+          CARGO_INCREMENTAL: "0"
+          RUSTC_WRAPPER: sccache
+          SCCACHE_BASEDIRS: ${{ github.workspace }}
+          SCCACHE_GHA_ENABLED: "true"
+          SCCACHE_GHA_VERSION: "verter-pr-host-v1"
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/build-host.mjs --profile release --single-pass
+          triple="$(node scripts/host-target.mjs)"
+          install -D "target/$triple/release/verter-lsp" target/release/verter-lsp
+      - if: matrix.artifact == 'native'
         run: pnpm run build:native
+      - if: matrix.artifact == 'editor'
+        run: cargo build -p verter_lsp --release
       - uses: actions/upload-artifact@v6
+        if: matrix.artifact != 'editor'
         with:
           name: ci-native-node
           path: packages/native/dist/
           if-no-files-found: error
           retention-days: 1
+      - uses: actions/upload-artifact@v6
+        if: matrix.artifact != 'native'
+        with:
+          name: editor-lsp
+          path: target/release/verter-lsp
+          if-no-files-found: error
+          retention-days: 1
 
   native-test:
     name: Native Package Tests
-    needs: [detect-changes, build-native-node]
+    needs: [detect-changes, build-host]
     # Dependency-closure gate: this job drives the @verter/component-meta
     # native-eval suite against the real native binding. Its crate half is
     # verter_napi's dependency closure from `cargo metadata` (not a
@@ -1637,7 +1700,7 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # The real .node comes from build-native-node, so this job needs no Rust
+      # The real .node comes from build-host, so this job needs no Rust
       # toolchain and no cargo cache.
       - name: Download native binding
         uses: ./.github/actions/download-artifact
@@ -1693,13 +1756,23 @@ jobs:
   # execute somewhere. Same dependency-closure gate as `native-test`.
   native-observe-test:
     name: Native Package Tests (instrumentation)
-    needs: detect-changes
+    needs: [detect-changes, typescript-pin]
     if: needs.detect-changes.outputs.native == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      RUSTC_WRAPPER: sccache
+      SCCACHE_BASEDIRS: ${{ github.workspace }}
+      SCCACHE_GHA_ENABLED: "true"
+      SCCACHE_GHA_VERSION: "verter-rust-test-v1"
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.97.1
+      - uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: v0.17.0
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -1726,30 +1799,70 @@ jobs:
       - name: Test @verter/typeinfo (capture available)
         run: pnpm --filter @verter/typeinfo test
 
-  # Native + WASM transport-route comparison, executed. Clippy in
-  # rust-build-configs only compiles the feature; this job builds the two
-  # artifacts the comparison drives, runs the suite on an exact allowlist
-  # of the native/WASM/census names, and fails unless the
-  # `running N tests` line proves the named comparisons ran. The bundler
-  # lane is not on that list: it needs a matching unplugin freshness pin
-  # owned elsewhere.
-  transport-route-equivalence:
-    name: Transport route equivalence
-    needs: [detect-changes, wasm-build, build-native-node]
-    # Either subsystem moving demands the comparison, and the `transport`
-    # gate feeds both artifact gates, so both producers are present.
-    if: needs.detect-changes.outputs.transport == 'true'
+  # Only execution reads the native and WASM artifacts. Compile the feature
+  # test binary alongside both producers, taking the selected executable
+  # from Cargo's messages to avoid stale binaries.
+  transport-test-build:
+    name: Build and lint transport comparisons
+    needs: detect-changes
+    if: needs.detect-changes.outputs.transport == 'true' || needs.detect-changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
-      CARGO_BUILD_JOBS: "4"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      RUSTC_WRAPPER: sccache
+      SCCACHE_BASEDIRS: ${{ github.workspace }}
+      SCCACHE_GHA_ENABLED: "true"
+      SCCACHE_GHA_VERSION: "verter-rust-test-v1"
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.97.1
-      - uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          key: transport-route-equivalence
+          components: clippy
+      - uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: v0.17.0
+      - name: Compile the transport suite
+        if: needs.detect-changes.outputs.transport == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary="$(cargo test --locked -p verter_session --lib --features transport-authoritative \
+            --no-run --message-format=json-render-diagnostics |
+            jq -ser '[.[] | select(.reason == "compiler-artifact" and .profile.test
+              and .target.name == "verter_session" and .executable != null) | .executable]
+              | select(length == 1) | .[0]')"
+          test -x "$binary"
+          cp "$binary" "$RUNNER_TEMP/transport-tests"
+      - uses: actions/upload-artifact@v6
+        if: needs.detect-changes.outputs.transport == 'true'
+        with:
+          name: transport-test-binary
+          path: ${{ runner.temp }}/transport-tests
+          if-no-files-found: error
+          retention-days: 1
+      # Keep the original Rust trigger, even when neither binding is built.
+      # Cargo can reuse build scripts and proc macros for this feature here.
+      - name: Clippy (transport-equivalence feature)
+        if: needs.detect-changes.outputs.rust == 'true'
+        env:
+          RUSTC_WRAPPER: ""
+        run: cargo clippy -p verter_session --tests --features transport-authoritative -- -D warnings
+
+  transport-route-equivalence:
+    name: Transport route equivalence
+    needs: [detect-changes, wasm-build, build-host, transport-test-build]
+    if: needs.detect-changes.outputs.transport == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/download-artifact
+        with:
+          name: transport-test-binary
+          path: ${{ runner.temp }}/transport
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v5
         with:
@@ -1771,8 +1884,6 @@ jobs:
       - name: Syntax-check the native transport probe
         run: node --check packages/native/scripts/probe-transport-surface.mjs
       - name: Execute native and WASM transport comparisons
-        env:
-          CARGO_TERM_COLOR: never
         run: |
           set -euo pipefail
           out="$(mktemp)"
@@ -1793,9 +1904,10 @@ jobs:
             "framework::transport_route_equivalence_tests::the_audited_compile_spelling_captures_for_vue_and_not_for_svelte_on_both_transports"
             "framework::transport_route_equivalence_tests::the_transports_report_a_missing_node_the_same_way"
           )
+          binary="$RUNNER_TEMP/transport/transport-tests"
+          chmod +x "$binary"
           set +e
-          cargo test -p verter_session --lib --features transport-authoritative \
-            -- --exact "${executed[@]}" --test-threads=1 \
+          "$binary" --exact "${executed[@]}" --test-threads=1 \
             >"$out" 2>&1
           rc=$?
           set -e
@@ -1813,8 +1925,8 @@ jobs:
             exit 1
           fi
           n="$(sed -n 's/^running \([0-9][0-9]*\) tests$/\1/p' "$out" | tail -n1)"
-          if [ -z "${n}" ] || [ "${n}" -lt 9 ]; then
-            echo "::error::expected at least 9 executed transport-equivalence tests, got running N tests line: ${n:-missing}"
+          if [ "${n:-0}" -lt 9 ] || [ "$n" -ne "${#executed[@]}" ] || ! grep -Fq "test result: ok. $n passed;" "$out"; then
+            echo "::error::expected every listed transport test to pass (minimum 9, listed ${#executed[@]}, ran ${n:-0})"
             exit 1
           fi
           echo "transport route-equivalence executed ${n} tests"
@@ -1927,7 +2039,7 @@ jobs:
   # zed.yml / neovim.yml workflows. Each built `verter-lsp --release` itself,
   # with NO cargo cache and a 3-OS (neovim: 3-OS x 3-version = 9-leg) matrix,
   # so a single `crates/**` push triggered TWELVE uncached release builds of
-  # the server. They now consume ONE shared binary built by `build-editor-lsp`.
+  # the server. They now consume ONE shared binary built by `build-host`.
   #
   # What was dropped as genuinely redundant rather than as lost coverage:
   # `verter-editor-client` is a WORKSPACE member, so its full test suite,
@@ -1936,36 +2048,41 @@ jobs:
   # and are NOT covered anywhere else, so their build/test/clippy/fmt lanes are
   # preserved here in full.
   # ---------------------------------------------------------------------------
-  build-editor-lsp:
-    name: Build editor LSP binary
-    needs: detect-changes
+  # Both extensions have separate manifests. Their WASI checks consume
+  # no server binary. Zed requires Preview 2 to avoid a __wasi_init_tp error.
+  editor-wasi:
+    name: Editor WASI (${{ matrix.editor }})
+    needs: [detect-changes, typescript-pin]
     if: needs.detect-changes.outputs.editors == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - editor: lapce
+            target: wasm32-wasip1
+          - editor: zed
+            target: wasm32-wasip2
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.97.1
+        with:
+          components: clippy
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-          key: build-editor-lsp
-      - name: Build verter-lsp (release)
-        run: cargo build -p verter_lsp --release
-      - uses: actions/upload-artifact@v6
-        with:
-          name: editor-lsp
-          path: target/release/verter-lsp
-          if-no-files-found: error
-          retention-days: 1
+          key: editor-wasi-${{ matrix.editor }}
+          workspaces: extensions/${{ matrix.editor }} -> target
+      - run: cargo build --manifest-path extensions/${{ matrix.editor }}/Cargo.toml --target ${{ matrix.target }} --release
+      - run: cargo clippy --manifest-path extensions/${{ matrix.editor }}/Cargo.toml --target ${{ matrix.target }} -- -D warnings
 
-  # One job, four editors. Each editor's steps are exactly the four former
-  # jobs' steps under a section marker; what changed is that the checkout,
-  # toolchain, caches, artifact download and fixture install happen once
-  # instead of four times, and the account spends one runner slot instead of
-  # four for roughly five minutes of actual contract work.
+  # Share the release server and fixture across all four editors. Host tests
+  # reuse the same dependencies as the launch plan examples.
   editor-contracts:
     name: Editor contracts (Helix, Lapce, Zed, Neovim)
-    needs: [detect-changes, build-editor-lsp]
+    needs: [detect-changes, build-host]
     if: needs.detect-changes.outputs.editors == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -1973,8 +2090,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.97.1
         with:
-          targets: wasm32-wasip1, wasm32-wasip2
-          components: clippy, rustfmt
+          components: rustfmt
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -2080,41 +2196,24 @@ jobs:
           node scripts/editor-contracts/run-plan-smoke.mjs --plan="$plan" --root="$root"
 
       # ---------------------------------------------------------------- Lapce
-      # extensions/lapce is a SEPARATE cargo manifest, not a workspace member,
-      # so none of the following is covered by rust-test / rust-clippy /
-      # rust-fmt above.
-      - name: Build the volt (wasm32-wasip1)
-        id: lapce-1
-        continue-on-error: true
-        shell: bash
-        run: cargo build --manifest-path extensions/lapce/Cargo.toml --target wasm32-wasip1 --release
-
       - name: Run host-target unit tests (Lapce)
-        id: lapce-2
+        id: lapce-test
         continue-on-error: true
-        if: steps.lapce-1.outcome == 'success'
         shell: bash
         run: cargo test --manifest-path extensions/lapce/Cargo.toml
 
-      - name: Clippy (wasm32-wasip1)
-        id: lapce-3
-        continue-on-error: true
-        if: steps.lapce-2.outcome == 'success'
-        shell: bash
-        run: cargo clippy --manifest-path extensions/lapce/Cargo.toml --target wasm32-wasip1 -- -D warnings
-
       - name: Rustfmt check (Lapce)
-        id: lapce-4
+        id: lapce-fmt
         continue-on-error: true
-        if: steps.lapce-3.outcome == 'success'
+        if: steps.lapce-test.outcome == 'success'
         shell: bash
         working-directory: extensions/lapce
         run: cargo fmt --check
 
       - name: Drive the exact Lapce launch plan over stdio
-        id: lapce-5
+        id: lapce-smoke
         continue-on-error: true
-        if: steps.lapce-4.outcome == 'success'
+        if: steps.lapce-fmt.outcome == 'success'
         shell: bash
         run: |
           set -euo pipefail
@@ -2125,42 +2224,24 @@ jobs:
           node scripts/editor-contracts/run-plan-smoke.mjs --plan="$plan" --root="$root"
 
       # ------------------------------------------------------------------ Zed
-      # extensions/zed is a SEPARATE cargo manifest, not a workspace member, so
-      # none of the following is covered by rust-test / rust-clippy / rust-fmt
-      # above. A wasip1/wasip2 mismatch yields a `__wasi_init_tp` load error in
-      # Zed, which only this build catches.
-      - name: Build the extension (wasm32-wasip2)
-        id: zed-1
-        continue-on-error: true
-        shell: bash
-        run: cargo build --manifest-path extensions/zed/Cargo.toml --target wasm32-wasip2 --release
-
       - name: Run host-target unit tests (Zed)
-        id: zed-2
+        id: zed-test
         continue-on-error: true
-        if: steps.zed-1.outcome == 'success'
         shell: bash
         run: cargo test --manifest-path extensions/zed/Cargo.toml
 
-      - name: Clippy (wasm32-wasip2)
-        id: zed-3
-        continue-on-error: true
-        if: steps.zed-2.outcome == 'success'
-        shell: bash
-        run: cargo clippy --manifest-path extensions/zed/Cargo.toml --target wasm32-wasip2 -- -D warnings
-
       - name: Rustfmt check (Zed)
-        id: zed-4
+        id: zed-fmt
         continue-on-error: true
-        if: steps.zed-3.outcome == 'success'
+        if: steps.zed-test.outcome == 'success'
         shell: bash
         working-directory: extensions/zed
         run: cargo fmt --check
 
       - name: Drive the exact Zed launch plan over stdio
-        id: zed-5
+        id: zed-smoke
         continue-on-error: true
-        if: steps.zed-4.outcome == 'success'
+        if: steps.zed-fmt.outcome == 'success'
         shell: bash
         run: |
           set -euo pipefail
@@ -2279,8 +2360,8 @@ jobs:
         env:
           OUTCOMES: |
             helix=${{ steps.helix-1.outcome }},${{ steps.helix-2.outcome }},${{ steps.helix-3.outcome }},${{ steps.helix-4.outcome }},${{ steps.helix-5.outcome }}
-            lapce=${{ steps.lapce-1.outcome }},${{ steps.lapce-2.outcome }},${{ steps.lapce-3.outcome }},${{ steps.lapce-4.outcome }},${{ steps.lapce-5.outcome }}
-            zed=${{ steps.zed-1.outcome }},${{ steps.zed-2.outcome }},${{ steps.zed-3.outcome }},${{ steps.zed-4.outcome }},${{ steps.zed-5.outcome }}
+            lapce=${{ steps.lapce-test.outcome }},${{ steps.lapce-fmt.outcome }},${{ steps.lapce-smoke.outcome }}
+            zed=${{ steps.zed-test.outcome }},${{ steps.zed-fmt.outcome }},${{ steps.zed-smoke.outcome }}
             neovim=${{ steps.neovim-1.outcome }},${{ steps.neovim-2.outcome }},${{ steps.neovim-3.outcome }},${{ steps.neovim-4.outcome }}
         run: |
           echo "$OUTCOMES"
@@ -2310,7 +2391,7 @@ jobs:
   # ---------------------------------------------------------------------------
   jetbrains-plugin:
     name: JetBrains plugin (pinned WebStorm SDK)
-    needs: [detect-changes]
+    needs: [detect-changes, typescript-pin]
     if: needs.detect-changes.outputs.jetbrains == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -2413,11 +2494,13 @@ jobs:
     timeout-minutes: 5
     needs:
       - detect-changes
+      - typescript-pin
       - release-check
       - release-ide-check
       - rust-fmt
       - proto-fmt
       - rust-clippy
+      - rust-clippy-wasm
       - rust-build-configs
       - rust-test-build
       - rust-test
@@ -2434,32 +2517,23 @@ jobs:
       - svelte-compiler-benchmark
       - playground-test
       - wasm-build
+      - wasm-boundary
       - build-vscode-e2e
       - editor-neutral-lsp
       - vscode-e2e
       - native-test
       - native-observe-test
       - wasm-observe-test
+      - transport-test-build
       - transport-route-equivalence
       - dx-harness-hermetic
       - build-lsp-debug
-      - build-native-node
-      - build-editor-lsp
+      - build-host
+      - editor-wasi
       - editor-contracts
       - jetbrains-plugin
       - browser-host
     steps:
-      # The TypeScript pin's reference guard scans the whole tree, so a change
-      # to any path can break it, including a Rust-only change that selects no
-      # JS lane. It needs only Node and the checkout, so it runs here, on
-      # every change, rather than behind the JS lane's path gate.
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version-file: .nvmrc
-          package-manager-cache: false
-      - name: No new TypeScript version reference outside the guard baseline
-        run: node scripts/typescript-pin.mjs --guard
       - name: Verify no dependency failed
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
