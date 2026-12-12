@@ -772,14 +772,14 @@
     {
       "id": "lsp-release",
       "workflow": ".github/workflows/ci.yml",
-      "job": "build-editor-lsp",
+      "job": "build-host",
       "dimensions": ["platform-feature", "cold-warm"],
-      "purpose": "Release LSP producer; debug and release LSP results are not interchangeable."
+      "purpose": "Optimized editor LSP artifact with release runtime checks, distinct from the debug server."
     },
     {
       "id": "native-node",
       "workflow": ".github/workflows/ci.yml",
-      "job": "build-native-node",
+      "job": "build-host",
       "dimensions": ["platform-feature", "cold-warm"],
       "purpose": "Release N-API producer behind the JavaScript and playground consumers."
     },

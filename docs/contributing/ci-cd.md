@@ -40,14 +40,30 @@ A second group of checks waits for the tree-wide TypeScript pin guard. This
 gives producers priority when runner slots are limited. The guard also runs
 on docs-only changes. `CI Required` checks the guard and each job directly.
 
-Host and wasm32 Clippy run independently on the same Rust changes. The
-release and shipped-configuration checks also run in parallel. Lapce and Zed
-build and lint their WASI targets while the release language server builds.
-The four editor smoke tests share that server. Transport tests compile once
-and run when their executable and both native and WASM artifacts are ready.
+The host build matrix follows the native artifact and editor gates. When
+an ordinary PR needs both, `scripts/build-host.mjs --single-pass` lets the
+N-API CLI build both packages in one Cargo invocation for the host target.
+The joint build uses sccache across revisions of the PR. A single product builds
+alone. Pushes and release rehearsals build the two products independently
+to preserve their separate feature sets.
 
-Core nextest alone consumes the shared archive. The archive, tsgo and
-transport builds share an sccache namespace for compatible compilation units.
+On ordinary PRs the optimized host and WASM artifacts use the release profile
+with optimization level 1, 16 codegen units and LTO off. This preserves
+release-mode assertion and overflow settings. Those checks cannot catch
+failures specific to full optimization or link-time optimization. Pushes,
+release rehearsals and distribution builds retain the shipping settings.
+
+Host and wasm32 Clippy run independently on the same Rust changes. The
+transport feature lint also runs on every Rust change, alongside the transport
+build when selected. The comparison runs once its executable and both native
+and WASM artifacts are ready. The release and shipped-configuration checks
+run in parallel. Lapce and Zed build and lint their WASI targets while the
+optimized server builds. All four editor smoke tests share that server.
+
+Core nextest alone consumes the shared archive. The archive, tsgo, transport,
+debug LSP and instrumented native builds share an sccache namespace for
+compatible compilation units. These CI builds omit debug line tables, which
+can reduce backtrace detail.
 The provider runner builds only the targets that own the selected suites.
 Caches are restored on every ref and saved only from `main` (`save-if` on
 rust-cache, a restore/save split for Gradle): the repository's

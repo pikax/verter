@@ -292,6 +292,8 @@ export const PATH_FILTERS = Object.freeze({
       // @verter/benchmark's perf-gate spec (native-test) reads its workflow.
       ".github/workflows/perf-gate.yml",
       "scripts/gen-svelte-goldens.mjs",
+      "scripts/build-host.mjs",
+      "scripts/host-target.mjs",
       "scripts/sccache-env.mjs",
       "scripts/sccache-env.test.mjs",
       // Same-file pairing as sccache-env: the layout test guards its
@@ -483,11 +485,13 @@ export const PATH_FILTERS = Object.freeze({
     "pnpm-workspace.yaml",
   ],
   // Editor-client integration surface (Helix / Lapce / Zed / Neovim). The
-  // four lanes share the single `build-editor-lsp` artifact; the crate half
+  // four lanes share the single `editor-lsp` artifact; the crate half
   // of this gate is the verter_lsp + verter-editor-client dependency closure.
   // The Lapce and Zed extensions' clippy and rustfmt runs inherit the root
   // configuration.
   editors: [
+    "scripts/build-host.mjs",
+    "scripts/host-target.mjs",
     "editors/**",
     "extensions/lapce/**",
     "extensions/zed/**",
@@ -709,7 +713,7 @@ function outOfWorkspaceOwner(index, file) {
  * Every name must be a workspace member; `classifyCiImpact` refuses otherwise.
  */
 export const LANE_ROOTS = Object.freeze({
-  // The release N-API binding (`build-native-node`) and its consumers.
+  // The N-API binding from build-host and its consumers.
   native: ["verter_napi"],
   // The wasm32 artifact (`wasm-build`) and the browser gate behind it.
   wasm: ["verter_wasm"],
@@ -1177,10 +1181,20 @@ export function releaseGates(gates, release) {
   return Object.fromEntries(Object.keys(gates).map((gate) => [gate, "false"]));
 }
 
-/** `$GITHUB_OUTPUT` lines: one `gate_<name>` per gate, then the fallback flag. */
-export function formatGithubOutput(gates, impact, release = "") {
+/** Only ordinary PRs may unify the two products' dependency features. */
+function hostBuilds(gates, release, event) {
+  const builds = [];
+  if (gates.native_artifact === "true") builds.push("native");
+  if (gates.editors === "true") builds.push("editor");
+  if (event === "pull_request" && !release && builds.length === 2) return ["joint"];
+  return builds;
+}
+
+/** GitHub job gates, host artifact matrix, fallback flag and release kind. */
+export function formatGithubOutput(gates, impact, release = "", event = "") {
   return [
     ...Object.entries(gates).map(([gate, value]) => `gate_${gate}=${value}`),
+    `host_builds=${JSON.stringify(hostBuilds(gates, release, event))}`,
     `impact_full=${impact.full && release !== "landed" ? "true" : "false"}`,
     `release=${release}`,
   ];
@@ -1321,7 +1335,7 @@ export function main(argv = process.argv.slice(2), env = process.env, cwd = proc
   }
 
   const gates = releaseGates(composeLaneGates(filterHits, impact), release);
-  const lines = formatGithubOutput(gates, impact, release);
+  const lines = formatGithubOutput(gates, impact, release, env.GITHUB_EVENT_NAME);
   if (githubOutput) appendFileSync(githubOutput, `${lines.join("\n")}\n`);
   const selection = summaryMarkdown(changedFiles, filterHits, impact, gates);
   const summary =

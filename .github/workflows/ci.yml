@@ -73,6 +73,7 @@ jobs:
       # producer that was not.
       transport: ${{ steps.gates.outputs.gate_transport }}
       native_artifact: ${{ steps.gates.outputs.gate_native_artifact }}
+      host_builds: ${{ steps.gates.outputs.host_builds }}
       wasm_artifact: ${{ steps.gates.outputs.gate_wasm_artifact }}
       impact_full: ${{ steps.gates.outputs.impact_full }}
       # `project` or `ide` on a release pull request (the rehearsal runs
@@ -230,6 +231,9 @@ jobs:
     if: needs.detect-changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.97.1
@@ -240,10 +244,6 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           key: rust-clippy
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      # Reuse the host dependencies for the feature-specific lint. The
-      # comparison tests themselves run after the native and WASM builds.
-      - name: Clippy (transport-equivalence feature)
-        run: cargo clippy -p verter_session --tests --features transport-authoritative -- -D warnings
 
   # The host cannot see wasm32-only bindings. Keep the Rust trigger even
   # when no consumer needs a packaged WASM artifact.
@@ -1070,29 +1070,16 @@ jobs:
   #
   # The build lives HERE, not in a job of its own, because both expensive
   # prerequisites already exist as artifacts: wasm32 from `wasm-build` and the
-  # release `.node` from `build-native-node` (which `@verter/unplugin`, and so
+  # release `.node` from `build-host` (which `@verter/unplugin`, and so
   # `verter()`, loads). Running `pnpm --filter @verter/playground build` instead
   # would recompile both from source — the ~4 minutes of wasm toolchain this
   # job was explicitly restructured to stop paying twice.
   #
-  # THE TOTAL DELIBERATE COST, not just this job's share of it. Inside these
-  # steps it is `build:ts` plus `vite build`, with no Rust toolchain. But the
-  # larger half is paid upstream: `build-native-node` now also fires on the
-  # `playground` filter, and that is a release `napi build --release` under a
-  # 40-minute timeout, newly triggered by any of the 111 tracked files under
-  # packages/playground/** — a README or `.gitignore` edit included — with this
-  # job serialized behind it. That widening is load-bearing, not incidental:
-  # under the previous `rust || js` condition those same 111 files satisfy this
-  # job's own `if:` while its producer skips, and a skipped job skips its
-  # dependents, so the job would be silently disabled. See its `if:` below.
-  #
-  # The consequence to know before reading a red run: a playground-only PR can
-  # now fail on a Rust COMPILE error out of `build-native-node` while
-  # `rust-test`, `rust-clippy` and `rust-fmt` are all skipped, none of the three
-  # being on the `playground` filter.
+  # A playground-only change still needs both artifacts. The host matrix
+  # selects the native binding alone, even when the Rust test gate is off.
   playground-test:
     name: Playground Unit Tests & Build
-    needs: [detect-changes, wasm-build, build-native-node]
+    needs: [detect-changes, wasm-build, build-host]
     if: needs.detect-changes.outputs.playground == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -1166,6 +1153,8 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/pr-codegen
+        if: github.event_name == 'pull_request' && needs.detect-changes.outputs.release == ''
       # The package's own `build` in steps (`build:bindgen`, `build:ts`, then
       # `opt:wasm`), deliberately NOT the root `pnpm build:wasm` host-developer
       # lane. On a push to main it is the full publication-ready lane.
@@ -1281,6 +1270,8 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/pr-codegen
+        if: github.event_name == 'pull_request' && needs.detect-changes.outputs.release == ''
       - name: Build instrumented WASM (semantic-observe)
         run: pnpm --filter @verter/wasm run build:observe
       # Fail before any suite runs if the feature did not reach the module:
@@ -1371,7 +1362,7 @@ jobs:
   #
   # Debug (not release) is deliberate: these are the binaries the e2e/DX lanes
   # have always driven. The editor CONTRACT jobs need a release binary for
-  # realistic stdio latency and use `build-editor-lsp` instead.
+  # realistic stdio latency and use `build-host` instead.
   # ---------------------------------------------------------------------------
   build-lsp-debug:
     name: Build debug LSP binaries
@@ -1382,9 +1373,19 @@ jobs:
       needs.detect-changes.outputs.dx == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      RUSTC_WRAPPER: sccache
+      SCCACHE_BASEDIRS: ${{ github.workspace }}
+      SCCACHE_GHA_ENABLED: "true"
+      SCCACHE_GHA_VERSION: "verter-rust-test-v1"
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.97.1
+      - uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: v0.17.0
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -1608,43 +1609,80 @@ jobs:
             /tmp/verter-e2e-*.log.runsummary
           if-no-files-found: ignore
 
-  # The ONE release build of the native N-API binding. Gated on `native`:
-  # verter_napi's dependency closure (any change to a crate the binding
-  # links), any JS change (native-test's closure spans the JS workspace
-  # deps it imports) and playground changes (its build consumes this
-  # artifact). A change to a crate the binding does not link — the LSP
-  # server, the MCP server, tooling crates — no longer pays this build.
-  build-native-node:
-    name: Build native binding
+  # Only build the optimized artifacts that consumers selected. A regular PR
+  # requesting both can compile the shared host dependency graph once. Release
+  # rehearsals and pushes retain independent Cargo feature resolution.
+  build-host:
+    name: Build host artifacts (${{ matrix.artifact }})
     needs: detect-changes
-    if: needs.detect-changes.outputs.native_artifact == 'true'
+    if: needs.detect-changes.outputs.native_artifact == 'true' || needs.detect-changes.outputs.editors == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        artifact: ${{ fromJSON(needs.detect-changes.outputs.host_builds) }}
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.97.1
       - uses: Swatinem/rust-cache@v2
+        if: matrix.artifact != 'joint'
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-          key: build-native-node
+          key: build-host-${{ matrix.artifact }}
+      # Only PRs use the joint graph, so main never seeds a target cache
+      # for it. Reuse individual compile units across revisions of the PR.
+      - uses: mozilla-actions/sccache-action@v0.0.11
+        if: matrix.artifact == 'joint'
+        with:
+          version: v0.17.0
       - uses: pnpm/action-setup@v6
+        if: matrix.artifact != 'editor'
       - uses: actions/setup-node@v5
+        if: matrix.artifact != 'editor'
         with:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Build native binding (release)
+        if: matrix.artifact != 'editor'
+      - uses: ./.github/actions/pr-codegen
+        if: github.event_name == 'pull_request' && needs.detect-changes.outputs.release == ''
+      - name: Build native binding and editor server together
+        if: matrix.artifact == 'joint'
+        env:
+          CARGO_INCREMENTAL: "0"
+          RUSTC_WRAPPER: sccache
+          SCCACHE_BASEDIRS: ${{ github.workspace }}
+          SCCACHE_GHA_ENABLED: "true"
+          SCCACHE_GHA_VERSION: "verter-pr-host-v1"
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/build-host.mjs --profile release --single-pass
+          triple="$(node scripts/host-target.mjs)"
+          install -D "target/$triple/release/verter-lsp" target/release/verter-lsp
+      - if: matrix.artifact == 'native'
         run: pnpm run build:native
+      - if: matrix.artifact == 'editor'
+        run: cargo build -p verter_lsp --release
       - uses: actions/upload-artifact@v6
+        if: matrix.artifact != 'editor'
         with:
           name: ci-native-node
           path: packages/native/dist/
           if-no-files-found: error
           retention-days: 1
+      - uses: actions/upload-artifact@v6
+        if: matrix.artifact != 'native'
+        with:
+          name: editor-lsp
+          path: target/release/verter-lsp
+          if-no-files-found: error
+          retention-days: 1
 
   native-test:
     name: Native Package Tests
-    needs: [detect-changes, build-native-node]
+    needs: [detect-changes, build-host]
     # Dependency-closure gate: this job drives the @verter/component-meta
     # native-eval suite against the real native binding. Its crate half is
     # verter_napi's dependency closure from `cargo metadata` (not a
@@ -1662,7 +1700,7 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # The real .node comes from build-native-node, so this job needs no Rust
+      # The real .node comes from build-host, so this job needs no Rust
       # toolchain and no cargo cache.
       - name: Download native binding
         uses: ./.github/actions/download-artifact
@@ -1722,9 +1760,19 @@ jobs:
     if: needs.detect-changes.outputs.native == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      RUSTC_WRAPPER: sccache
+      SCCACHE_BASEDIRS: ${{ github.workspace }}
+      SCCACHE_GHA_ENABLED: "true"
+      SCCACHE_GHA_VERSION: "verter-rust-test-v1"
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.97.1
+      - uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: v0.17.0
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -1755,12 +1803,13 @@ jobs:
   # test binary alongside both producers, taking the selected executable
   # from Cargo's messages to avoid stale binaries.
   transport-test-build:
-    name: Build transport comparisons
+    name: Build and lint transport comparisons
     needs: detect-changes
-    if: needs.detect-changes.outputs.transport == 'true'
+    if: needs.detect-changes.outputs.transport == 'true' || needs.detect-changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_INCREMENTAL: "0"
       RUSTC_WRAPPER: sccache
@@ -1770,10 +1819,13 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.97.1
+        with:
+          components: clippy
       - uses: mozilla-actions/sccache-action@v0.0.11
         with:
           version: v0.17.0
       - name: Compile the transport suite
+        if: needs.detect-changes.outputs.transport == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -1785,15 +1837,23 @@ jobs:
           test -x "$binary"
           cp "$binary" "$RUNNER_TEMP/transport-tests"
       - uses: actions/upload-artifact@v6
+        if: needs.detect-changes.outputs.transport == 'true'
         with:
           name: transport-test-binary
           path: ${{ runner.temp }}/transport-tests
           if-no-files-found: error
           retention-days: 1
+      # Keep the original Rust trigger, even when neither binding is built.
+      # Cargo can reuse build scripts and proc macros for this feature here.
+      - name: Clippy (transport-equivalence feature)
+        if: needs.detect-changes.outputs.rust == 'true'
+        env:
+          RUSTC_WRAPPER: ""
+        run: cargo clippy -p verter_session --tests --features transport-authoritative -- -D warnings
 
   transport-route-equivalence:
     name: Transport route equivalence
-    needs: [detect-changes, wasm-build, build-native-node, transport-test-build]
+    needs: [detect-changes, wasm-build, build-host, transport-test-build]
     if: needs.detect-changes.outputs.transport == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -1979,7 +2039,7 @@ jobs:
   # zed.yml / neovim.yml workflows. Each built `verter-lsp --release` itself,
   # with NO cargo cache and a 3-OS (neovim: 3-OS x 3-version = 9-leg) matrix,
   # so a single `crates/**` push triggered TWELVE uncached release builds of
-  # the server. They now consume ONE shared binary built by `build-editor-lsp`.
+  # the server. They now consume ONE shared binary built by `build-host`.
   #
   # What was dropped as genuinely redundant rather than as lost coverage:
   # `verter-editor-client` is a WORKSPACE member, so its full test suite,
@@ -1988,28 +2048,6 @@ jobs:
   # and are NOT covered anywhere else, so their build/test/clippy/fmt lanes are
   # preserved here in full.
   # ---------------------------------------------------------------------------
-  build-editor-lsp:
-    name: Build editor LSP binary
-    needs: detect-changes
-    if: needs.detect-changes.outputs.editors == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@1.97.1
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          key: build-editor-lsp
-      - name: Build verter-lsp (release)
-        run: cargo build -p verter_lsp --release
-      - uses: actions/upload-artifact@v6
-        with:
-          name: editor-lsp
-          path: target/release/verter-lsp
-          if-no-files-found: error
-          retention-days: 1
-
   # Both extensions have separate manifests. Their WASI checks consume
   # no server binary. Zed requires Preview 2 to avoid a __wasi_init_tp error.
   editor-wasi:
@@ -2044,7 +2082,7 @@ jobs:
   # reuse the same dependencies as the launch plan examples.
   editor-contracts:
     name: Editor contracts (Helix, Lapce, Zed, Neovim)
-    needs: [detect-changes, build-editor-lsp]
+    needs: [detect-changes, build-host]
     if: needs.detect-changes.outputs.editors == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -2490,8 +2528,7 @@ jobs:
       - transport-route-equivalence
       - dx-harness-hermetic
       - build-lsp-debug
-      - build-native-node
-      - build-editor-lsp
+      - build-host
       - editor-wasi
       - editor-contracts
       - jetbrains-plugin
