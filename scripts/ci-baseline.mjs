@@ -43,7 +43,7 @@ const DEFAULT_CORPUS = join(REPO_ROOT, "scripts", "ci-change-corpus", "scenarios
 /** The aggregate job `ci.yml` reports; the fallback when live required contexts are unreadable. */
 const SOURCE_REQUIRED_CHECK = "CI Required";
 /** Runs its proof step and the aggregate even when a landed push reuses a pull request's proof. */
-const LANDED_PROOF_JOBS = new Set(["detect-changes", SOURCE_REQUIRED_CHECK]);
+const LANDED_PROOF_JOBS = new Set(["detect-changes", "TypeScript pin", SOURCE_REQUIRED_CHECK]);
 /** The collection protocol's repetition policy for every available scenario and stream. */
 const REPETITIONS = 5;
 /** Enough for one read's window: the runs API itself stops at 1,000 results. */

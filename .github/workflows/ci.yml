@@ -167,6 +167,24 @@ jobs:
             --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
 
   # ---------------------------------------------------------------------------
+  # Give artifact producers and long Rust builds the first available slots.
+  # Shorter checks follow this tree-wide guard, which runs even on docs-only
+  # changes. CI Required checks its result directly and needs no checkout.
+  typescript-pin:
+    name: TypeScript pin
+    needs: detect-changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: No new TypeScript version reference outside the guard baseline
+        run: node scripts/typescript-pin.mjs --guard
+
+  # ---------------------------------------------------------------------------
   # `dtolnay/rust-toolchain@1.97.1` (not `@stable`) in every job below, and in
   # every other workflow. The version MUST equal `rust-toolchain.toml`'s
   # `channel` — see that file for why the compiler is pinned at all.
@@ -192,7 +210,7 @@ jobs:
 
   proto-fmt:
     name: Proto Generated Format/Freshness
-    needs: detect-changes
+    needs: [detect-changes, typescript-pin]
     if: needs.detect-changes.outputs.proto == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -217,7 +235,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.97.1
         with:
           components: clippy
-          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -227,7 +244,25 @@ jobs:
       # comparison tests themselves run after the native and WASM builds.
       - name: Clippy (transport-equivalence feature)
         run: cargo clippy -p verter_session --tests --features transport-authoritative -- -D warnings
-      # Host Clippy cannot see the wasm32-only bindings.
+
+  # The host cannot see wasm32-only bindings. Keep the Rust trigger even
+  # when no consumer needs a packaged WASM artifact.
+  rust-clippy-wasm:
+    name: Rust Clippy (wasm32)
+    needs: detect-changes
+    if: needs.detect-changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.97.1
+        with:
+          components: clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          key: rust-clippy-wasm
       - name: Clippy (wasm32-unknown-unknown)
         run: cargo clippy --target wasm32-unknown-unknown -p verter_wasm -- -D warnings
       - name: Check the instrumented wasm32 build
@@ -462,7 +497,7 @@ jobs:
   # The full semantic-observe suite runs in nightly.yml.
   rust-observe:
     name: Rust Test (instrumentation smoke)
-    needs: detect-changes
+    needs: [detect-changes, typescript-pin]
     if: needs.detect-changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -694,7 +729,7 @@ jobs:
 
   js-build-test:
     name: JS Build & Test
-    needs: detect-changes
+    needs: [detect-changes, typescript-pin]
     if: needs.detect-changes.outputs.js == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -795,7 +830,7 @@ jobs:
   # Shard 1 fails if its pattern selects nothing.
   sfc-projection:
     name: SFC projection verifiers (${{ matrix.shard }}/2)
-    needs: detect-changes
+    needs: [detect-changes, typescript-pin]
     if: needs.detect-changes.outputs.sfc_projection == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -850,7 +885,7 @@ jobs:
   # Node builtins only: no pnpm install, no build or Git history required.
   architecture-health:
     name: Architecture health contracts
-    needs: detect-changes
+    needs: [detect-changes, typescript-pin]
     if: needs.detect-changes.outputs.arch == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -886,7 +921,7 @@ jobs:
 
   svelte-oracle:
     name: Svelte Oracle (live, feature-gated)
-    needs: detect-changes
+    needs: [detect-changes, typescript-pin]
     if: needs.detect-changes.outputs.svelte_oracle == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -921,7 +956,7 @@ jobs:
 
   svelte-conformance:
     name: Svelte CSS Conformance (manifest + goldens drift)
-    needs: detect-changes
+    needs: [detect-changes, typescript-pin]
     if: needs.detect-changes.outputs.svelte_conformance == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -957,7 +992,7 @@ jobs:
 
   svelte-client-smokes:
     name: Svelte Client Behavioral Smokes
-    needs: detect-changes
+    needs: [detect-changes, typescript-pin]
     if: needs.detect-changes.outputs.svelte_client_smokes == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -985,7 +1020,7 @@ jobs:
   # runner plus the release native build on every compiler change.
   svelte-compiler-benchmark:
     name: Svelte Compiler Benchmark contract
-    needs: detect-changes
+    needs: [detect-changes, typescript-pin]
     # Native owns the benchmark spec, JS checks the goldens, and core runs the
     # manifest assertion. CI Required also requires each selected owner to pass.
     if: >-
@@ -1194,7 +1229,7 @@ jobs:
   # Consumers can start as soon as the package and fixture checks pass.
   wasm-boundary:
     name: WASM JavaScript boundary
-    needs: detect-changes
+    needs: [detect-changes, typescript-pin]
     if: needs.detect-changes.outputs.wasm_artifact == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -1683,7 +1718,7 @@ jobs:
   # execute somewhere. Same dependency-closure gate as `native-test`.
   native-observe-test:
     name: Native Package Tests (instrumentation)
-    needs: detect-changes
+    needs: [detect-changes, typescript-pin]
     if: needs.detect-changes.outputs.native == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -1975,11 +2010,38 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # One job, four editors. Each editor's steps are exactly the four former
-  # jobs' steps under a section marker; what changed is that the checkout,
-  # toolchain, caches, artifact download and fixture install happen once
-  # instead of four times, and the account spends one runner slot instead of
-  # four for roughly five minutes of actual contract work.
+  # Both extensions have separate manifests. Their WASI checks consume
+  # no server binary. Zed requires Preview 2 to avoid a __wasi_init_tp error.
+  editor-wasi:
+    name: Editor WASI (${{ matrix.editor }})
+    needs: [detect-changes, typescript-pin]
+    if: needs.detect-changes.outputs.editors == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - editor: lapce
+            target: wasm32-wasip1
+          - editor: zed
+            target: wasm32-wasip2
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.97.1
+        with:
+          components: clippy
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          key: editor-wasi-${{ matrix.editor }}
+          workspaces: extensions/${{ matrix.editor }} -> target
+      - run: cargo build --manifest-path extensions/${{ matrix.editor }}/Cargo.toml --target ${{ matrix.target }} --release
+      - run: cargo clippy --manifest-path extensions/${{ matrix.editor }}/Cargo.toml --target ${{ matrix.target }} -- -D warnings
+
+  # Share the release server and fixture across all four editors. Host tests
+  # reuse the same dependencies as the launch plan examples.
   editor-contracts:
     name: Editor contracts (Helix, Lapce, Zed, Neovim)
     needs: [detect-changes, build-editor-lsp]
@@ -1990,8 +2052,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.97.1
         with:
-          targets: wasm32-wasip1, wasm32-wasip2
-          components: clippy, rustfmt
+          components: rustfmt
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -2097,41 +2158,24 @@ jobs:
           node scripts/editor-contracts/run-plan-smoke.mjs --plan="$plan" --root="$root"
 
       # ---------------------------------------------------------------- Lapce
-      # extensions/lapce is a SEPARATE cargo manifest, not a workspace member,
-      # so none of the following is covered by rust-test / rust-clippy /
-      # rust-fmt above.
-      - name: Build the volt (wasm32-wasip1)
-        id: lapce-1
-        continue-on-error: true
-        shell: bash
-        run: cargo build --manifest-path extensions/lapce/Cargo.toml --target wasm32-wasip1 --release
-
       - name: Run host-target unit tests (Lapce)
-        id: lapce-2
+        id: lapce-test
         continue-on-error: true
-        if: steps.lapce-1.outcome == 'success'
         shell: bash
         run: cargo test --manifest-path extensions/lapce/Cargo.toml
 
-      - name: Clippy (wasm32-wasip1)
-        id: lapce-3
-        continue-on-error: true
-        if: steps.lapce-2.outcome == 'success'
-        shell: bash
-        run: cargo clippy --manifest-path extensions/lapce/Cargo.toml --target wasm32-wasip1 -- -D warnings
-
       - name: Rustfmt check (Lapce)
-        id: lapce-4
+        id: lapce-fmt
         continue-on-error: true
-        if: steps.lapce-3.outcome == 'success'
+        if: steps.lapce-test.outcome == 'success'
         shell: bash
         working-directory: extensions/lapce
         run: cargo fmt --check
 
       - name: Drive the exact Lapce launch plan over stdio
-        id: lapce-5
+        id: lapce-smoke
         continue-on-error: true
-        if: steps.lapce-4.outcome == 'success'
+        if: steps.lapce-fmt.outcome == 'success'
         shell: bash
         run: |
           set -euo pipefail
@@ -2142,42 +2186,24 @@ jobs:
           node scripts/editor-contracts/run-plan-smoke.mjs --plan="$plan" --root="$root"
 
       # ------------------------------------------------------------------ Zed
-      # extensions/zed is a SEPARATE cargo manifest, not a workspace member, so
-      # none of the following is covered by rust-test / rust-clippy / rust-fmt
-      # above. A wasip1/wasip2 mismatch yields a `__wasi_init_tp` load error in
-      # Zed, which only this build catches.
-      - name: Build the extension (wasm32-wasip2)
-        id: zed-1
-        continue-on-error: true
-        shell: bash
-        run: cargo build --manifest-path extensions/zed/Cargo.toml --target wasm32-wasip2 --release
-
       - name: Run host-target unit tests (Zed)
-        id: zed-2
+        id: zed-test
         continue-on-error: true
-        if: steps.zed-1.outcome == 'success'
         shell: bash
         run: cargo test --manifest-path extensions/zed/Cargo.toml
 
-      - name: Clippy (wasm32-wasip2)
-        id: zed-3
-        continue-on-error: true
-        if: steps.zed-2.outcome == 'success'
-        shell: bash
-        run: cargo clippy --manifest-path extensions/zed/Cargo.toml --target wasm32-wasip2 -- -D warnings
-
       - name: Rustfmt check (Zed)
-        id: zed-4
+        id: zed-fmt
         continue-on-error: true
-        if: steps.zed-3.outcome == 'success'
+        if: steps.zed-test.outcome == 'success'
         shell: bash
         working-directory: extensions/zed
         run: cargo fmt --check
 
       - name: Drive the exact Zed launch plan over stdio
-        id: zed-5
+        id: zed-smoke
         continue-on-error: true
-        if: steps.zed-4.outcome == 'success'
+        if: steps.zed-fmt.outcome == 'success'
         shell: bash
         run: |
           set -euo pipefail
@@ -2296,8 +2322,8 @@ jobs:
         env:
           OUTCOMES: |
             helix=${{ steps.helix-1.outcome }},${{ steps.helix-2.outcome }},${{ steps.helix-3.outcome }},${{ steps.helix-4.outcome }},${{ steps.helix-5.outcome }}
-            lapce=${{ steps.lapce-1.outcome }},${{ steps.lapce-2.outcome }},${{ steps.lapce-3.outcome }},${{ steps.lapce-4.outcome }},${{ steps.lapce-5.outcome }}
-            zed=${{ steps.zed-1.outcome }},${{ steps.zed-2.outcome }},${{ steps.zed-3.outcome }},${{ steps.zed-4.outcome }},${{ steps.zed-5.outcome }}
+            lapce=${{ steps.lapce-test.outcome }},${{ steps.lapce-fmt.outcome }},${{ steps.lapce-smoke.outcome }}
+            zed=${{ steps.zed-test.outcome }},${{ steps.zed-fmt.outcome }},${{ steps.zed-smoke.outcome }}
             neovim=${{ steps.neovim-1.outcome }},${{ steps.neovim-2.outcome }},${{ steps.neovim-3.outcome }},${{ steps.neovim-4.outcome }}
         run: |
           echo "$OUTCOMES"
@@ -2327,7 +2353,7 @@ jobs:
   # ---------------------------------------------------------------------------
   jetbrains-plugin:
     name: JetBrains plugin (pinned WebStorm SDK)
-    needs: [detect-changes]
+    needs: [detect-changes, typescript-pin]
     if: needs.detect-changes.outputs.jetbrains == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -2430,11 +2456,13 @@ jobs:
     timeout-minutes: 5
     needs:
       - detect-changes
+      - typescript-pin
       - release-check
       - release-ide-check
       - rust-fmt
       - proto-fmt
       - rust-clippy
+      - rust-clippy-wasm
       - rust-build-configs
       - rust-test-build
       - rust-test
@@ -2464,21 +2492,11 @@ jobs:
       - build-lsp-debug
       - build-native-node
       - build-editor-lsp
+      - editor-wasi
       - editor-contracts
       - jetbrains-plugin
       - browser-host
     steps:
-      # The TypeScript pin's reference guard scans the whole tree, so a change
-      # to any path can break it, including a Rust-only change that selects no
-      # JS lane. It needs only Node and the checkout, so it runs here, on
-      # every change, rather than behind the JS lane's path gate.
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version-file: .nvmrc
-          package-manager-cache: false
-      - name: No new TypeScript version reference outside the guard baseline
-        run: node scripts/typescript-pin.mjs --guard
       - name: Verify no dependency failed
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
