@@ -19,9 +19,12 @@
 //! identifier appearing in those contexts is description, not live
 //! source.
 //!
-//! Self-exclusion: the first 5 lines of this file contain
-//! `LEGACY_GATE_SELF` so the recursive walk skips this file.
+//! This rule excludes its own basename and generated data only.
 
+use super::production_source::{
+    is_test_file, line_contains_identifier, preprocess, workspace_root, Source,
+};
+use crate::cases::g_misc2::no_carrier_verdict_db as carrier;
 use std::path::{Path, PathBuf};
 
 const RETIRED_SYMBOLS: &[&str] = &[
@@ -528,37 +531,6 @@ const RETIRED_SYMBOLS: &[&str] = &[
 /// its assertions and would otherwise self-trip).
 const SELF_EXCLUDED_FILE_NAMES: &[&str] = &["no_legacy_walker.rs"];
 
-fn workspace_root() -> PathBuf {
-    let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    loop {
-        if p.join("CLAUDE.md").exists() && p.join("crates").exists() {
-            return p;
-        }
-        if !p.pop() {
-            panic!(
-                "unable to locate workspace root from {}",
-                env!("CARGO_MANIFEST_DIR")
-            );
-        }
-    }
-}
-
-/// True for files whose contents are test-only (siblings named
-/// `*_tests.rs` or `tests.rs`, or anything inside a `tests/` segment
-/// of the path). Mirrors the discipline used by
-/// `architecture_guards::*::is_test_file`.
-fn is_test_file(path: &Path) -> bool {
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or_default();
-    if name == "tests.rs" || name.ends_with("_tests.rs") {
-        return true;
-    }
-    path.components()
-        .any(|c| c.as_os_str().to_str() == Some("tests"))
-}
-
 fn is_self_excluded(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
         return false;
@@ -584,234 +556,7 @@ fn is_generated_data_file(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Walk a `crates/*/src/` tree and collect every `.rs` file that is
-/// production source (NOT a test file and NOT self-excluded).
-fn collect_production_rs(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if name == "target" || name == "node_modules" || name == ".git" {
-                continue;
-            }
-            collect_production_rs(&path, out);
-        } else if path.is_file()
-            && path.extension().and_then(|e| e.to_str()) == Some("rs")
-            && !is_test_file(&path)
-            && !is_self_excluded(&path)
-            && !is_generated_data_file(&path)
-        {
-            out.push(path);
-        }
-    }
-}
-
-/// Replace `//` line comments and `/* ... */` block comments with
-/// equivalent-length whitespace, preserving newlines so line numbers
-/// stay stable. Skips comment-like sequences inside regular and raw
-/// string literals so the strip never invalidates real source.
-fn strip_comments(src: &str) -> String {
-    let bytes = src.as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
-    let n = bytes.len();
-    let mut i = 0usize;
-    while i < n {
-        let c = bytes[i];
-        // Raw string: r"..."  /  r#"..."#  /  r##"..."##  ...
-        if c == b'r' {
-            let mut j = i + 1;
-            let mut hashes = 0usize;
-            while j < n && bytes[j] == b'#' {
-                hashes += 1;
-                j += 1;
-            }
-            if j < n && bytes[j] == b'"' {
-                out.extend_from_slice(&bytes[i..=j]);
-                let close: Vec<u8> = std::iter::once(b'"')
-                    .chain(std::iter::repeat_n(b'#', hashes))
-                    .collect();
-                let mut k = j + 1;
-                while k + close.len() <= n {
-                    if &bytes[k..k + close.len()] == close.as_slice() {
-                        out.extend_from_slice(&bytes[(j + 1)..(k + close.len())]);
-                        i = k + close.len();
-                        break;
-                    }
-                    out.push(bytes[k]);
-                    k += 1;
-                }
-                if k + close.len() > n {
-                    out.extend_from_slice(&bytes[(j + 1)..n]);
-                    i = n;
-                }
-                continue;
-            }
-            // Not a raw string — fall through to normal handling.
-        }
-        // Regular string literal "..." (with \"  escape handling)
-        if c == b'"' {
-            out.push(b'"');
-            let mut k = i + 1;
-            while k < n {
-                if bytes[k] == b'\\' && k + 1 < n {
-                    out.push(bytes[k]);
-                    out.push(bytes[k + 1]);
-                    k += 2;
-                    continue;
-                }
-                if bytes[k] == b'"' {
-                    out.push(b'"');
-                    k += 1;
-                    break;
-                }
-                out.push(bytes[k]);
-                k += 1;
-            }
-            i = k;
-            continue;
-        }
-        // Line comment //
-        if c == b'/' && i + 1 < n && bytes[i + 1] == b'/' {
-            let mut k = i;
-            while k < n && bytes[k] != b'\n' {
-                out.push(b' ');
-                k += 1;
-            }
-            i = k;
-            continue;
-        }
-        // Block comment /* ... */ with nesting support.
-        if c == b'/' && i + 1 < n && bytes[i + 1] == b'*' {
-            let mut depth = 1u32;
-            out.push(b' ');
-            out.push(b' ');
-            let mut k = i + 2;
-            while k < n && depth > 0 {
-                if k + 1 < n && bytes[k] == b'/' && bytes[k + 1] == b'*' {
-                    depth += 1;
-                    out.push(b' ');
-                    out.push(b' ');
-                    k += 2;
-                    continue;
-                }
-                if k + 1 < n && bytes[k] == b'*' && bytes[k + 1] == b'/' {
-                    depth -= 1;
-                    out.push(b' ');
-                    out.push(b' ');
-                    k += 2;
-                    continue;
-                }
-                if bytes[k] == b'\n' {
-                    out.push(b'\n');
-                } else {
-                    out.push(b' ');
-                }
-                k += 1;
-            }
-            i = k;
-            continue;
-        }
-        out.push(c);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-/// Replace the body of every `#[cfg(test)] mod NAME { ... }` block
-/// with whitespace (newlines preserved). Inline test modules live
-/// inside production source files but are test-only — guard scans
-/// must NOT classify them as production violations.
-fn strip_inline_test_modules(src: &str) -> String {
-    let bytes = src.as_bytes();
-    let n = bytes.len();
-    let mut out = bytes.to_vec();
-    let needle = b"#[cfg(test)]";
-    let mut i = 0usize;
-    while i + needle.len() <= n {
-        if &bytes[i..i + needle.len()] == needle {
-            let mut j = i + needle.len();
-            // Walk forward until we find `mod ` (allowing intervening
-            // attributes / whitespace within a small budget).
-            let limit = (i + 200).min(n);
-            while j < limit {
-                if j + 4 <= n && &bytes[j..j + 4] == b"mod " {
-                    break;
-                }
-                j += 1;
-            }
-            if j + 4 <= n && &bytes[j..j + 4] == b"mod " {
-                // Find `{` after `mod NAME`. If the next token is
-                // `;` instead, this is an out-of-line module
-                // declaration (`#[cfg(test)] mod NAME;`) which has
-                // no body to strip — let the next iteration advance.
-                let mut k = j + 4;
-                while k < n && bytes[k] != b'{' && bytes[k] != b';' {
-                    k += 1;
-                }
-                if k < n && bytes[k] == b'{' {
-                    let mut depth = 1i32;
-                    let mut m = k + 1;
-                    while m < n && depth > 0 {
-                        match bytes[m] {
-                            b'{' => depth += 1,
-                            b'}' => depth -= 1,
-                            _ => {}
-                        }
-                        m += 1;
-                    }
-                    if m > k + 1 {
-                        for slot in &mut out[(k + 1)..(m - 1)] {
-                            if *slot != b'\n' {
-                                *slot = b' ';
-                            }
-                        }
-                    }
-                    i = m;
-                    continue;
-                }
-            }
-        }
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn preprocess(src: &str) -> String {
-    strip_inline_test_modules(&strip_comments(src))
-}
-
-/// Identifier-boundary matcher: a retired symbol matches ONLY when
-/// its occurrence is bounded by characters that can NOT extend an
-/// identifier (i.e., not [A-Za-z0-9_]). This prevents false
-/// positives like `node_package_backed_object_like_root` matching
-/// the kept `_with_fence` variant
-/// `node_package_backed_object_like_root_with_fence`.
-fn line_contains_identifier(line: &str, ident: &str) -> bool {
-    let bytes = line.as_bytes();
-    let needle = ident.as_bytes();
-    let n = needle.len();
-    if n == 0 || bytes.len() < n {
-        return false;
-    }
-    let is_ident_char = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
-    let mut i = 0usize;
-    while i + n <= bytes.len() {
-        if &bytes[i..i + n] == needle {
-            let before_ok = i == 0 || !is_ident_char(bytes[i - 1]);
-            let after_ok = i + n == bytes.len() || !is_ident_char(bytes[i + n]);
-            if before_ok && after_ok {
-                return true;
-            }
-        }
-        i += 1;
-    }
-    false
-}
-
-/// A single compiled `Regex` matching ANY [`RETIRED_SYMBOLS`] entry as a
+/// A single compiled `Regex` matching any name in either retired-symbol list as a
 /// plain substring. Built ONCE (a compiled automaton — fast even in a
 /// debug build) and used to find candidate lines in ONE linear pass over a
 /// file's processed text, replacing the previous ~150 per-file
@@ -828,6 +573,7 @@ fn retired_symbol_substring_regex() -> &'static regex::Regex {
         // identifier-boundary hits the precise matcher confirms.
         let alternation = RETIRED_SYMBOLS
             .iter()
+            .chain(carrier::RETIRED_SYMBOLS)
             .map(|s| regex::escape(s))
             .collect::<Vec<_>>()
             .join("|");
@@ -837,19 +583,23 @@ fn retired_symbol_substring_regex() -> &'static regex::Regex {
 }
 
 /// Return the (0-based) indices of every line in `processed` that contains
-/// at least one [`RETIRED_SYMBOLS`] substring, found in ONE linear regex
+/// at least one substring from either retired list, found in ONE linear regex
 /// pass. The result is a SUPERSET of the lines that could host a real
 /// identifier-boundary hit; the caller re-checks each with
 /// `line_contains_identifier`. On clean source this returns empty and the
 /// per-symbol check never runs.
 fn candidate_retired_symbol_lines(processed: &str) -> Vec<usize> {
     let re = retired_symbol_substring_regex();
+    let mut matches = re.find_iter(processed).peekable();
+    if matches.peek().is_none() {
+        return Vec::new();
+    }
     // Line-start byte offsets for offset→line mapping by binary search.
     let line_starts: Vec<usize> = std::iter::once(0)
         .chain(processed.match_indices('\n').map(|(i, _)| i + 1))
         .collect();
     let mut out: Vec<usize> = Vec::new();
-    for m in re.find_iter(processed) {
+    for m in matches {
         let li = match line_starts.binary_search(&m.start()) {
             Ok(i) => i,
             Err(i) => i - 1,
@@ -861,85 +611,37 @@ fn candidate_retired_symbol_lines(processed: &str) -> Vec<usize> {
     out
 }
 
-/// Collect every production `.rs` file under `crates/*/src/` plus
-/// the optional self-exclusion list.
-fn collect_production_sources() -> Vec<PathBuf> {
-    let root = workspace_root();
-    let mut files: Vec<PathBuf> = Vec::new();
-    let crates_dir = root.join("crates");
-    let Ok(crates) = std::fs::read_dir(&crates_dir) else {
-        return files;
-    };
-    for entry in crates.flatten() {
-        let crate_dir = entry.path();
-        if !crate_dir.is_dir() {
-            continue;
-        }
-        let src = crate_dir.join("src");
-        if !src.is_dir() {
-            continue;
-        }
-        collect_production_rs(&src, &mut files);
+pub(super) fn check_retired_symbols(path: &Path, src: &Source<'_>, violations: &mut Vec<String>) {
+    if !retired_symbol_substring_regex().is_match(src.raw) {
+        return;
     }
-    files
-}
-
-#[test]
-fn retired_symbols_absent_from_production_source() {
-    let files = collect_production_sources();
-
-    // Read + preprocess each file ONCE, then test every retired symbol
-    // against the cached processed text. (Previously this read+preprocessed
-    // every file once PER symbol — O(symbols × files) — which dominated the
-    // runtime; the inversion is O(files) reads with identical assertions.)
-    let mut hits_by_symbol: std::collections::BTreeMap<&str, Vec<(PathBuf, Vec<usize>)>> =
-        RETIRED_SYMBOLS.iter().map(|s| (*s, Vec::new())).collect();
-    for file in &files {
-        let Ok(text) = std::fs::read_to_string(file) else {
-            continue;
-        };
-        let processed = preprocess(&text);
-        // ONE compiled-automaton pass over the processed text finds every
-        // line that contains ANY retired symbol as a substring (a
-        // superset). Replaces the previous `RETIRED_SYMBOLS.len()`
-        // (~150) per-file `processed.contains(symbol)` whole-text scans —
-        // O(symbols × files) — which dominated the runtime. On clean
-        // source the automaton finds NOTHING and the per-symbol
-        // identifier-boundary check below never runs.
-        let candidate_lines = candidate_retired_symbol_lines(&processed);
-        if candidate_lines.is_empty() {
+    let processed = src.processed();
+    let candidates = candidate_retired_symbol_lines(processed);
+    if candidates.is_empty() {
+        return;
+    }
+    let lines: Vec<_> = processed.lines().collect();
+    for (symbols, excluded) in [
+        (
+            RETIRED_SYMBOLS,
+            is_self_excluded(path) || is_generated_data_file(path),
+        ),
+        (carrier::RETIRED_SYMBOLS, carrier::is_self_excluded(path)),
+    ] {
+        if excluded {
             continue;
         }
-        let plines: Vec<&str> = processed.lines().collect();
-        // Only the (few) candidate lines are re-checked with the
-        // authoritative identifier-boundary matcher (`line_contains_identifier`)
-        // over the full symbol list. Candidate lines are rare (clean source
-        // yields none), so the per-line × per-symbol cost is negligible.
-        for line_idx in candidate_lines {
-            let Some(line) = plines.get(line_idx) else {
-                continue;
-            };
-            for symbol in RETIRED_SYMBOLS {
-                if line_contains_identifier(line, symbol) {
-                    let entry = hits_by_symbol.get_mut(symbol).expect("symbol pre-seeded");
-                    match entry.iter_mut().find(|(p, _)| p == file) {
-                        Some((_, lines)) => lines.push(line_idx + 1),
-                        None => entry.push((file.clone(), vec![line_idx + 1])),
-                    }
+        for &idx in &candidates {
+            for symbol in symbols {
+                if line_contains_identifier(lines[idx], symbol) {
+                    violations.push(format!(
+                        "{}:{} retired symbol `{symbol}` reintroduced in production source",
+                        src.rel,
+                        idx + 1
+                    ));
                 }
             }
         }
-    }
-    for symbol in RETIRED_SYMBOLS {
-        let hits = &hits_by_symbol[symbol];
-        assert!(
-            hits.is_empty(),
-            "retired symbol `{symbol}` reintroduced in production source. \
-             RETIRED_SYMBOLS guards against revival of deleted helpers; \
-             remove the offending site or, if the symbol is legitimately \
-             back in use as a new construct, justify and delete its entry \
-             from RETIRED_SYMBOLS.\nHits:\n{hits:#?}"
-        );
     }
 }
 
@@ -1058,6 +760,32 @@ pub fn live_caller() {\n\
 /// `vec![]` fails the superset assertion.
 #[test]
 fn candidate_retired_symbol_lines_is_a_superset_finder() {
+    // Both names are on the same line. A basename exemption for one rule
+    // must not suppress the other, even in a generated data file.
+    for (name, walker, verdict) in [
+        ("source.rs", true, true),
+        ("no_legacy_walker.rs", false, true),
+        ("entity_table.rs", false, true),
+        ("no_carrier_verdict_db.rs", true, false),
+    ] {
+        let src = Source::new(
+            name,
+            "type Pair = (walker_cycle_key_node, CarrierVerdictDb);",
+        );
+        let mut hits = Vec::new();
+        check_retired_symbols(Path::new(name), &src, &mut hits);
+        assert_eq!(
+            hits.iter().any(|s| s.contains("walker_cycle_key_node")),
+            walker,
+            "{name}"
+        );
+        assert_eq!(
+            hits.iter().any(|s| s.contains("CarrierVerdictDb")),
+            verdict,
+            "{name}"
+        );
+    }
+
     // A retired symbol appears on line 3 (1-based) as live production
     // code; surrounding lines are inert.
     let processed = preprocess(

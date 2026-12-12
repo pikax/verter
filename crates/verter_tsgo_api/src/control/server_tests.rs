@@ -231,18 +231,11 @@ struct Loopback {
 }
 
 fn wire_loopback(nonce: &str) -> Loopback {
-    wire_loopback_cfg(nonce, true)
+    wire_loopback_bounded(nonce, true, CARRIER_SYNC_BARRIER_TIMEOUT)
 }
 
-/// [`wire_loopback`] with an explicit `answer_barrier` knob threaded to the fake
-/// tsgo (see [`spawn_fake_tsgo_cfg`]): `false` leaves the pull-diagnostic sync
-/// barrier unanswered so a carrier open lands as SENT-but-unsynced.
-fn wire_loopback_cfg(nonce: &str, answer_barrier: bool) -> Loopback {
-    wire_loopback_bounded(nonce, answer_barrier, CARRIER_SYNC_BARRIER_TIMEOUT)
-}
-
-/// [`wire_loopback_cfg`] with an explicit sync-barrier bound, so a test of the
-/// unanswered-barrier outcome does not wait out the production bound.
+/// Configure the fake's barrier reply and bound just that wait for timeout tests.
+/// Other operations keep their production deadlines.
 fn wire_loopback_bounded(
     nonce: &str,
     answer_barrier: bool,
@@ -811,7 +804,7 @@ async fn sent_but_unsynced_open_is_retracted_on_session_end() {
     // A fake tsgo that answers `initialize` and RECORDS didOpen/didClose but NEVER answers
     // the sync barrier — the connection stays OPEN (relay alive),
     // so the carrier's sync barrier fails CLOSED via timeout.
-    let mut lb = wire_loopback_cfg("the-nonce", false);
+    let mut lb = wire_loopback_bounded("the-nonce", false, Duration::from_millis(200));
 
     drive_editor_initialize(&mut lb.editor_write, &mut lb.editor_read).await;
     lb.client
@@ -835,19 +828,15 @@ async fn sent_but_unsynced_open_is_retracted_on_session_end() {
     .await
     .expect("carrier_did_open_synced must resolve within the bounded barrier");
     assert!(
-        open.is_err(),
+        matches!(open, Err(crate::error::TsgoApiError::Timeout(_))),
         "the sync barrier must FAIL closed (timeout) for the sent-but-unsynced scenario — \
          got {open:?}"
     );
-    assert!(
-        lb.fake
-            .lock()
-            .unwrap()
-            .opened
-            .iter()
-            .any(|u| u == carrier_uri),
-        "the didOpen must have reached the real tsgo (the overlay is live in its Program)"
-    );
+    // The relay writer may still be queued when the short barrier expires.
+    wait_fake(&lb.fake, "the sent but unsynced didOpen", |state| {
+        state.opened.iter().any(|u| u == carrier_uri)
+    })
+    .await;
     assert!(
         !lb.fake
             .lock()

@@ -39,10 +39,10 @@
 //! `#[cfg(test)]` modules stripped, `LEGACY_GATE_SELF`-marked files
 //! skipped, identifier-boundary token matching.
 
-use std::path::{Path, PathBuf};
-
-/// Files whose head carries `LEGACY_GATE_SELF` are scanner code.
-const SELF_MARKER: &str = "LEGACY_GATE_SELF";
+use super::production_source::{
+    is_test_file, line_contains_identifier, strip_inline_test_modules, Source,
+};
+use std::path::Path;
 
 // ───────────────────────────── allowlists ─────────────────────────────
 
@@ -87,63 +87,35 @@ const TYPED_CARRIER_ALLOWLIST: &[&str] = &[
 
 // ───────────────────────────── the guards ─────────────────────────────
 
-#[test]
-fn carrier_downcast_confined_to_owning_adapter() {
-    // All three policies inspect the same production sources. Keep their path
-    // exceptions independent even when an identifier appears on the same line.
-    let mut violations = Vec::new();
-    let mut raw_violations = Vec::new();
-    let mut typed_violations = Vec::new();
-    let root = workspace_root();
-    for file in collect_production_sources() {
-        let rel = file
-            .strip_prefix(&root)
-            .unwrap_or(&file)
-            .to_string_lossy()
-            .replace('\\', "/");
-        let text =
-            std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("cannot read {rel}: {e}"));
-        if text.lines().take(5).any(|line| line.contains(SELF_MARKER)) {
+pub(super) fn check(src: &Source<'_>, violations: &mut Vec<String>) {
+    // This policy alone blanks string literals. Never use the language
+    // classifier's literal-preserving view for the carrier identifiers.
+    let mut processed = None;
+    for (tokens, allowlist) in [
+        (&["ParsedSfc", "parse_sfc"][..], VUE_BRIDGE_ALLOWLIST),
+        (
+            &["__carrier_downcast_ref", "__carrier_downcast_arc"][..],
+            RAW_DOWNCAST_ALLOWLIST,
+        ),
+        (&["VueParseCarrier"][..], TYPED_CARRIER_ALLOWLIST),
+    ] {
+        if allowlist.iter().any(|prefix| src.rel.starts_with(prefix))
+            || !tokens.iter().any(|token| src.raw.contains(token))
+        {
             continue;
         }
-        let mut processed = None;
-        for (tokens, allowlist, findings) in [
-            (
-                &["ParsedSfc", "parse_sfc"][..],
-                VUE_BRIDGE_ALLOWLIST,
-                &mut violations,
-            ),
-            (
-                &["__carrier_downcast_ref", "__carrier_downcast_arc"][..],
-                RAW_DOWNCAST_ALLOWLIST,
-                &mut raw_violations,
-            ),
-            (
-                &["VueParseCarrier"][..],
-                TYPED_CARRIER_ALLOWLIST,
-                &mut typed_violations,
-            ),
-        ] {
-            // Preprocessing blanks text. It cannot introduce an identifier.
-            if allowlist.iter().any(|prefix| rel.starts_with(prefix))
-                || !tokens.iter().any(|token| text.contains(token))
-            {
-                continue;
-            }
-            let source = processed.get_or_insert_with(|| preprocess(&text));
-            for (idx, line) in source.lines().enumerate() {
-                if let Some(token) = tokens.iter().find(|t| line_contains_identifier(line, t)) {
-                    findings.push(format!("{rel}:{}: {token}: `{}`", idx + 1, line.trim()));
-                }
+        let source = processed.get_or_insert_with(|| preprocess(src.raw));
+        for (idx, line) in source.lines().enumerate() {
+            if let Some(token) = tokens.iter().find(|t| line_contains_identifier(line, t)) {
+                violations.push(format!(
+                    "{}:{}: {token} outside {allowlist:?}: `{}`",
+                    src.rel,
+                    idx + 1,
+                    line.trim()
+                ));
             }
         }
     }
-    assert!(
-        violations.is_empty() && raw_violations.is_empty() && typed_violations.is_empty(),
-        "Vue parse tokens outside the Vue bridge {VUE_BRIDGE_ALLOWLIST:?}: {violations:#?}\n\
-         Raw downcasts outside adapter wrappers {RAW_DOWNCAST_ALLOWLIST:?}: {raw_violations:#?}\n\
-         Typed carrier outside its owner {TYPED_CARRIER_ALLOWLIST:?}: {typed_violations:#?}"
-    );
 }
 
 // ─────────────────── negative self-tests (scanner discipline) ───────────────────
@@ -255,84 +227,6 @@ mod tests {\n\
     assert!(!is_test_file(Path::new("crates/x/src/foo.rs")));
 }
 
-// ─────────── shared scanner helpers (mirrors no_legacy_walker.rs) ───────────
-
-fn workspace_root() -> PathBuf {
-    let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    loop {
-        if p.join("CLAUDE.md").exists() && p.join("crates").exists() {
-            return p;
-        }
-        if !p.pop() {
-            panic!(
-                "unable to locate workspace root from {}",
-                env!("CARGO_MANIFEST_DIR")
-            );
-        }
-    }
-}
-
-/// True for files whose contents are test-only (siblings named
-/// `*_tests.rs` or `tests.rs`, or anything inside a `tests/` segment).
-fn is_test_file(path: &Path) -> bool {
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or_default();
-    if name == "tests.rs" || name.ends_with("_tests.rs") {
-        return true;
-    }
-    path.components()
-        .any(|c| c.as_os_str().to_str() == Some("tests"))
-}
-
-/// Walk a `crates/*/src/` tree and collect every production `.rs` file.
-fn collect_production_rs(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if name == "target" || name == "node_modules" || name == ".git" {
-                continue;
-            }
-            collect_production_rs(&path, out);
-        } else if path.is_file()
-            && path.extension().and_then(|e| e.to_str()) == Some("rs")
-            && !is_test_file(&path)
-        {
-            out.push(path);
-        }
-    }
-}
-
-/// Every production `.rs` file under `crates/*/src/`.
-fn collect_production_sources() -> Vec<PathBuf> {
-    let root = workspace_root();
-    let mut files: Vec<PathBuf> = Vec::new();
-    let crates_dir = root.join("crates");
-    let Ok(crates) = std::fs::read_dir(&crates_dir) else {
-        return files;
-    };
-    for entry in crates.flatten() {
-        let crate_dir = entry.path();
-        if !crate_dir.is_dir() {
-            continue;
-        }
-        let src = crate_dir.join("src");
-        if !src.is_dir() {
-            continue;
-        }
-        collect_production_rs(&src, &mut files);
-    }
-    files
-}
-
-/// Replace `//` / `/* … */` comments AND string-literal contents with
-/// whitespace (newlines preserved). String contents are blanked so a
-/// token inside a trace/format string never counts as production use.
 fn strip_comments_and_strings(src: &str) -> String {
     let bytes = src.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
@@ -436,80 +330,6 @@ fn strip_comments_and_strings(src: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Replace the body of every `#[cfg(test)] mod NAME { ... }` block
-/// with whitespace (newlines preserved).
-fn strip_inline_test_modules(src: &str) -> String {
-    let bytes = src.as_bytes();
-    let n = bytes.len();
-    let mut out = bytes.to_vec();
-    let needle = b"#[cfg(test)]";
-    let mut i = 0usize;
-    while i + needle.len() <= n {
-        if &bytes[i..i + needle.len()] == needle {
-            let mut j = i + needle.len();
-            let limit = (i + 200).min(n);
-            while j < limit {
-                if j + 4 <= n && &bytes[j..j + 4] == b"mod " {
-                    break;
-                }
-                j += 1;
-            }
-            if j + 4 <= n && &bytes[j..j + 4] == b"mod " {
-                let mut k = j + 4;
-                while k < n && bytes[k] != b'{' && bytes[k] != b';' {
-                    k += 1;
-                }
-                if k < n && bytes[k] == b'{' {
-                    let mut depth = 1i32;
-                    let mut m = k + 1;
-                    while m < n && depth > 0 {
-                        match bytes[m] {
-                            b'{' => depth += 1,
-                            b'}' => depth -= 1,
-                            _ => {}
-                        }
-                        m += 1;
-                    }
-                    if m > k + 1 {
-                        for slot in &mut out[(k + 1)..(m - 1)] {
-                            if *slot != b'\n' {
-                                *slot = b' ';
-                            }
-                        }
-                    }
-                    i = m;
-                    continue;
-                }
-            }
-        }
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 fn preprocess(src: &str) -> String {
     strip_inline_test_modules(&strip_comments_and_strings(src))
-}
-
-/// Identifier-boundary matcher (mirrors `no_legacy_walker.rs`).
-fn line_contains_identifier(line: &str, ident: &str) -> bool {
-    let bytes = line.as_bytes();
-    let needle = ident.as_bytes();
-    let n = needle.len();
-    if n == 0 || bytes.len() < n {
-        return false;
-    }
-    let is_ident_char = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
-    let mut i = 0usize;
-    while i + n <= bytes.len() {
-        if &bytes[i..i + n] == needle {
-            let before_ok = i == 0 || !is_ident_char(bytes[i - 1]);
-            let after_ok = i + n == bytes.len() || !is_ident_char(bytes[i + n]);
-            if before_ok && after_ok {
-                return true;
-            }
-        }
-        i += 1;
-    }
-    false
 }

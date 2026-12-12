@@ -164,6 +164,14 @@ retain each rule's path scope, integrity checks, and discriminating fixtures.
 Nextest isolates tests in separate processes, so a once-cell alone does not
 share a scan between nextest tests: the cold scan must also be efficient.
 
+The session language, dialect, carrier and retired-symbol checks share the
+walk in `tests/cases/g_misc0/production_source.rs`. Each file is read once.
+The carrier confinement rule blanks string literals separately because the
+classification rules check those literals. Keep each rule's path and marker
+exceptions local. The coordinator checks use a separate pass over LSP sources
+with their own test-file exclusions. The reprinter fixture test checks the
+predicates, and its companion live-tree test owns the repository scan.
+
 The observation-feature guard resolves each production root and dev closure
 independently for host and wasm targets. Cargo remains the activation authority;
 metadata declarations only bound which seed activations can affect those
