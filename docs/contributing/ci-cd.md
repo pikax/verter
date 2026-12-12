@@ -47,6 +47,15 @@ space with the test builds. A single requested product builds alone.
 Pushes and release rehearsals build the two products independently
 to preserve their separate feature sets.
 
+A full ordinary PR starts with 18 jobs eligible after change detection.
+This keeps the Rust archive, WASM, host and debug LSP builds in the first
+group on a pool of 20 runners. The four compiler contract groups, Rust and
+WASM instrumentation, architecture checks, Svelte oracle and JetBrains
+wait for the short JS checks and editor integration build. These dependencies
+only order the queue. Each deferred job uses its own change selector after
+successful change detection, even if either short job failed or was skipped.
+CI Required still checks the outcomes of every job.
+
 On ordinary PRs the optimized host and WASM artifacts use the release profile
 with optimization level 1, 16 codegen units and LTO off. This preserves
 release-mode assertion and overflow settings. Those checks cannot catch

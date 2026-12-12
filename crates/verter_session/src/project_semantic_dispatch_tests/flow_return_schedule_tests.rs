@@ -533,7 +533,7 @@ fn assert_module_chain_work_per_module(per_module: usize, lengths: [usize; 3]) {
 /// the chain, which shows at these lengths already (with the read disabled,
 /// 25 modules cost about eleven times what they cost with it). A chain past
 /// the checker's instantiation depth of 100 is held by
-/// [`a_generic_chain_across_101_modules_answers_without_a_refusal`].
+/// the cold read in [`an_edit_in_the_middle_of_a_101_module_chain_reaches_the_top`].
 #[test]
 fn a_generic_chain_across_modules_costs_the_same_work_per_module_to_25_modules() {
     on_stack(8 << 20, || {
@@ -575,18 +575,6 @@ fn a_module_chain_answers_alike_with_kept_or_fresh_type_route_lanes() {
     assert_eq!(kept, run(false));
 }
 
-/// A generic chain across 101 modules answers the checker's value: the gate
-/// version of the 201-module chain in the nightly scale tier. Like it, the
-/// chain is past the checker's instantiation depth of 100 and answers under
-/// the production work budget.
-///
-/// Oracle: as for [`a_generic_chain_across_201_modules_answers_without_a_refusal`].
-#[test]
-fn a_generic_chain_across_101_modules_answers_without_a_refusal() {
-    let (outcome, _) = on_stack(8 << 20, || module_chain_work(101));
-    assert_tagged_value(&outcome, &[number(), string()]);
-}
-
 /// The witness of a generic module chain `levels` modules long, before and
 /// after its middle module `m(levels / 2)` is edited to wrap its callee's
 /// return: `{ inner: c(k-1)(x), depth: k as const }`.
@@ -620,8 +608,9 @@ fn module_chain_across_a_middle_edit(levels: usize) -> (Outcome, Outcome) {
     (before, witness(&host))
 }
 
-/// An edit to the middle module of a 101-module chain reaches the top: the
-/// gate version of the 201-module test in the nightly scale tier. Like it,
+/// The cold witness must first give the checker's tagged value under the
+/// production work budget, then reflect an edit to the middle module.
+/// This covers both 201-module tests in the nightly scale tier. Like them,
 /// the chain is past the checker's instantiation depth of 100, and the fifty
 /// modules above the edit reach past the connected query depth a stale
 /// candidate used to answer within; counting a stale candidate as answered,

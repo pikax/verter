@@ -109,17 +109,9 @@ fn named_chain_answers(
 
 #[test]
 fn indexed_paths_past_native_query_depth_answer_cold_and_warm() {
-    indexed_path_answers(23);
-}
-
-#[test]
-fn indexed_paths_past_native_query_depth_answer_cold_and_warm_control_22() {
-    indexed_path_answers(22);
-}
-
-#[test]
-fn indexed_paths_past_native_query_depth_answer_cold_and_warm_50() {
-    indexed_path_answers(50);
+    for depth in [22, 23, 50] {
+        indexed_path_answers(depth);
+    }
 }
 
 #[test]
@@ -128,12 +120,12 @@ fn indexed_paths_past_native_query_depth_answer_cold_and_warm_200() {
 }
 
 fn indexed_path_answers(depth: usize) {
-    fn assert_leaf(answer: &verter_type_expr::TypeExpr) {
+    let assert_leaf = |answer: &verter_type_expr::TypeExpr| {
         assert!(
             matches!(answer, verter_type_expr::TypeExpr::Literal(verter_type_expr::LiteralValue::String(value)) if value == "leaf"),
-            "{answer:?}"
+            "depth {depth}: {answer:?}"
         );
-    }
+    };
     let mut source = String::from("type __BenchInit = 0;\n");
     for level in 0..depth {
         let value = if level + 1 == depth {
@@ -166,79 +158,42 @@ fn indexed_path_answers(depth: usize) {
 
 #[test]
 fn typeof_import_chains_past_native_query_depth_answer_cold_and_warm() {
-    import_chain_displays(50);
-    import_chain_named_answers(50, ImportChainKind::Direct);
+    for depth in [22, 50] {
+        import_chain_answers(depth, ImportChainKind::Direct);
+    }
 }
 
 #[test]
-fn typeof_import_chains_past_native_query_depth_answer_cold_and_warm_control_22() {
-    import_chain_displays(22);
-    import_chain_named_answers(22, ImportChainKind::Direct);
+fn typeof_import_chains_200_deep_answer_cold_and_warm() {
+    import_chain_answers(200, ImportChainKind::Direct);
 }
 
 #[test]
-fn typeof_import_chains_past_native_query_depth_answer_cold_and_warm_200_display() {
-    import_chain_displays(200);
+fn namespace_import_chains_answer_cold_and_warm() {
+    for depth in [1, 23, 50] {
+        import_chain_answers(depth, ImportChainKind::NamespaceReexport);
+    }
 }
 
 #[test]
-fn typeof_import_chains_past_native_query_depth_answer_cold_and_warm_200_named() {
-    import_chain_named_answers(200, ImportChainKind::Direct);
+fn declared_namespace_import_chains_answer_cold_and_warm() {
+    for depth in [1, 23] {
+        import_chain_answers(depth, ImportChainKind::DeclaredNamespace);
+    }
+    import_chain_answers(23, ImportChainKind::NamedDeclaredNamespace);
+    import_chain_answers(23, ImportChainKind::IndexedDeclaredNamespace);
 }
 
 #[test]
-fn namespace_import_chains_answer_cold_and_warm_control_1() {
-    import_chain_named_answers(1, ImportChainKind::NamespaceReexport);
+fn indexed_namespace_import_chains_answer_cold_and_warm() {
+    for depth in [1, 23] {
+        import_chain_answers(depth, ImportChainKind::IndexedNamespaceReexport);
+        import_chain_answers(depth, ImportChainKind::AliasedIndexedNamespaceReexport);
+    }
+    import_chain_answers(23, ImportChainKind::ComputedIndexedNamespaceReexport);
 }
 
-#[test]
-fn namespace_import_chains_answer_cold_and_warm_23() {
-    import_chain_named_answers(23, ImportChainKind::NamespaceReexport);
-}
-
-#[test]
-fn namespace_import_chains_answer_cold_and_warm_50() {
-    import_chain_named_answers(50, ImportChainKind::NamespaceReexport);
-}
-
-#[test]
-fn declared_namespace_import_chains_answer_cold_and_warm_control_1() {
-    import_chain_named_answers(1, ImportChainKind::DeclaredNamespace);
-}
-
-#[test]
-fn declared_namespace_import_chains_answer_cold_and_warm_23() {
-    import_chain_named_answers(23, ImportChainKind::DeclaredNamespace);
-}
-
-#[test]
-fn indexed_namespace_import_chains_answer_cold_and_warm_control_1() {
-    import_chain_named_answers(1, ImportChainKind::IndexedNamespaceReexport);
-    import_chain_named_answers(1, ImportChainKind::AliasedIndexedNamespaceReexport);
-}
-
-#[test]
-fn indexed_namespace_import_chains_answer_cold_and_warm_23() {
-    import_chain_named_answers(23, ImportChainKind::IndexedNamespaceReexport);
-    import_chain_named_answers(23, ImportChainKind::AliasedIndexedNamespaceReexport);
-}
-
-#[test]
-fn declared_namespace_named_import_chains_answer_cold_and_warm_23() {
-    import_chain_named_answers(23, ImportChainKind::NamedDeclaredNamespace);
-}
-
-#[test]
-fn indexed_declared_namespace_import_chains_answer_cold_and_warm_23() {
-    import_chain_named_answers(23, ImportChainKind::IndexedDeclaredNamespace);
-}
-
-#[test]
-fn computed_indexed_namespace_import_chains_answer_cold_and_warm_23() {
-    import_chain_named_answers(23, ImportChainKind::ComputedIndexedNamespaceReexport);
-}
-
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum ImportChainKind {
     Direct,
     NamespaceReexport,
@@ -315,34 +270,11 @@ fn import_chain_files(depth: usize, kind: ImportChainKind) -> Vec<(String, Strin
     files
 }
 
-fn import_chain_displays(depth: usize) {
+/// Generate each chain once. Display and named projection each start on
+/// their own fresh host and repeat the demand there for the warm answer.
+fn import_chain_answers(depth: usize, kind: ImportChainKind) {
     use super::checker_probe_lane_tests::{probe_host, with_probe_on_host};
     use crate::u6_flow_shape_corpus_tests::u6_flow_expect_tests::render_node;
-    let files = import_chain_files(depth, ImportChainKind::Direct);
-    let files: Vec<_> = files
-        .iter()
-        .map(|(name, text)| (name.as_str(), text.as_str()))
-        .collect();
-    let project = ProbeProject {
-        files: &files,
-        ..Default::default()
-    };
-    let host = probe_host(project);
-    let probe = format!("typeof import('./m{depth}').value");
-    let displays = [(); 2].map(|()| {
-        with_probe_on_host(
-            &host,
-            project,
-            "type __BenchInit = 0;",
-            &probe,
-            |dispatch, node| render_node(dispatch, node, 0),
-        )
-    });
-    assert_eq!(displays, ["{ deep: 1 }", "{ deep: 1 }"], "depth {depth}");
-}
-
-fn import_chain_named_answers(depth: usize, kind: ImportChainKind) {
-    use super::checker_probe_lane_tests::probe_host;
     let files = import_chain_files(depth, kind);
     let files: Vec<_> = files
         .iter()
@@ -353,25 +285,43 @@ fn import_chain_named_answers(depth: usize, kind: ImportChainKind) {
         ..Default::default()
     };
     let probe = format!("typeof import('./m{depth}').value");
+    if matches!(kind, ImportChainKind::Direct) {
+        let host = probe_host(project);
+        let displays = [(); 2].map(|()| {
+            with_probe_on_host(
+                &host,
+                project,
+                "type __BenchInit = 0;",
+                &probe,
+                |dispatch, node| render_node(dispatch, node, 0),
+            )
+        });
+        assert_eq!(displays, ["{ deep: 1 }", "{ deep: 1 }"], "depth {depth}");
+    }
     named_chain_answers(
         &probe_host(project),
         "type __BenchInit = 0;",
         &probe,
         |answer| {
             let verter_type_expr::TypeExpr::Object(object) = answer else {
-                panic!("{answer:?}")
+                panic!("{kind:?} at depth {depth}: {answer:?}")
             };
             let [verter_type_expr::ObjectMember::Property(property)] = object.properties.as_slice()
             else {
-                panic!("{object:?}")
+                panic!("{kind:?} at depth {depth}: {object:?}")
             };
             assert!(
-                matches!(&property.key, verter_type_expr::AuthoredPropertyKey::String(name) if name.as_ref() == "deep")
+                matches!(&property.key, verter_type_expr::AuthoredPropertyKey::String(name) if name.as_ref() == "deep"),
+                "{kind:?} at depth {depth}: {property:?}"
             );
             assert!(
-                matches!(&property.ty, verter_type_expr::TypeExpr::Literal(verter_type_expr::LiteralValue::Number(value)) if *value == 1.0)
+                matches!(&property.ty, verter_type_expr::TypeExpr::Literal(verter_type_expr::LiteralValue::Number(value)) if *value == 1.0),
+                "{kind:?} at depth {depth}: {property:?}"
             );
-            assert!(!property.optional && !property.readonly);
+            assert!(
+                !property.optional && !property.readonly,
+                "{kind:?} at depth {depth}: {property:?}"
+            );
         },
     );
 }
@@ -399,8 +349,8 @@ fn applied_imported_typeof_keeps_type_arguments_in_the_callers_scope() {
     );
 }
 
-/// Alias chains of 200 and 500 aliases evaluate cold, to the checker's
-/// answer, on the small stack. Each alias's instantiation needs the next
+/// The 500-alias chain evaluates cold on the small stack. The 200-alias
+/// test below checks both cold rows and warm replay. Each alias needs the next
 /// one from the runtime instead of opening it one native query deeper, so
 /// the chain is bounded neither by the stack nor by the nested-query depth
 /// that bounds native re-entry (a chain of 23 used to exceed it).
@@ -409,17 +359,11 @@ fn applied_imported_typeof_keeps_type_arguments_in_the_callers_scope() {
 /// at 50, 200 and 500 aliases: no TS2589; under `strictNullChecks`
 /// `typeof c` is `"ok" | undefined` and `gj` returns `"ok" | undefined`.
 #[test]
-fn alias_chains_up_to_500_long_answer_cold_on_a_small_stack() {
+fn alias_chains_500_long_answer_cold_on_a_small_stack() {
     in_a_fresh_process(test_path!(), || {
-        for (length, rows) in [(200, ALIAS_CHAIN_ROWS), (500, &ALIAS_CHAIN_ROWS[..1])] {
-            let mismatches =
-                on_a_small_stack(move || evaluated_mismatches(&alias_chain(length), rows));
-            assert_eq!(
-                mismatches,
-                Vec::<String>::new(),
-                "a chain of {length} aliases"
-            );
-        }
+        let mismatches =
+            on_a_small_stack(|| evaluated_mismatches(&alias_chain(500), &ALIAS_CHAIN_ROWS[..1]));
+        assert_eq!(mismatches, Vec::<String>::new(), "a chain of 500 aliases");
     });
 }
 

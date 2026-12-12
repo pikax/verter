@@ -180,6 +180,11 @@ jobs:
   # would install `targets:`/`components:` onto a toolchain the build never
   # uses, and `cargo build --target <t>` would fail on missing `std`.
   # ---------------------------------------------------------------------------
+  # A full PR used to release 27 jobs into roughly 20 runner slots at
+  # once. Start the artifact producers and long checks first. Nine
+  # independent checks wait for the two short setup jobs (js-checks and
+  # build-vscode-e2e). Their !cancelled() conditions keep their own gates
+  # active even if either setup job fails or is skipped on a narrow PR.
   js-checks:
     name: Proto and Svelte client checks
     needs: detect-changes
@@ -488,8 +493,10 @@ jobs:
   # The full semantic-observe suite runs in nightly.yml.
   rust-observe:
     name: Rust Test (instrumentation smoke)
-    needs: detect-changes
-    if: needs.detect-changes.outputs.rust == 'true'
+    needs: [detect-changes, js-checks, build-vscode-e2e]
+    if: >-
+      !cancelled() && needs.detect-changes.result == 'success' &&
+      needs.detect-changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -574,8 +581,10 @@ jobs:
   # execution outside the nextest inventory.
   compiler-contracts:
     name: Compiler Contracts (${{ matrix.group }})
-    needs: detect-changes
-    if: needs.detect-changes.outputs.compiler_contracts == 'true'
+    needs: [detect-changes, js-checks, build-vscode-e2e]
+    if: >-
+      !cancelled() && needs.detect-changes.result == 'success' &&
+      needs.detect-changes.outputs.compiler_contracts == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 95
     strategy:
@@ -881,8 +890,10 @@ jobs:
   # Node builtins only: no pnpm install, no build or Git history required.
   architecture-health:
     name: Architecture health contracts
-    needs: detect-changes
-    if: needs.detect-changes.outputs.arch == 'true'
+    needs: [detect-changes, js-checks, build-vscode-e2e]
+    if: >-
+      !cancelled() && needs.detect-changes.result == 'success' &&
+      needs.detect-changes.outputs.arch == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -917,8 +928,10 @@ jobs:
 
   svelte-oracle:
     name: Svelte Oracle (live, feature-gated)
-    needs: detect-changes
-    if: needs.detect-changes.outputs.svelte_oracle == 'true'
+    needs: [detect-changes, js-checks, build-vscode-e2e]
+    if: >-
+      !cancelled() && needs.detect-changes.result == 'success' &&
+      needs.detect-changes.outputs.svelte_oracle == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -1193,8 +1206,10 @@ jobs:
   # unavailable-capture cases).
   wasm-observe-test:
     name: WASM Package Tests (instrumentation)
-    needs: detect-changes
-    if: needs.detect-changes.outputs.wasm == 'true'
+    needs: [detect-changes, js-checks, build-vscode-e2e]
+    if: >-
+      !cancelled() && needs.detect-changes.result == 'success' &&
+      needs.detect-changes.outputs.wasm == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -2292,8 +2307,10 @@ jobs:
   # ---------------------------------------------------------------------------
   jetbrains-plugin:
     name: JetBrains plugin (pinned WebStorm SDK)
-    needs: detect-changes
-    if: needs.detect-changes.outputs.jetbrains == 'true'
+    needs: [detect-changes, js-checks, build-vscode-e2e]
+    if: >-
+      !cancelled() && needs.detect-changes.result == 'success' &&
+      needs.detect-changes.outputs.jetbrains == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
