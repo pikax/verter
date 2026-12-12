@@ -510,20 +510,23 @@ describe("CI Rust path eligibility", () => {
       'SCCACHE_GHA_VERSION: "verter-rust-test-v1"',
     );
     expect(build, "the archive build must use the repository's telemetry wrapper").toContain(
-      "node scripts/run-cached.mjs -- 'node scripts/compile-fixture-artifacts.mjs archive --workspace --archive-file artifacts/rust-nextest-archive.tar.zst'",
+      "node scripts/run-cached.mjs -- 'node scripts/compile-fixture-artifacts.mjs archive --workspace --strip-symbols --archive-file artifacts/rust-nextest-archive.tar.zst'",
     );
     expect(build, "act must bypass the unavailable GHA cache service").toMatch(
-      /if \[ "\$\{ACT:-\}" = "true" \]; then\s+node scripts\/compile-fixture-artifacts\.mjs archive --workspace --archive-file artifacts\/rust-nextest-archive\.tar\.zst\s+else\s+node scripts\/run-cached\.mjs --/,
+      /if \[ "\$\{ACT:-\}" = "true" \]; then\s+node scripts\/compile-fixture-artifacts\.mjs archive --workspace --strip-symbols --archive-file artifacts\/rust-nextest-archive\.tar\.zst\s+else\s+node scripts\/run-cached\.mjs --/,
     );
     expect(build, "the archive must be verified before it is uploaded").toContain(
       "node scripts/provider-ci.mjs verify --archive-file",
     );
-    expect(
-      build,
-      "the archive producer must install pnpm before setup-node enables its cache",
-    ).toMatch(/pnpm\/action-setup@v6[\s\S]*actions\/setup-node@v5/);
+    expect(build, "the Node-only producer must disable package manager caching").toMatch(
+      /actions\/setup-node@v5\s+with:\s+node-version-file: \.nvmrc\s+package-manager-cache: false\b/,
+    );
+    expect(build).not.toContain("pnpm/action-setup");
 
     const core = workflowJobs(ci).get("rust-test") ?? "";
+    expect(core, "the archive consumers need pnpm before setup-node enables its cache").toMatch(
+      /pnpm\/action-setup@v6[\s\S]*actions\/setup-node@v5\s+with:\s+node-version-file: \.nvmrc\s+cache: pnpm\b/,
+    );
     expect(core, "the core lane must consume the shared archive").toContain(
       "nextest_argv=(nextest run --archive-file artifacts/rust-nextest-archive.tar.zst",
     );

@@ -529,7 +529,9 @@ skip or freshness tolerance in the core gate.
 The archive, tsgo, transport and nightly scale builds share an sccache
 namespace for compatible compilation units. Their CI test profiles retain
 debug assertions and overflow checks but omit line tables. The CI core archive
-also strips native symbols at link time. Test names and assertions remain,
+also passes `--strip-symbols` to the archive builder. It sets Cargo's
+`profile.test.strip` on the command line so unrelated dependency cache keys
+stay shared. Test names and assertions remain,
 but native backtraces may lack function names. The scale build
 can populate the default-branch cache even when a merge reuses PR results.
 The transport job compiles its feature-specific test executable alongside

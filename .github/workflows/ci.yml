@@ -343,7 +343,6 @@ jobs:
       # Link the archive binaries without native symbol tables. This reduces
       # backtrace detail, but keeps test names, assertions and overflow checks.
       CARGO_PROFILE_TEST_DEBUG: "0"
-      CARGO_PROFILE_TEST_STRIP: "symbols"
       # Use the same namespace as providers, transport and the nightly
       # workspace build. sccache keys each compilation by its actual inputs.
       SCCACHE_GHA_ENABLED: "true"
@@ -380,9 +379,9 @@ jobs:
           # act has no GitHub Actions cache service. Compile the same archive
           # directly there; GitHub keeps the telemetry-enforced sccache path.
           if [ "${ACT:-}" = "true" ]; then
-            node scripts/compile-fixture-artifacts.mjs archive --workspace --archive-file artifacts/rust-nextest-archive.tar.zst
+            node scripts/compile-fixture-artifacts.mjs archive --workspace --strip-symbols --archive-file artifacts/rust-nextest-archive.tar.zst
           else
-            node scripts/run-cached.mjs -- 'node scripts/compile-fixture-artifacts.mjs archive --workspace --archive-file artifacts/rust-nextest-archive.tar.zst'
+            node scripts/run-cached.mjs -- 'node scripts/compile-fixture-artifacts.mjs archive --workspace --strip-symbols --archive-file artifacts/rust-nextest-archive.tar.zst'
           fi
       # Fail closed before upload if a selector has gone stale, overlaps another
       # lane, or would leave a provider lane empty. The script bounds the

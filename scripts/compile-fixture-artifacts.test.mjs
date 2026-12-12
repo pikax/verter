@@ -7,9 +7,29 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { fixtureBuildArgs, stageFixtureArtifacts } from "./compile-fixture-artifacts.mjs";
+import {
+  fixtureBuildArgs,
+  fixtureArchiveArgs,
+  stageFixtureArtifacts,
+} from "./compile-fixture-artifacts.mjs";
 
 test("archive-only options never reach the build/list phase", () => {
+  const options = [
+    "--workspace",
+    "--strip-symbols",
+    "--archive-file",
+    "tests.tar.zst",
+    "--timings",
+  ];
+  const strip = ["--config", 'profile.test.strip="symbols"'];
+  assert.deepEqual(fixtureBuildArgs(options), ["--workspace", ...strip, "--timings"]);
+  assert.deepEqual(fixtureArchiveArgs(options), [
+    "--workspace",
+    ...strip,
+    "--archive-file",
+    "tests.tar.zst",
+  ]);
+  assert.deepEqual(fixtureArchiveArgs(["--workspace"]), ["--workspace"]);
   for (const archiveArgs of [
     ["--archive-file", "bundle.tar.zst", "--archive-format", "tar-zst", "--zstd-level", "3"],
     ["--archive-file=bundle.tar.zst", "--archive-format=tar-zst", "--zstd-level=3"],

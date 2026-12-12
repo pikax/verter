@@ -14,6 +14,19 @@ import { pathToFileURL } from "node:url";
 
 const EXTERNS = ["verter_semantic", "verter_session_query", "verter_macro_dto"];
 
+// Passing CARGO_PROFILE_TEST_STRIP through the environment changes sccache
+// keys even for dependencies whose rustc arguments stay identical. Give
+// both nextest invocations the same Cargo option so the archive stays fresh.
+function profileArgs(args) {
+  return args.flatMap((arg) =>
+    arg === "--strip-symbols" ? ["--config", 'profile.test.strip="symbols"'] : [arg],
+  );
+}
+
+export function fixtureArchiveArgs(args) {
+  return profileArgs(args.filter((arg) => arg !== "--timings"));
+}
+
 export function fixtureBuildArgs(args) {
   const buildArgs = [];
   for (let index = 0; index < args.length; index++) {
@@ -22,7 +35,7 @@ export function fixtureBuildArgs(args) {
       if (args[index] === option) index++;
     } else buildArgs.push(args[index]);
   }
-  return buildArgs;
+  return profileArgs(buildArgs);
 }
 
 function fileDigest(path) {
@@ -190,7 +203,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const [mode, ...args] = process.argv.slice(2);
     if (mode !== "archive" && mode !== "prepare") {
       throw new Error(
-        "usage: compile-fixture-artifacts.mjs archive|prepare [nextest build options]",
+        "usage: compile-fixture-artifacts.mjs archive|prepare [--strip-symbols] [nextest build options]",
       );
     }
     const buildArgs = fixtureBuildArgs(args);
@@ -220,7 +233,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     // A default workspace archive and Cargo metadata resolve the same feature
     // set. Custom selectors and features, and local prepare-only runs, keep
     // the complete artifact stream instead of inferring a different graph.
-    const options = buildArgs.filter((arg) => arg !== "--timings");
+    const options = fixtureBuildArgs(
+      args.filter((arg) => arg !== "--timings" && arg !== "--strip-symbols"),
+    );
     const workspace = options.length === 1 && options[0] === "--workspace";
     const nodes =
       mode === "archive" && workspace
@@ -231,8 +246,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (bundle) process.stderr.write(`Compile fixture metadata: ${bundle}\n`);
     // The list built the test universe. This second Cargo invocation checks
     // freshness and archives it without compiling another dependency graph.
-    if (mode === "archive")
-      runCargo(["nextest", "archive", ...args.filter((arg) => arg !== "--timings")]);
+    if (mode === "archive") runCargo(["nextest", "archive", ...fixtureArchiveArgs(args)]);
   } catch (error) {
     process.stderr.write(`${error.stack}\n`);
     process.exitCode = error.exitCode ?? 1;
