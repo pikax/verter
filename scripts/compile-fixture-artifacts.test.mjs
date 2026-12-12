@@ -80,7 +80,42 @@ for (const format of ["rmeta", "rlib", "both"]) {
         executable: binary,
       });
       artifacts.push({ "rust-build-meta": { "target-directory": root } });
-      const bundle = stageFixtureArtifacts(artifacts);
+      // The unrelated package shares the allocator's target name. Only its
+      // Cargo package ID distinguishes it from the transitive dependency.
+      for (const artifact of artifacts) {
+        if (artifact.target) artifact.package_id = artifact.target.name;
+      }
+      const unrelated = join(deps, "liboxc_allocator-unrelated.rmeta");
+      writeFileSync(unrelated, "outside the fixture closure");
+      const allocator = artifacts.find((artifact) => artifact.package_id === "oxc_allocator");
+      const other = join(root, "unrelated");
+      mkdirSync(other);
+      writeFileSync(join(other, "convert.rs"), "wrong version");
+      artifacts.splice(artifacts.indexOf(allocator), 0, {
+        ...allocator,
+        package_id: "unrelated",
+        target: { ...allocator.target, src_path: join(other, "lib.rs") },
+        filenames: [unrelated],
+      });
+      const nodes = [
+        { id: "verter_semantic", dependencies: ["verter_session_query"] },
+        { id: "verter_session_query", dependencies: ["oxc_allocator"] },
+        { id: "oxc_allocator", dependencies: ["fixture_macro"] },
+        { id: "fixture_macro", dependencies: [] },
+        { id: "verter_macro_dto", dependencies: [] },
+        { id: "unrelated", dependencies: [] },
+      ];
+      const bundle = stageFixtureArtifacts(artifacts, nodes);
+      assert.throws(() => readFileSync(join(bundle, "liboxc_allocator-unrelated.rmeta")), /ENOENT/);
+      assert.equal(readFileSync(join(bundle, "allocator-convert.rs"), "utf8"), "allocator source");
+      assert.throws(
+        () =>
+          stageFixtureArtifacts(
+            artifacts,
+            nodes.filter(({ id }) => id !== "fixture_macro"),
+          ),
+        /fixture_macro/,
+      );
       assert.equal(bundle, join(root, "compile-fixtures"));
       const manifest = JSON.parse(readFileSync(join(bundle, "manifest.json"), "utf8"));
       assert.deepEqual(manifest.tests, ["debug/deps/main-current"]);

@@ -1218,7 +1218,17 @@ fn code_only(source: &str) -> Vec<u8> {
 struct GuardFile {
     path: std::path::PathBuf,
     source: String,
-    code: Vec<u8>,
+    code: String,
+}
+
+impl GuardFile {
+    fn new(path: std::path::PathBuf, source: String) -> Self {
+        let mut code = String::from_utf8_lossy(&code_only(&source)).into_owned();
+        if let Some(end) = code.find("#[cfg(test)]\nmod ") {
+            code.truncate(end);
+        }
+        Self { path, source, code }
+    }
 }
 
 /// Whether the code at `at` in `files[file]` runs contained: inside a
@@ -1231,7 +1241,7 @@ struct GuardFile {
 /// holds the helpers being traced, so a recursive helper is not assumed to
 /// contain itself.
 fn contained(files: &[GuardFile], file: usize, at: usize, callers: &mut Vec<String>) -> bool {
-    let code = &files[file].code;
+    let code = files[file].code.as_bytes();
     let (mut parens, mut braces) = (0usize, 0usize);
     let mut i = at;
     while i > 0 {
@@ -1275,10 +1285,7 @@ fn contained(files: &[GuardFile], file: usize, at: usize, callers: &mut Vec<Stri
                     }
                     callers.push(name.to_string());
                     // A private helper is called only from its own file.
-                    let calls: Vec<(usize, usize)> = calls_of(files, name)
-                        .into_iter()
-                        .filter(|&(caller, _)| public || caller == file)
-                        .collect();
+                    let calls = calls_of(files, name, (!public).then_some(file));
                     let contained = !calls.is_empty()
                         && calls
                             .into_iter()
@@ -1296,10 +1303,13 @@ fn contained(files: &[GuardFile], file: usize, at: usize, callers: &mut Vec<Stri
 /// Where the workspace's production code uses a function named `name`: a
 /// call, or the function passed as a value (not where it defines or
 /// imports one).
-fn calls_of(files: &[GuardFile], name: &str) -> Vec<(usize, usize)> {
+fn calls_of(files: &[GuardFile], name: &str, private_file: Option<usize>) -> Vec<(usize, usize)> {
     let mut calls = Vec::new();
     for (file, guard_file) in files.iter().enumerate() {
-        let text = String::from_utf8_lossy(&guard_file.code);
+        if private_file.is_some_and(|index| file != index) {
+            continue;
+        }
+        let text = &guard_file.code;
         for (at, _) in text.match_indices(name) {
             let before = text[..at].chars().next_back();
             let after = &text[at + name.len()..];
@@ -1328,30 +1338,82 @@ fn calls_of(files: &[GuardFile], name: &str) -> Vec<(usize, usize)> {
 /// Test code walks on its own test thread and is not checked.
 #[test]
 fn no_crate_walks_oxc_syntax_around_the_containment() {
+    // All three files count toward the recursion census. A crate named
+    // oxc_parse is in scope, unlike a module of the same name inside src.
+    // The recursive call goes through a helper that does not take syntax.
+    let sample = "fn walk(x: &'a mut oxc_ast::ast::Expression<'a>) { helper(); x.clone_in(a); }
+                  fn helper() { walk(x); }
+                  fn unrelated(x: &MyExpression<'a>) { unrelated(x); }";
+    let paths = [
+        "oxc_parse/src/lib.rs",
+        "verter_type_expr_oxc/src/lib.rs",
+        "example/src/oxc_parse/mod.rs",
+    ];
+    let mut examples = Vec::from(paths.map(|path| GuardFile::new(path.into(), sample.into())));
+    examples.push(GuardFile::new(
+        "example/src/lib.rs".into(),
+        "pub fn checked(x: X) { x.clone_in(a); }
+         fn safe() { with_program_stack(|| checked(x)); }"
+            .into(),
+    ));
+    examples.push(GuardFile::new(
+        "example/src/oxc_parse/caller.rs".into(),
+        "fn outside() { checked(x); }".into(),
+    ));
+    let (bypasses, recursions) = inspect_oxc_sources(examples);
+    assert_eq!(bypasses.len(), 1, "{bypasses:?}");
+    assert!(bypasses[0].starts_with("oxc_parse/src/lib.rs:"));
+    assert_eq!(recursions, paths.map(|path| format!("{path} walk")).into());
+
     let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("the crates directory");
     let mut files = Vec::new();
     let mut stack = Vec::new();
-    for entry in std::fs::read_dir(crates)
-        .expect("read the crates directory")
-        .flatten()
-    {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name == "verter_bench" || name == "verter_type_expr_oxc" {
+    for entry in std::fs::read_dir(crates).expect("read the crates directory") {
+        let entry = entry.expect("read a crate entry");
+        if entry.file_name() == "verter_bench"
+            || !std::fs::metadata(entry.path())
+                .expect("classify crate entry")
+                .is_dir()
+        {
             continue;
         }
-        stack.push(entry.path().join("src"));
+        let src = entry.path().join("src");
+        match std::fs::metadata(&src) {
+            Ok(meta) if meta.is_dir() => stack.push(src),
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => panic!("classify {}: {error}", src.display()),
+        }
     }
     while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
+        let entries =
+            std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("read {}: {e}", dir.display()));
+        for entry in entries {
+            let entry = entry.expect("read a source directory entry");
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().into_owned();
-            if path.is_dir() {
-                if name != "tests" && !name.ends_with("_tests") && name != "oxc_parse" {
+            if name == "tests" || name.ends_with("_tests") {
+                continue;
+            }
+            let ty = entry.file_type().expect("classify source entry");
+            if ty.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if ty.is_symlink()
+                && !name.ends_with("_tests.rs")
+                && name != "tests.rs"
+                && std::fs::metadata(&path)
+                    .unwrap_or_else(|e| panic!("resolve {}: {e}", path.display()))
+                    .is_dir()
+            {
+                let target = path.canonicalize().expect("resolve linked directory");
+                if !dir
+                    .ancestors()
+                    .any(|parent| parent.canonicalize().expect("resolve ancestor") == target)
+                {
                     stack.push(path);
                 }
                 continue;
@@ -1364,18 +1426,49 @@ fn no_crate_walks_oxc_syntax_around_the_containment() {
                 continue;
             }
             let source = std::fs::read_to_string(&path).expect("read a source file");
-            let mut code = code_only(&source);
-            // An inline test module walks on its test thread.
-            if let Some(end) = String::from_utf8_lossy(&code).find("#[cfg(test)]\nmod ") {
-                code.truncate(end);
-            }
-            files.push(GuardFile { path, source, code });
+            let relative = path
+                .strip_prefix(crates)
+                .expect("under the crates directory");
+            files.push(GuardFile::new(relative.to_owned(), source));
         }
     }
+    let (bypasses, recursions) = inspect_oxc_sources(files);
+    let drift = recursion_drift(&recursions);
+    assert!(
+        bypasses.is_empty() && drift.is_empty(),
+        "walk oxc syntax under `with_program_stack`, `with_node_stack`, `with_ast_stack`, \
+         `with_source_stack`, `with_span_stack`, `with_nesting_stack` or a leased walk ({} sites):\n{}\n{}",
+        bypasses.len(),
+        bypasses.join("\n"),
+        drift
+    );
+}
+
+// Both policies use the same source bytes. The recursion census includes
+// the adapters and containment implementation. Remove those files before
+// looking up walk entry points OR their callers.
+fn inspect_oxc_sources(
+    mut files: Vec<GuardFile>,
+) -> (Vec<String>, std::collections::BTreeSet<String>) {
+    let mut recursions = std::collections::BTreeSet::new();
+    for file in &files {
+        for function in recursions_over_oxc_syntax(&file.code) {
+            let relative = file.path.to_string_lossy().replace('\\', "/");
+            recursions.insert(format!("{relative} {function}"));
+        }
+    }
+    files.retain(|file| {
+        !file.path.starts_with("verter_type_expr_oxc")
+            && !file
+                .path
+                .components()
+                .skip(2) // <crate>/src
+                .any(|part| part.as_os_str() == "oxc_parse")
+    });
     let mut bypasses = Vec::new();
     for (file, guard_file) in files.iter().enumerate() {
         let visits = guard_file.source.contains("oxc_ast_visit");
-        let text = String::from_utf8_lossy(&guard_file.code);
+        let text = &guard_file.code;
         for walk in WALK_ENTRIES {
             for (at, _) in text.match_indices(walk) {
                 // A visitor steps its own walk through `self`.
@@ -1405,13 +1498,7 @@ fn no_crate_walks_oxc_syntax_around_the_containment() {
             }
         }
     }
-    assert!(
-        bypasses.is_empty(),
-        "walk oxc syntax under `with_program_stack`, `with_node_stack`, `with_ast_stack`, \
-         `with_source_stack`, `with_span_stack`, `with_nesting_stack` or a leased walk ({} sites):\n{}",
-        bypasses.len(),
-        bypasses.join("\n")
-    );
+    (bypasses, recursions)
 }
 
 /// Walk stacks sharing one program's cell scan the program once between
@@ -2295,34 +2382,33 @@ const OXC_SYNTAX_TYPES: [&str; 31] = [
 /// Whether a function's parameters take oxc syntax by reference: `&T<`,
 /// `&'a T<`, `&mut T<`, `&oxc_ast::ast::T<`.
 fn takes_oxc_syntax(parameters: &str) -> bool {
-    OXC_SYNTAX_TYPES.iter().any(|name| {
-        parameters
-            .match_indices(&format!("{name}<"))
-            .any(|(at, _)| {
-                let before = &parameters[..at];
-                if before
-                    .chars()
-                    .next_back()
-                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
-                {
-                    return false;
-                }
-                let mut before = before.trim_end();
-                before = before
-                    .strip_suffix("oxc_ast::ast::")
-                    .unwrap_or(before)
-                    .trim_end();
-                before = before.strip_suffix("mut").unwrap_or(before).trim_end();
-                if let Some(tick) = before.rfind('\'') {
-                    if before[tick + 1..]
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '_')
-                    {
-                        before = before[..tick].trim_end();
-                    }
-                }
-                before.ends_with('&')
-            })
+    // Look up the identifier before each '<' instead of allocating and
+    // searching for every possible type in every parameter list.
+    parameters.match_indices('<').any(|(at, _)| {
+        let prefix = &parameters[..at];
+        let name = prefix
+            .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .next()
+            .unwrap_or("");
+        if !OXC_SYNTAX_TYPES.contains(&name) {
+            return false;
+        }
+        let before = &prefix[..prefix.len() - name.len()];
+        let mut before = before.trim_end();
+        before = before
+            .strip_suffix("oxc_ast::ast::")
+            .unwrap_or(before)
+            .trim_end();
+        before = before.strip_suffix("mut").unwrap_or(before).trim_end();
+        if let Some(tick) = before.rfind('\'') {
+            if before[tick + 1..]
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
+                before = before[..tick].trim_end();
+            }
+        }
+        before.ends_with('&')
     })
 }
 
@@ -2462,6 +2548,9 @@ fn recursions_over_oxc_syntax(code: &str) -> Vec<String> {
             &rest[body_open + 1..body_end],
         ));
     }
+    if !functions.iter().any(|(_, takes, _, _)| *takes) {
+        return Vec::new();
+    }
     let mut calls: std::collections::BTreeMap<&str, std::collections::BTreeSet<&str>> =
         std::collections::BTreeMap::new();
     for (name, _, _, _) in &functions {
@@ -2505,58 +2594,7 @@ fn recursions_over_oxc_syntax(code: &str) -> Vec<String> {
 /// a new one fails here. Move it to an explicit stack, or, when its depth
 /// is bounded by something other than the source's nesting, list it with
 /// that bound. An entry that no longer recurses is removed from the list.
-#[test]
-fn hand_written_recursions_over_oxc_syntax_do_not_grow() {
-    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("the crates directory");
-    let mut live = std::collections::BTreeSet::new();
-    let mut stack = Vec::new();
-    for entry in std::fs::read_dir(crates)
-        .expect("read the crates directory")
-        .flatten()
-    {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name == "verter_bench" {
-            continue;
-        }
-        stack.push(entry.path().join("src"));
-    }
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if path.is_dir() {
-                if name != "tests" && !name.ends_with("_tests") {
-                    stack.push(path);
-                }
-                continue;
-            }
-            if !name.ends_with(".rs")
-                || name == "tests.rs"
-                || name.ends_with("_tests.rs")
-                || name == "test_support.rs"
-            {
-                continue;
-            }
-            let source = std::fs::read_to_string(&path).expect("read a source file");
-            let mut code = String::from_utf8_lossy(&code_only(&source)).into_owned();
-            if let Some(end) = code.find("#[cfg(test)]\nmod ") {
-                code.truncate(end);
-            }
-            let relative = path
-                .strip_prefix(crates)
-                .expect("under the crates directory")
-                .to_string_lossy()
-                .replace('\\', "/");
-            for function in recursions_over_oxc_syntax(&code) {
-                live.insert(format!("{relative} {function}"));
-            }
-        }
-    }
+fn recursion_drift(live: &std::collections::BTreeSet<String>) -> String {
     let recorded: std::collections::BTreeSet<String> = include_str!("hand_written_recursions.txt")
         .lines()
         .map(str::trim)
@@ -2564,9 +2602,11 @@ fn hand_written_recursions_over_oxc_syntax_do_not_grow() {
         .map(|line| line.split(" #").next().unwrap_or(line).trim().to_string())
         .collect();
     let new: Vec<_> = live.difference(&recorded).collect();
-    let gone: Vec<_> = recorded.difference(&live).collect();
-    assert!(
-        new.is_empty() && gone.is_empty(),
+    let gone: Vec<_> = recorded.difference(live).collect();
+    if new.is_empty() && gone.is_empty() {
+        return String::new();
+    }
+    format!(
         "new recursions over oxc syntax (walk them from an explicit stack):\n{}\n\
          listed recursions that no longer recurse (remove them from \
          hand_written_recursions.txt):\n{}",
@@ -2578,5 +2618,5 @@ fn hand_written_recursions_over_oxc_syntax_do_not_grow() {
             .map(|entry| entry.as_str())
             .collect::<Vec<_>>()
             .join("\n"),
-    );
+    )
 }

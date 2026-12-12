@@ -63,7 +63,10 @@ All four editor smoke tests share the optimized server.
 
 Core nextest alone consumes the shared archive. The archive, tsgo and
 transport builds share an sccache namespace for compatible compilation units.
-These CI test builds omit debug line tables, which can reduce backtrace detail.
+These CI test builds omit debug line tables. The CI archive also strips native
+symbols at link time, so backtraces may lack function names. The archive keeps
+every test binary and bundles compiler metadata only for the semantic fixtures'
+external crates and their transitive dependencies.
 The provider runner builds only the targets that own the selected suites.
 Caches are restored on every ref and saved only from `main` (`save-if` on
 rust-cache, a restore/save split for Gradle): the repository's

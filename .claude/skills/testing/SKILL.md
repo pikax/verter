@@ -428,8 +428,11 @@ diagnostic snapshots and checking a sanctioned gateway positive control first.
 stages compiler metadata and proc-macro libraries reported by that Cargo
 build plus the sources backing imported diagnostic excerpts, then archives the
 warm binaries and metadata. Both CI and the canonical
-gate use this builder. Metadata comes from Cargo artifact messages, never a
-glob over a potentially stale target directory.
+gate use this builder. Default `archive --workspace` runs use Cargo's locked
+package graph to select the three fixture externs and all their transitive
+dependencies by package ID. This includes proc macros and the packages that
+supply diagnostic excerpts. Custom build selections and `prepare` keep the
+full artifact stream. Metadata comes from the current Cargo artifact messages.
 Cargo-reported `.rmeta` files are preferred when available; otherwise the
 reported `.rlib` supplies its embedded metadata. An unreported `.rmeta` sibling
 is never assumed or selected. Proc-macro libraries and transitive dependencies
@@ -525,7 +528,9 @@ skip or freshness tolerance in the core gate.
 
 The archive, tsgo, transport and nightly scale builds share an sccache
 namespace for compatible compilation units. Their CI test profiles retain
-debug assertions and overflow checks but omit line tables. The scale build
+debug assertions and overflow checks but omit line tables. The CI core archive
+also strips native symbols at link time. Test names and assertions remain,
+but native backtraces may lack function names. The scale build
 can populate the default-branch cache even when a merge reuses PR results.
 The transport job compiles its feature-specific test executable alongside
 the two bindings. Execution requires all three artifacts and checks the exact
