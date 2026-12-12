@@ -133,14 +133,23 @@ function containsCallForm(text, forms) {
   return forms.some((form) => squashed.includes(form.replace(/\s+/g, "")));
 }
 
+// Like productionRustFiles, this describes the checkout for one verifier
+// process. Each product still checks its own declared list of consumers.
+const callFormPopulations = new Map();
+
 /** Production files reaching any of `forms` outside comments. */
 export function deriveCallFormPopulation(forms) {
-  return productionRustFiles()
+  const key = JSON.stringify(forms);
+  const cached = callFormPopulations.get(key);
+  if (cached) return [...cached];
+  const files = productionRustFiles()
     .filter((rel) => {
       const text = stripRustComments(readRel(rel));
       return containsCallForm(text, forms);
     })
     .sort();
+  callFormPopulations.set(key, [...files]);
+  return files;
 }
 
 function declaresType(src, typeName) {

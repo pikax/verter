@@ -41,12 +41,18 @@ test("ARH4-ratification: clean products validate and cover every mandatory case"
 });
 
 test("ARH4-cutover: the audit drain/publish population is derived from live production source", () => {
-  const live = deriveCallFormPopulation(cutRow(clean, "ARH4-CUT-1").callForms);
+  const forms = [...cutRow(clean, "ARH4-CUT-1").callForms];
+  const live = deriveCallFormPopulation(forms);
   assert.ok(live.includes("crates/verter_session/src/audited_request.rs"), JSON.stringify(live));
   assert.ok(
     live.every((rel) => !rel.endsWith("_tests.rs") && !rel.includes("/tests/")),
     JSON.stringify(live),
   );
+  const expected = [...live];
+  live.length = 0;
+  assert.deepEqual(deriveCallFormPopulation(forms), expected);
+  forms.splice(0, forms.length, "nonexistent_call_for_test(");
+  assert.deepEqual(deriveCallFormPopulation(forms), []);
 });
 
 test("ARH4-cutover dirty twin: a dropped inventory concern is rejected", () => {

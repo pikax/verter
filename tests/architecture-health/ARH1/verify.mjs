@@ -1201,6 +1201,12 @@ function collectQualifiedUsages(text) {
   return out;
 }
 
+// The process uses one source snapshot. Dirty products can change both
+// the owning crate and the reference forms, and supply their own expected
+// consumers. Only the observations from the source tree are reusable.
+const hookConsumersCache = new Map();
+const fieldConsumersCache = new Map();
+
 /**
  * Derives the exact population of files referencing a narrowed test hook
  * outside its owning crate: files whose comment-stripped text matches at
@@ -1210,12 +1216,16 @@ function collectQualifiedUsages(text) {
  */
 export function deriveHookConsumers(hotspot, referenceForms) {
   const crateDir = owningCrateDir(hotspot.path);
+  const key = JSON.stringify([crateDir, referenceForms]);
+  const cached = hookConsumersCache.get(key);
+  if (cached) return new Set(cached);
   const out = new Set();
   for (const file of rustFilesUnderCrates()) {
     if (file.startsWith(`${crateDir}/`)) continue; // owning crate stays on cfg(test)/test-support
     const text = strippedFileText(file);
     if (referenceForms.some((form) => text.includes(form))) out.add(file);
   }
+  hookConsumersCache.set(key, new Set(out));
   return out;
 }
 
@@ -1299,6 +1309,9 @@ export function fieldUseForms(text, ownerType, field, unambiguous) {
 }
 
 export function deriveFieldConsumers(hotspot, field) {
+  const key = JSON.stringify([hotspot.path, field]);
+  const cached = fieldConsumersCache.get(key);
+  if (cached) return { ownerType: cached.ownerType, consumers: new Set(cached.consumers) };
   const crateDir = owningCrateDir(hotspot.path);
   const ownerType = fileStructDecls(hotspot.path).find((s) => s.fields.has(field))?.name;
   if (!ownerType) return { ownerType: null, consumers: new Set() };
@@ -1308,6 +1321,7 @@ export function deriveFieldConsumers(hotspot, field) {
     if (file.startsWith(`${crateDir}/`)) continue;
     if (fieldUseForms(strippedFileText(file), ownerType, field, unambiguous).any) out.add(file);
   }
+  fieldConsumersCache.set(key, { ownerType, consumers: new Set(out) });
   return { ownerType, consumers: out };
 }
 

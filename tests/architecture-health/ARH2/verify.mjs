@@ -543,21 +543,27 @@ function indexCrateModules(crate) {
   return map;
 }
 
+// A dirty product can overlay an existing source file. Reuse the masked
+// text only when the current witness read matches it byte for byte.
+const maskedWitnesses = new Map();
+
 /**
  * Compiled nextest id for one witness: the file's crate-module path, then
  * the inline `mod` chain that actually encloses the function, then the
  * function name. Flattening every inline module onto the file and pairing
  * it with every function invents IDs such as `scheduler::pool_topology::tombstone_…`.
  */
-function compiledWitnessId(crate, file, testName) {
+function compiledWitnessId(crate, file, testName, { text, offset }) {
   const rel = posixRel(file);
   const index = indexCrateModules(crate);
   if (!index.has(rel)) return null;
   const fileModule = index.get(rel);
-  const text = readRel(file);
-  const fnMatch = text.match(new RegExp(`fn\\s+${testName}\\s*\\(`));
-  if (!fnMatch) return null;
-  const inline = enclosingInlineModules(blankCommentsAndStrings(text), fnMatch.index);
+  let source = maskedWitnesses.get(file);
+  if (source?.text !== text) {
+    source = { text, code: blankCommentsAndStrings(text) };
+    maskedWitnesses.set(file, source);
+  }
+  const inline = enclosingInlineModules(source.code, offset);
   return [...(fileModule ? [fileModule] : []), ...inline, testName].join("::");
 }
 
@@ -610,7 +616,7 @@ function checkWitness(witness, errors, caseId) {
       return false;
     }
   }
-  return true;
+  return { text, offset: fnMatch.index };
 }
 
 function checkPin(pin, defaultCrate, crates, errors, caseId) {
@@ -641,8 +647,9 @@ function checkPin(pin, defaultCrate, crates, errors, caseId) {
     return;
   }
   for (const witness of pin.witnesses) {
-    if (!checkWitness(witness, errors, caseId)) continue;
-    const id = compiledWitnessId(crate, witness.file, witness.test);
+    const declaration = checkWitness(witness, errors, caseId);
+    if (!declaration) continue;
+    const id = compiledWitnessId(crate, witness.file, witness.test, declaration);
     if (!id) {
       errors.push({
         caseId,
