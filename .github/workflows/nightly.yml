@@ -303,14 +303,24 @@ jobs:
     # It only builds and tests: no write token, and none left in the checkout.
     permissions:
       contents: read
+    # This scheduled workspace build can populate the default-branch cache
+    # even when a push reuses its PR result. Run both Cargo commands with
+    # identical settings so the scale tests reuse the preparation build.
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      RUSTC_WRAPPER: sccache
+      SCCACHE_BASEDIRS: ${{ github.workspace }}
+      SCCACHE_GHA_ENABLED: "true"
+      SCCACHE_GHA_VERSION: "verter-rust-test-v1"
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@1.97.1
-      - uses: Swatinem/rust-cache@v2
+      - uses: mozilla-actions/sccache-action@v0.0.11
         with:
-          key: rust-scale-tier
+          version: v0.17.0
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v5
         with:

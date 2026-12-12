@@ -41,11 +41,11 @@ jobs:
     # `crates/**`). A consumer lane — the native binding, the wasm32 artifact,
     # the debug and release LSP builds and everything behind them — therefore
     # runs when a changed crate is in the transitive dependency closure of
-    # that lane's root crates, as `cargo metadata` reports it, rather than for
-    # any Rust change. Workspace manifests, the lockfile, the toolchain pin and
-    # proc-macro crates force every impact-bearing gate on; this workflow, the
-    # local actions, the classifier and any path it cannot place force every
-    # gate on. A change to CI-inert paths only (docs) runs no lane.
+    # that lane's root crates. Reviewed Rust test modules affect their owning
+    # crate and explicit path consumers only. Workspace manifests, the lockfile,
+    # the toolchain pin and proc-macro crates force every impact-bearing gate
+    # on. This workflow, the local actions, the classifier and any path it
+    # cannot place force every gate on. CI-inert paths alone run no lane.
     outputs:
       rust: ${{ steps.gates.outputs.gate_rust }}
       proto: ${{ steps.gates.outputs.gate_proto }}
@@ -265,14 +265,16 @@ jobs:
   # gate, not an artifact producer, and skipping codegen keeps it cheap.
   # ---------------------------------------------------------------------------
   rust-build-configs:
-    name: Rust Build Configurations
+    name: Rust Build Configurations (${{ matrix.profile }})
     needs: detect-changes
     if: needs.detect-changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
-    # Raised from 60 when the two shipped-configuration steps landed: they add a
-    # whole-workspace compile-only check plus a package-scoped build+run under a
-    # profile whose unit hashes are disjoint from every other job's, so neither
-    # shares a cached artifact with the release check above.
+    # Distinct profiles cannot reuse each other's compilation units. Keep
+    # the shipped check and its execution together on the same runner.
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [release, no-debug-assertions]
     timeout-minutes: 95
     steps:
       - uses: actions/checkout@v5
@@ -280,14 +282,18 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-          key: rust-build-configs
+          key: rust-build-configs-${{ matrix.profile }}
       - name: Install cargo-nextest
+        if: matrix.profile == 'no-debug-assertions'
         uses: taiki-e/install-action@nextest
       - name: Check the release configuration
+        if: matrix.profile == 'release'
         run: cargo check --workspace --release
       - name: Check the shipped configuration (debug-assertions off)
+        if: matrix.profile == 'no-debug-assertions'
         run: cargo check --workspace --all-targets --profile no-debug-assertions
       - name: Run the shipped-configuration contract (debug-assertions off)
+        if: matrix.profile == 'no-debug-assertions'
         run: |
           cargo nextest run --no-fail-fast -p verter_shipped_cfg_contract \
             --cargo-profile no-debug-assertions
@@ -305,19 +311,14 @@ jobs:
       # Four consumers download and extract this archive. Omit debug
       # line tables in CI while keeping test assertions and overflow checks.
       CARGO_PROFILE_TEST_DEBUG: "0"
-      # The GitHub backend makes repeat builds portable across fresh runners.
-      # Bump the namespace only for an intentional cache-generation reset.
+      # Use the same namespace as providers, transport and the nightly
+      # workspace build. sccache keys each compilation by its actual inputs.
       SCCACHE_GHA_ENABLED: "true"
       SCCACHE_GHA_VERSION: "verter-rust-test-v1"
     steps:
       - uses: actions/checkout@v5
+      # The wasm-boundary job owns the wasm32 toolchain and tests.
       - uses: dtolnay/rust-toolchain@1.97.1
-        with:
-          # REQUIRED by the gate's wasm JavaScript-boundary lane. Those tests are
-          # `#[cfg(target_arch = "wasm32")]`, so no host-target run can execute
-          # them; without this target the gate's prerequisite preflight fails
-          # loudly rather than skipping them.
-          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -328,9 +329,6 @@ jobs:
           # to finish ever wrote a cache and the other six restored a
           # `target/` that did not match their build.
           key: rust-test
-      # Start with the compile-heavy canonical gate only. The existing target
-      # cache remains useful for registry/final artifacts while sccache proves
-      # its hit rate before a wider matrix rollout.
       - uses: mozilla-actions/sccache-action@v0.0.11
         with:
           version: v0.17.0
@@ -504,7 +502,8 @@ jobs:
     timeout-minutes: 95
     env:
       SCCACHE_GHA_ENABLED: "true"
-      SCCACHE_GHA_VERSION: "verter-providers-v1"
+      SCCACHE_GHA_VERSION: "verter-rust-test-v1"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.97.1
@@ -530,7 +529,7 @@ jobs:
       - name: Run serial tsgo provider tests
         env:
           VERTER_REQUIRE_TSGO: "1"
-        run: node scripts/provider-ci.mjs run tsgo
+        run: node scripts/run-cached.mjs -- 'node scripts/provider-ci.mjs run tsgo'
       - name: Upload provider test timings
         if: always()
         continue-on-error: true
@@ -1717,30 +1716,58 @@ jobs:
       - name: Test @verter/typeinfo (capture available)
         run: pnpm --filter @verter/typeinfo test
 
-  # Native + WASM transport-route comparison, executed. Clippy in
-  # rust-build-configs only compiles the feature; this job builds the two
-  # artifacts the comparison drives, runs the suite on an exact allowlist
-  # of the native/WASM/census names, and fails unless the
-  # `running N tests` line proves the named comparisons ran. The bundler
-  # lane is not on that list: it needs a matching unplugin freshness pin
-  # owned elsewhere.
-  transport-route-equivalence:
-    name: Transport route equivalence
-    needs: [detect-changes, wasm-build, build-native-node]
-    # Either subsystem moving demands the comparison, and the `transport`
-    # gate feeds both artifact gates, so both producers are present.
+  # Only execution reads the native and WASM artifacts. Compile the feature
+  # test binary alongside both producers, taking the selected executable
+  # from Cargo's messages to avoid stale binaries.
+  transport-test-build:
+    name: Build transport comparisons
+    needs: detect-changes
     if: needs.detect-changes.outputs.transport == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
-      CARGO_BUILD_JOBS: "4"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      RUSTC_WRAPPER: sccache
+      SCCACHE_BASEDIRS: ${{ github.workspace }}
+      SCCACHE_GHA_ENABLED: "true"
+      SCCACHE_GHA_VERSION: "verter-rust-test-v1"
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.97.1
-      - uses: Swatinem/rust-cache@v2
+      - uses: mozilla-actions/sccache-action@v0.0.11
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          key: transport-route-equivalence
+          version: v0.17.0
+      - name: Compile the transport suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary="$(cargo test --locked -p verter_session --lib --features transport-authoritative \
+            --no-run --message-format=json-render-diagnostics |
+            jq -ser '[.[] | select(.reason == "compiler-artifact" and .profile.test
+              and .target.name == "verter_session" and .executable != null) | .executable]
+              | select(length == 1) | .[0]')"
+          test -x "$binary"
+          cp "$binary" "$RUNNER_TEMP/transport-tests"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: transport-test-binary
+          path: ${{ runner.temp }}/transport-tests
+          if-no-files-found: error
+          retention-days: 1
+
+  transport-route-equivalence:
+    name: Transport route equivalence
+    needs: [detect-changes, wasm-build, build-native-node, transport-test-build]
+    if: needs.detect-changes.outputs.transport == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/download-artifact
+        with:
+          name: transport-test-binary
+          path: ${{ runner.temp }}/transport
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v5
         with:
@@ -1762,8 +1789,6 @@ jobs:
       - name: Syntax-check the native transport probe
         run: node --check packages/native/scripts/probe-transport-surface.mjs
       - name: Execute native and WASM transport comparisons
-        env:
-          CARGO_TERM_COLOR: never
         run: |
           set -euo pipefail
           out="$(mktemp)"
@@ -1784,9 +1809,10 @@ jobs:
             "framework::transport_route_equivalence_tests::the_audited_compile_spelling_captures_for_vue_and_not_for_svelte_on_both_transports"
             "framework::transport_route_equivalence_tests::the_transports_report_a_missing_node_the_same_way"
           )
+          binary="$RUNNER_TEMP/transport/transport-tests"
+          chmod +x "$binary"
           set +e
-          cargo test -p verter_session --lib --features transport-authoritative \
-            -- --exact "${executed[@]}" --test-threads=1 \
+          "$binary" --exact "${executed[@]}" --test-threads=1 \
             >"$out" 2>&1
           rc=$?
           set -e
@@ -1804,8 +1830,8 @@ jobs:
             exit 1
           fi
           n="$(sed -n 's/^running \([0-9][0-9]*\) tests$/\1/p' "$out" | tail -n1)"
-          if [ -z "${n}" ] || [ "${n}" -lt 9 ]; then
-            echo "::error::expected at least 9 executed transport-equivalence tests, got running N tests line: ${n:-missing}"
+          if [ "${n:-0}" -lt 9 ] || [ "$n" -ne "${#executed[@]}" ] || ! grep -Fq "test result: ok. $n passed;" "$out"; then
+            echo "::error::expected every listed transport test to pass (minimum 9, listed ${#executed[@]}, ran ${n:-0})"
             exit 1
           fi
           echo "transport route-equivalence executed ${n} tests"
@@ -2432,6 +2458,7 @@ jobs:
       - native-test
       - native-observe-test
       - wasm-observe-test
+      - transport-test-build
       - transport-route-equivalence
       - dx-harness-hermetic
       - build-lsp-debug

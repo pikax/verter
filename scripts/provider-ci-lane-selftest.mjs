@@ -122,16 +122,14 @@ function yamlJob(source, name) {
 function syntheticInventory() {
   const suites = {};
   for (const selector of PROVIDER_LIVE_SELECTORS) {
-    const suite = (suites[selector.package] ||= {
-      "package-name": selector.package,
-      "binary-id":
-        selector.package === "verter_session" ? "verter_session::main" : selector.package,
-      testcases: {},
-    });
-    if (selector.kind === "exact") {
-      for (const name of selector.values) suite.testcases[name] = {};
-    } else {
-      suite.testcases[selector.example] = {};
+    for (const name of selector.kind === "exact" ? selector.values : [selector.example]) {
+      const binary = name.startsWith("cases::") ? `${selector.package}::main` : selector.package;
+      const suite = (suites[binary] ||= {
+        "package-name": selector.package,
+        "binary-id": binary,
+        testcases: {},
+      });
+      suite.testcases[name] = {};
     }
   }
   suites.verter_core_fixture = {
@@ -156,15 +154,27 @@ test("provider filters form one non-empty, disjoint canonical partition", () => 
 
   // A package filter could otherwise exclude a new test from core without
   // its binary ever being launched by the live runner.
-  const misplaced = syntheticInventory();
-  misplaced["rust-suites"].verter_session["binary-id"] = "verter_session::other";
-  const rejected = verifyProviderCiPartition(misplaced);
-  assert.equal(rejected.ok, false);
-  assert.match(rejected.errors.join("\n"), /verter_session::other.*verter_session::main/);
+  for (const binary of [
+    "verter_session::main",
+    "verter_lsp",
+    "verter_lsp::main",
+    "verter_type_runtime",
+    "verter_type_runtime::main",
+  ]) {
+    const misplaced = syntheticInventory();
+    misplaced["rust-suites"][binary]["binary-id"] = "other";
+    const rejected = verifyProviderCiPartition(misplaced);
+    assert.equal(rejected.ok, false, binary);
+    assert.ok(
+      rejected.errors.some((s) => s.includes("in other") && s.endsWith("selects " + binary)),
+    );
+  }
 
   const missingExact = syntheticInventory();
   const exact = PROVIDER_LIVE_SELECTORS.find((selector) => selector.kind === "exact");
-  delete missingExact["rust-suites"][exact.package].testcases[exact.values[0]];
+  for (const suite of Object.values(missingExact["rust-suites"])) {
+    delete suite.testcases[exact.values[0]];
+  }
   const missingVerdict = verifyProviderCiPartition(missingExact);
   assert.equal(missingVerdict.ok, false);
   assert.match(missingVerdict.errors.join("\n"), /exact provider test .* matched 0 times/);
@@ -252,6 +262,14 @@ test("verify fails at its listing bound and reaps a listing that never returns",
 });
 
 test("provider runners use serial libtest commands instead of nextest", () => {
+  for (const { args } of providerCargoInvocations("tsgo")) {
+    if (!args.includes("verter_lsp") && !args.includes("verter_type_runtime")) continue;
+    if (args.some((arg) => arg.startsWith("cases::"))) {
+      assert.deepEqual(args.slice(5, 7), ["--test", "main"]);
+    } else {
+      assert.equal(args[5], "--lib");
+    }
+  }
   const svelte = providerCargoInvocations("tsgo").find(({ args }) =>
     args.includes("cases::svelte_typecheck_gate::"),
   );

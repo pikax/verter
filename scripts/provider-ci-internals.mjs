@@ -72,6 +72,7 @@ export const PROVIDER_LIVE_SELECTORS = Object.freeze([
   {
     lane: "tsgo",
     package: "verter_lsp",
+    testTarget: "lib",
     kind: "regex",
     value: "^real_provider_tests::.*_tsgo$",
     example: "real_provider_tests::completion::completion_app_vue_template_tsgo",
@@ -80,6 +81,7 @@ export const PROVIDER_LIVE_SELECTORS = Object.freeze([
   {
     lane: "tsgo",
     package: "verter_lsp",
+    testTarget: "lib",
     kind: "prefix",
     value: "tsgo::",
     example: "tsgo::shared_tests::shared_attach_selection_is_provider_neutral",
@@ -88,6 +90,7 @@ export const PROVIDER_LIVE_SELECTORS = Object.freeze([
   {
     lane: "tsgo",
     package: "verter_lsp",
+    testTarget: "main",
     kind: "prefix",
     value: "cases::tsgo_virtual_membership::",
     example:
@@ -97,6 +100,7 @@ export const PROVIDER_LIVE_SELECTORS = Object.freeze([
   {
     lane: "tsgo",
     package: "verter_lsp",
+    testTarget: "main",
     kind: "prefix",
     value: "cases::managed_fallback_headless_live::",
     example:
@@ -106,9 +110,19 @@ export const PROVIDER_LIVE_SELECTORS = Object.freeze([
   {
     lane: "tsgo",
     package: "verter_lsp",
+    testTarget: "main",
     kind: "exact",
     values: Object.freeze([
       "cases::quoted_prop_consumer_mistype_live::quoted_prop_consumer_mistype_surfaces_ts2322_tsgo",
+    ]),
+    label: "real tsgo quoted-prop integration",
+  },
+  {
+    lane: "tsgo",
+    package: "verter_lsp",
+    testTarget: "lib",
+    kind: "exact",
+    values: Object.freeze([
       "type_provider::lazy_managed_tests::lazy_real_tsgo_quick_info_matches_the_eager_file_lifecycle",
     ]),
     label: "real tsgo tests embedded in mixed LSP modules",
@@ -116,6 +130,7 @@ export const PROVIDER_LIVE_SELECTORS = Object.freeze([
   {
     lane: "tsgo",
     package: "verter_type_runtime",
+    testTarget: "lib",
     kind: "prefix",
     value: "tsgo::",
     example: "tsgo::ipc_tests::test_tsgo_spawn_and_initialize",
@@ -124,6 +139,7 @@ export const PROVIDER_LIVE_SELECTORS = Object.freeze([
   {
     lane: "tsgo",
     package: "verter_type_runtime",
+    testTarget: "main",
     kind: "prefix",
     value: "cases::owned_provider_live::",
     example:
@@ -133,6 +149,7 @@ export const PROVIDER_LIVE_SELECTORS = Object.freeze([
   {
     lane: "tsgo",
     package: "verter_type_runtime",
+    testTarget: "main",
     kind: "prefix",
     value: "cases::owned_provider_carrier_resolution::",
     example:
@@ -255,7 +272,8 @@ export function verifyProviderCiPartition(listJson) {
         const selector = PROVIDER_LIVE_SELECTORS[index];
         if (!selectorMatches(selector, packageName, testName)) continue;
         if (selector.testTarget) {
-          const expected = `${packageName}::${selector.testTarget}`;
+          const expected =
+            selector.testTarget === "lib" ? packageName : `${packageName}::${selector.testTarget}`;
           if (suite["binary-id"] !== expected) {
             errors.push(
               `provider test ${testName} is in ${suite["binary-id"]}, but the live runner selects ${expected}`,

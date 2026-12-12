@@ -155,6 +155,70 @@ test("a crate nothing depends on impacts no lane, and a dev-dependency edge coun
   assert.equal(dev.lanes.harness, true);
 });
 
+test("test modules keep their own checks without rebuilding downstream artifacts", () => {
+  const graph = fixtureMetadata(
+    LANE_ROOT_CRATES.map((name) => ({
+      name,
+      dir: `crates/${name}`,
+      deps: ["verter_wasm", "verter_napi", "verter_lsp"].includes(name)
+        ? [{ name: "verter_session" }]
+        : name === "verter_session"
+          ? [{ name: "verter_compiler" }]
+          : [],
+    })),
+  );
+  const gates = (...files) => {
+    const { hits, owned } = matchPathFilters(files);
+    return composeLaneGates(
+      hits,
+      classifyCiImpact(files, graph, LANE_ROOTS, { ownedFiles: owned }),
+    );
+  };
+  const test = "crates/verter_compiler/tests/cases/indexed_prop_lookup.rs";
+  for (const file of [
+    test,
+    "crates/verter_compiler/src/svelte/runtime/client_tests/events.rs",
+    "crates/verter_session/src/project_semantic_dispatch_tests/continuation_depth_tests.rs",
+    "crates/verter_session/tests/cases/svelte_typecheck_gate/mod.rs",
+  ]) {
+    const result = gates(file);
+    assert.equal(result.rust, "true", file);
+    assert.equal(result.compiler_contracts, "true", file);
+    for (const gate of ["native_artifact", "wasm_artifact", "transport", "vscode", "editors"]) {
+      assert.equal(result[gate], "false", file + " " + gate);
+    }
+    assert.equal(result.providers, String(file.startsWith("crates/verter_session/")), file);
+  }
+  assert.equal(
+    gates("crates/verter_compiler/tests/cases/svelte_oracle_harness.rs").svelte_oracle,
+    "true",
+  );
+  for (const file of [
+    "crates/verter_compiler/src/lib.rs",
+    "crates/verter_compiler/src/other_tests.rs",
+    "crates/verter_compiler/tests/cases/fixtures/component.vue",
+    "crates/verter_compiler/src/svelte/runtime/client_tests.rs",
+    "crates/verter_session/src/lib.rs",
+    "Cargo.lock",
+    "unknown-input",
+  ]) {
+    for (const paths of [
+      [test, file],
+      [file, test],
+    ]) {
+      assert.equal(gates(...paths).wasm_artifact, "true", file);
+    }
+  }
+});
+
+test("compiler cache helper edits exercise both wrapped jobs", () => {
+  for (const file of ["scripts/run-cached.mjs", "scripts/sccache-env.mjs"]) {
+    const { gates } = select([file]);
+    assert.equal(gates.rust, "true", file);
+    assert.equal(gates.providers, "true", file);
+  }
+});
+
 test("a non-crate file a path filter owns, or an explicitly CI-inert one, impacts nothing", () => {
   const owned = new Set([
     "package.json",
