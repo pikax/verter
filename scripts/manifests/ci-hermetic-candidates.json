@@ -708,7 +708,6 @@
         "^verter_session::main cases::g_misc0::no_production_caller_of_zero_env_slot_constructors::",
         "^verter_session::main cases::g_misc0::origin_graph_consumer_contract::",
         "^verter_session::main cases::g_misc0::plain_script_dialect_from_file_language::",
-        "^verter_session::main cases::g_misc0::production_source::",
         "^verter_session::main cases::g_misc0::semantic_graph_production_reads_validated::",
         "^verter_session::main cases::g_misc0::single_language_classifier::",
         "^verter_session::main cases::g_misc0::uniqueness_check_release_active::",

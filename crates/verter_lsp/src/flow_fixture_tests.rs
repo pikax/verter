@@ -5,8 +5,8 @@ use verter_compiler::flow_check::ide_fixtures::{self, SfcFixture};
 
 /// Chain depth 40 and the JavaScript setup are the expensive provider checks.
 /// A chain sharing its round trip with smaller fixtures used the whole debug
-/// budget, so each chain and each hover fixture is its own test. Smaller
-/// fixtures share a test in threes. Together the partitions are the whole suite.
+/// budget, so each chain and each hover fixture has its own open. Smaller
+/// fixtures share a document in threes. Together the partitions are the whole suite.
 fn is_heavy_semantic(name: &str) -> bool {
     name.contains("40") || name.contains("JavaScript")
 }
@@ -49,10 +49,13 @@ pub(crate) fn semantic_partitions() -> Vec<Vec<SfcFixture>> {
 #[test]
 fn semantic_partitions_cover_the_exact_suite() {
     let partitions = semantic_partitions();
-    assert_eq!(
-        partitions.len(),
-        SEMANTIC_PARTITION_COUNT,
-        "one provider test per partition; add a test when the suite grows"
+    let batch_count = partitions.chunks(PARTITIONS_PER_SESSION).len();
+    assert!(
+        crate::real_provider_tests::FLOW_BATCHES
+            .iter()
+            .copied()
+            .eq(0..batch_count),
+        "register one provider test per semantic batch"
     );
     for partition in &partitions {
         let heavy = partition
@@ -87,19 +90,17 @@ fn semantic_partitions_cover_the_exact_suite() {
     assert!(covered.iter().any(|name| is_heavy_semantic(name)));
 }
 
-/// One provider test per `semantic_partitions()` index. The cover test pins
-/// this length; add an entry when that assertion asks for one.
-const SEMANTIC_PARTITION_COUNT: usize = 27;
+/// Group project setup only. Each partition still closes its document.
+pub(crate) const PARTITIONS_PER_SESSION: usize = 5;
 
-/// Full-size linearity is an operation count beside the live sweep of the
-/// same sizes. Path-replay rejection stays on the compiler oracle.
+/// Full-size linearity is checked independently of the live provider sizes.
 #[test]
 fn reference_matrix_growth_is_linear() {
     growth::assert_reference_matrix_growth();
 }
 
 /// Full-size linearity is an operation count on the production emitter,
-/// beside the live sweep of the same sizes.
+/// independently of the live provider sizes.
 #[test]
 fn production_matrix_growth_is_linear() {
     growth::assert_production_matrix_growth();

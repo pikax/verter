@@ -40,6 +40,7 @@ mod document_symbols;
 mod external_ts_baseline;
 mod flow_check;
 mod flow_narrowing;
+pub(crate) use flow_narrowing::REGISTERED_BATCHES as FLOW_BATCHES;
 mod global_components;
 mod hover;
 mod import_matrix;

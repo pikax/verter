@@ -280,6 +280,16 @@ test("provider runners use serial libtest commands instead of nextest", () => {
   for (const lane of ["tsserver", "tsgo"]) {
     const invocations = providerCargoInvocations(lane);
     assert.ok(invocations.length > 0);
+    const pr = providerCargoInvocations(lane, { pullRequest: true });
+    const paired = invocations.findIndex(({ args }) => args.includes("real_provider_tests::"));
+    assert.notEqual(paired, -1);
+    assert.ok(!invocations[paired].args.includes("::nightly_scale::"));
+    assert.deepEqual(
+      pr,
+      invocations.map((call, index) =>
+        index === paired ? { ...call, args: [...call.args, "--skip", "::nightly_scale::"] } : call,
+      ),
+    );
     for (const invocation of invocations) {
       assert.equal(invocation.args[0], "test");
       assert.ok(invocation.args.includes("--locked"));
@@ -335,7 +345,10 @@ test("CI builds one provider-free archive and runs providers serially in their o
   assert.match(success, /^\s*- rust-providers-live\s*$/m);
   // Pull request CI runs tsgo, the main platform. tsserver, the legacy engine,
   // and its plugin run in the scheduled tsserver nightly workflow.
-  assert.match(providers, /provider-ci\.mjs run tsgo/);
+  assert.match(
+    providers,
+    /GITHUB_EVENT_NAME.*pull_request[\s\S]*provider-ci\.mjs run tsgo --pr[\s\S]*else[\s\S]*provider-ci\.mjs run tsgo'/,
+  );
   assert.match(providers, /VERTER_REQUIRE_TSGO:\s*"1"/);
   assert.doesNotMatch(providers, /VERTER_REQUIRE_TSSERVER/);
   assert.doesNotMatch(
@@ -352,7 +365,7 @@ test("CI builds one provider-free archive and runs providers serially in their o
   assert.match(nightly, /^\s+schedule:\s*$/m);
   assert.match(nightly, /^\s+workflow_dispatch:\s*$/m);
   const tsserver = yamlJob(nightly, "providers");
-  assert.match(tsserver, /provider-ci\.mjs run tsserver/);
+  assert.match(tsserver, /^\s*run: node scripts\/provider-ci\.mjs run tsserver\s*$/m);
   assert.match(tsserver, /VERTER_REQUIRE_TSSERVER:\s*"1"/);
   assert.doesNotMatch(tsserver, /cargo nextest|install-action@nextest/);
   const plugin = yamlJob(nightly, "plugin");
@@ -433,7 +446,10 @@ test("nightly coverage instruments every CI lane after its prerequisites", () =>
       'nextest_argv=(nextest run --workspace --no-fail-fast -E "$(node scripts/provider-ci.mjs filter core)")',
     ],
     ["run the recorded nextest argv", 'cargo "${nextest_argv[@]}" || status=1'],
-    ["run the provider lane", 'env "$REQUIRE=1" node scripts/provider-ci.mjs run "$LANE"'],
+    [
+      "run the provider lane",
+      'env "$REQUIRE=1" node scripts/provider-ci.mjs run "$LANE" || status=1',
+    ],
     ["report the lane", 'cargo llvm-cov report --lcov --output-path "lcov-$LANE.info" || status=1'],
   ].map(([what, text]) => {
     const at = coverage.indexOf(text);

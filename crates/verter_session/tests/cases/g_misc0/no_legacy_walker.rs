@@ -611,7 +611,17 @@ fn candidate_retired_symbol_lines(processed: &str) -> Vec<usize> {
     out
 }
 
-pub(super) fn check_retired_symbols(path: &Path, src: &Source<'_>, violations: &mut Vec<String>) {
+#[test]
+fn language_carrier_and_retired_symbol_guards() {
+    super::production_source::check_production_sources();
+}
+
+pub(super) fn check_retired_symbols(
+    path: &Path,
+    via_symlink: bool,
+    src: &Source<'_>,
+    violations: &mut Vec<String>,
+) {
     if !retired_symbol_substring_regex().is_match(src.raw) {
         return;
     }
@@ -626,7 +636,10 @@ pub(super) fn check_retired_symbols(path: &Path, src: &Source<'_>, violations: &
             RETIRED_SYMBOLS,
             is_self_excluded(path) || is_generated_data_file(path),
         ),
-        (carrier::RETIRED_SYMBOLS, carrier::is_self_excluded(path)),
+        (
+            carrier::RETIRED_SYMBOLS,
+            via_symlink || carrier::is_self_excluded(path),
+        ),
     ] {
         if excluded {
             continue;
@@ -714,6 +727,78 @@ mod tests {\n\
     );
 }
 
+// Exercise a real directory cycle, an alias and dangling links in excluded
+// paths together. The carrier policy skips links beneath the source root.
+#[cfg(any(unix, windows))]
+#[test]
+fn production_scan_preserves_link_scope() {
+    #[cfg(unix)]
+    use std::os::unix::fs::{symlink as link_dir, symlink as link_file};
+    #[cfg(windows)]
+    use std::os::windows::fs::{symlink_dir as link_dir, symlink_file as link_file};
+
+    let root = tempfile::tempdir().unwrap();
+    let src = root.path().join("crates/example/src");
+    std::fs::create_dir_all(src.join("tests")).unwrap();
+    let dangling = link_file("missing", src.join("tests/dangling.rs"));
+    #[cfg(windows)]
+    if matches!(&dangling, Err(e) if e.raw_os_error() == Some(1314)) {
+        // Creating symlinks requires Developer Mode or the symlink privilege.
+        return;
+    }
+    dangling.unwrap();
+    link_file("missing", src.join("ignored_tests.rs")).unwrap();
+    let sub = src.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    let contents = "type Pair = (walker_cycle_key_node, CarrierVerdictDb);";
+    std::fs::write(sub.join("ordinary.rs"), contents).unwrap();
+    link_dir(&sub, src.join("alias")).unwrap();
+    link_dir(&src, sub.join("up")).unwrap();
+    let external = root.path().join("outside");
+    std::fs::create_dir(&external).unwrap();
+    std::fs::write(external.join("nested.rs"), contents).unwrap();
+    link_dir(&external, src.join("linked")).unwrap();
+    let notes = root.path().join("notes");
+    std::fs::write(&notes, contents).unwrap();
+    link_file(&notes, src.join("linked.rs")).unwrap();
+
+    let files = super::production_source::collect_production_sources(root.path());
+    assert_eq!(files.len(), 3, "{files:?}");
+    assert!(files
+        .values()
+        .flatten()
+        .any(|file| file.path == sub.join("ordinary.rs")));
+    // A logical alias can sit outside the physical directory's allowlist.
+    assert!(files
+        .values()
+        .flatten()
+        .any(|file| file.path == src.join("alias/ordinary.rs")));
+    assert_eq!(files.values().flatten().count(), 4, "cut back-edges only");
+    for file in files.values().flatten() {
+        let path = &file.path;
+        let rel = path.to_str().unwrap();
+        let mut hits = Vec::new();
+        check_retired_symbols(
+            path,
+            file.via_symlink,
+            &Source::new(rel, contents),
+            &mut hits,
+        );
+        assert!(hits.iter().any(|s| s.contains("walker_cycle_key_node")));
+        assert_eq!(
+            hits.iter().any(|s| s.contains("CarrierVerdictDb")),
+            *path == sub.join("ordinary.rs"),
+            "{rel}"
+        );
+    }
+
+    link_file("missing", src.join("production.rs")).unwrap();
+    assert!(std::panic::catch_unwind(|| {
+        super::production_source::collect_production_sources(root.path())
+    })
+    .is_err());
+}
+
 #[test]
 fn scanner_detects_retired_identifier_in_production_source() {
     // Synthetic production fixture: a live reference to a retired
@@ -773,7 +858,7 @@ fn candidate_retired_symbol_lines_is_a_superset_finder() {
             "type Pair = (walker_cycle_key_node, CarrierVerdictDb);",
         );
         let mut hits = Vec::new();
-        check_retired_symbols(Path::new(name), &src, &mut hits);
+        check_retired_symbols(Path::new(name), false, &src, &mut hits);
         assert_eq!(
             hits.iter().any(|s| s.contains("walker_cycle_key_node")),
             walker,

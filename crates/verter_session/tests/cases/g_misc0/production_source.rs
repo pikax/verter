@@ -3,7 +3,10 @@
 //! Keep only the current file and its lazily stripped text in memory.
 
 use std::cell::OnceCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use super::{
     framework_carrier_confinement, no_legacy_walker, plain_script_dialect_from_file_language,
@@ -32,14 +35,14 @@ impl<'a> Source<'a> {
     }
 }
 
-#[test]
-fn language_carrier_and_retired_symbol_guards() {
+pub(super) fn check_production_sources() {
     let root = workspace_root();
     let files = collect_production_sources(&root);
     assert!(
-        files
-            .iter()
-            .any(|path| path.ends_with("crates/verter_type_engine/src/component_meta_caches.rs")),
+        files.values().flatten().any(|file| !file.via_symlink
+            && file
+                .path
+                .ends_with("crates/verter_type_engine/src/component_meta_caches.rs")),
         "retired carrier scan missed component_meta_caches.rs ({} source files)",
         files.len()
     );
@@ -47,26 +50,28 @@ fn language_carrier_and_retired_symbol_guards() {
     let mut language = single_language_classifier::Checks::default();
     let mut dialect = plain_script_dialect_from_file_language::Checks::default();
     let mut violations = Vec::new();
-    for path in files {
-        let rel = path
-            .strip_prefix(&root)
-            .expect("workspace source")
-            .to_string_lossy()
-            .replace('\\', "/");
-        let text = std::fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("scan integrity: cannot read {rel}: {e}"));
-        let src = Source::new(&rel, &text);
-        // The retired-symbol policies have distinct basename exemptions and
-        // both apply even when a file carries the scanner marker.
-        no_legacy_walker::check_retired_symbols(&path, &src, &mut violations);
+    for (physical, paths) in files {
+        let text = std::fs::read_to_string(&physical)
+            .unwrap_or_else(|e| panic!("scan integrity: cannot read {}: {e}", physical.display()));
         let scanner = text
             .lines()
             .take(5)
             .any(|line| line.contains("LEGACY_GATE_SELF"));
-        language.check(&src, scanner, &mut violations);
-        dialect.check(&src, scanner, &mut violations);
-        if !scanner {
-            framework_carrier_confinement::check(&src, &mut violations);
+        for SourcePath { path, via_symlink } in paths {
+            let rel = path
+                .strip_prefix(&root)
+                .expect("workspace source")
+                .to_string_lossy()
+                .replace('\\', "/");
+            let src = Source::new(&rel, &text);
+            // The retired-symbol policies have distinct basename exemptions and
+            // both apply even when a file carries the scanner marker.
+            no_legacy_walker::check_retired_symbols(&path, via_symlink, &src, &mut violations);
+            language.check(&src, scanner, &mut violations);
+            dialect.check(&src, scanner, &mut violations);
+            if !scanner {
+                framework_carrier_confinement::check(&src, &mut violations);
+            }
         }
     }
     language.finish(&mut violations);
@@ -108,60 +113,111 @@ pub(super) fn is_test_file(path: &Path) -> bool {
         .any(|c| c.as_os_str().to_str() == Some("tests"))
 }
 
-// Resolve links like the language guards, but propagate metadata errors for
-// every discovered entry, including a link whose target is unavailable.
-fn entry_type(entry: &std::fs::DirEntry) -> std::fs::FileType {
-    let ty = entry
-        .file_type()
-        .unwrap_or_else(|e| panic!("cannot classify {}: {e}", entry.path().display()));
-    if ty.is_symlink() {
-        return std::fs::metadata(entry.path())
-            .unwrap_or_else(|e| panic!("cannot resolve {}: {e}", entry.path().display()))
-            .file_type();
-    }
-    ty
+#[derive(Debug)]
+pub(super) struct SourcePath {
+    pub path: PathBuf,
+    pub via_symlink: bool,
 }
 
-/// Walk a `crates/*/src/` tree and collect every `.rs` file that is
-/// production source (excluding test files).
-///
-/// A directory we are asked to walk MUST be readable — a `read_dir`
-/// failure is a hard error, never a silent `return` that would drop a
-/// whole subtree from the scan and let the gate pass vacuously. Each
-/// `DirEntry` is unwrapped with a panic carrying the directory, and the
-/// dir-vs-file classification uses `entry.file_type()` (panic-on-error),
-/// never `path.is_dir()`/`path.is_file()` — those collapse a metadata
-/// error to `false` and would silently drop a file or whole subtree from
-/// the scan (the per-entry fail-open class this hard-failing traversal
-/// closes).
-fn collect_production_rs(dir: &Path, out: &mut Vec<PathBuf>) {
-    let entries = std::fs::read_dir(dir).unwrap_or_else(|e| {
-        panic!(
-            "scan integrity: failed to read directory `{}`: {e}",
-            dir.display()
-        )
-    });
+struct Child {
+    name: OsString,
+    physical: PathBuf,
+    linked: bool,
+    directory: bool,
+}
+
+// Cache each physical listing and group all logical names for a single read.
+// Directory aliases still need their own path-based exemptions. Only a link
+// back to an active ancestor is a cycle.
+#[derive(Default)]
+struct Inventory {
+    directories: HashMap<PathBuf, Rc<[Child]>>,
+    ancestors: HashSet<PathBuf>,
+    files: BTreeMap<PathBuf, Vec<SourcePath>>,
+}
+
+fn canonical(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path)
+        .unwrap_or_else(|e| panic!("scan integrity: cannot resolve {}: {e}", path.display()))
+}
+
+fn entry_type(path: &Path, ty: std::fs::FileType) -> std::fs::FileType {
+    if ty.is_symlink() {
+        std::fs::metadata(path)
+            .unwrap_or_else(|e| panic!("scan integrity: cannot resolve {}: {e}", path.display()))
+            .file_type()
+    } else {
+        ty
+    }
+}
+
+fn children(dir: &Path) -> Rc<[Child]> {
+    let entries = std::fs::read_dir(dir)
+        .unwrap_or_else(|e| panic!("scan integrity: cannot read {}: {e}", dir.display()));
+    let mut result = Vec::new();
     for entry in entries {
         let entry = entry.unwrap_or_else(|e| {
             panic!(
-                "scan integrity: failed to read a directory entry under `{}`: {e}",
+                "scan integrity: cannot read entry in {}: {e}",
                 dir.display()
             )
         });
-        let path = entry.path();
-        let file_type = entry_type(&entry);
-        if file_type.is_dir() {
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if name == "target" || name == "node_modules" || name == ".git" {
-                continue;
-            }
-            collect_production_rs(&path, out);
-        } else if file_type.is_file()
-            && path.extension().and_then(|e| e.to_str()) == Some("rs")
-            && !is_test_file(&path)
-        {
-            out.push(path);
+        let name = entry.file_name();
+        if matches!(
+            name.to_str(),
+            Some("tests" | "target" | "node_modules" | ".git")
+        ) {
+            continue;
         }
+        let ty = entry
+            .file_type()
+            .unwrap_or_else(|e| panic!("cannot classify {}: {e}", entry.path().display()));
+        if !ty.is_dir() && is_test_file(Path::new(&name)) {
+            continue;
+        }
+        // The parent is canonical already. Only links need another lookup.
+        let path = entry.path();
+        let target = entry_type(&path, ty);
+        if target.is_dir() || (target.is_file() && path.extension().is_some_and(|ext| ext == "rs"))
+        {
+            result.push(Child {
+                name,
+                physical: if ty.is_symlink() {
+                    canonical(&path)
+                } else {
+                    path
+                },
+                linked: ty.is_symlink(),
+                directory: target.is_dir(),
+            });
+        }
+    }
+    result.into()
+}
+
+impl Inventory {
+    fn walk(&mut self, dir: &Path, physical: &Path, via_symlink: bool) {
+        if !self.ancestors.insert(physical.to_owned()) {
+            return;
+        }
+        let entries = self
+            .directories
+            .entry(physical.to_owned())
+            .or_insert_with(|| children(physical))
+            .clone();
+        for entry in entries.iter() {
+            let path = dir.join(&entry.name);
+            let via_symlink = via_symlink || entry.linked;
+            if entry.directory {
+                self.walk(&path, &entry.physical, via_symlink);
+            } else {
+                self.files
+                    .entry(entry.physical.clone())
+                    .or_default()
+                    .push(SourcePath { path, via_symlink });
+            }
+        }
+        self.ancestors.remove(physical);
     }
 }
 
@@ -372,7 +428,7 @@ pub(in crate::cases) fn line_contains_identifier(line: &str, ident: &str) -> boo
 /// the path: `Path::is_dir()` collapses every such error to `false` and
 /// would silently drop a crate or whole `src/` subtree from the scan,
 /// the exact fail-open class this guard must close. Mirrors the
-/// per-entry hard-failing discipline of `collect_production_rs`.
+/// per-entry hard-failing discipline of `Inventory::walk`.
 pub(in crate::cases) fn classified_as_dir(path: &Path) -> bool {
     classified_as_dir_from(path, std::fs::metadata(path))
 }
@@ -395,8 +451,8 @@ pub(in crate::cases) fn classified_as_dir_from(
 ///
 /// The `crates/` directory MUST be readable — a `read_dir` failure is a
 /// hard error, as is a failed metadata lookup other than an absent src directory.
-fn collect_production_sources(root: &Path) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = Vec::new();
+pub(super) fn collect_production_sources(root: &Path) -> BTreeMap<PathBuf, Vec<SourcePath>> {
+    let mut inventory = Inventory::default();
     let crates_dir = root.join("crates");
     let crates = std::fs::read_dir(&crates_dir).unwrap_or_else(|e| {
         panic!(
@@ -415,14 +471,18 @@ fn collect_production_sources(root: &Path) -> Vec<PathBuf> {
             )
         });
         let crate_dir = entry.path();
-        if !entry_type(&entry).is_dir() {
+        let ty = entry
+            .file_type()
+            .unwrap_or_else(|e| panic!("cannot classify {}: {e}", crate_dir.display()));
+        if !entry_type(&crate_dir, ty).is_dir() {
             continue;
         }
         let src = crate_dir.join("src");
-        if !classified_as_dir(&src) {
-            continue;
+        // The carrier guard classified each ordinary crate's src root with
+        // metadata, but skipped linked crates and links inside the source tree.
+        if classified_as_dir(&src) {
+            inventory.walk(&src, &canonical(&src), ty.is_symlink());
         }
-        collect_production_rs(&src, &mut files);
     }
-    files
+    inventory.files
 }

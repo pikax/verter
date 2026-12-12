@@ -1401,9 +1401,20 @@ impl PublishedWorkspaceFile {
         staged
             .write_all(content.as_bytes())
             .expect("write replacement fixture bytes");
-        staged
-            .persist(&self.0)
-            .expect("publish replacement fixture bytes");
+        // A Windows watcher can briefly hold the previous file without
+        // FILE_SHARE_DELETE. Retry only the atomic rename in that case, keeping
+        // the staged bytes intact. Permanent failures must still fail the test.
+        let started = std::time::Instant::now();
+        while let Err(err) = staged.persist(&self.0) {
+            if !cfg!(windows)
+                || !matches!(err.error.raw_os_error(), Some(5 | 32))
+                || started.elapsed() >= std::time::Duration::from_secs(2)
+            {
+                panic!("publish replacement fixture bytes: {err}");
+            }
+            staged = err.file;
+            std::thread::yield_now();
+        }
     }
 
     /// Delete the file now, as an external tool would.

@@ -22,10 +22,12 @@ use tower_lsp_server::ls_types::{
 };
 use tower_lsp_server::LanguageServer;
 use verter_compiler::flow_check::fixtures::Expected;
-use verter_compiler::flow_check::ide_fixtures::{self, SfcFixture};
+use verter_compiler::flow_check::ide_fixtures::{
+    component_matrix, flat_matrix, nested_component_matrix, nested_matrix, SfcFixture,
+};
 use verter_compiler::flow_check::seam::Span;
 
-use crate::flow_fixture_tests::semantic_partitions;
+use crate::flow_fixture_tests::{semantic_partitions, PARTITIONS_PER_SESSION};
 use crate::test_harness::{real_provider_test, PublishedWorkspaceFile, RealProviderTestSession};
 
 const FIXTURE: &str = "flow-narrowing";
@@ -129,7 +131,9 @@ impl FixtureSlot {
                 .await;
             uri
         } else {
-            let uri = session.open_fixture_file(&self.relative).await;
+            // The watcher sees the published file. didOpen can use the bytes
+            // we just wrote without another filesystem read.
+            let uri = session.open_virtual(&self.relative, &fixture.source).await;
             self.open = Some(OpenDocument {
                 uri: uri.clone(),
                 version: 1,
@@ -158,7 +162,12 @@ async fn checked_errors(
     uri: &Uri,
 ) -> Vec<Expected> {
     session.ensure_synced(uri).await;
-    for attempt in 0..100 {
+    // Most opens already have the synced result. If the project is still
+    // warming up, wait for the coordinator's publication receipt.
+    for settled in [false, true] {
+        if settled {
+            session.server().test_settle_open_document(uri).await;
+        }
         let diagnostics = session.server().test_merged_diagnostics(uri).await;
         let errors: Vec<Expected> = diagnostics
             .iter()
@@ -175,9 +184,6 @@ async fn checked_errors(
             authored: fixture.canary,
         }) {
             return errors;
-        }
-        if attempt < 99 {
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
     }
     panic!(
@@ -257,14 +263,16 @@ async fn assert_semantic_fixture(
                     .offset_to_position(hover.authored.start)
                     .expect("a hovered identifier lies inside the source")
             };
-            let mut text = String::new();
-            for _ in 0..20 {
-                if let Some(found) = session.hover_text(&uri, doc_position).await {
-                    text = found;
-                    break;
+            let text = match session.hover_text(&uri, doc_position).await {
+                Some(text) => text,
+                None => {
+                    session.server().test_settle_open_document(&uri).await;
+                    session
+                        .hover_text(&uri, doc_position)
+                        .await
+                        .unwrap_or_default()
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-            }
+            };
             assert!(
                 text.contains(hover.contains),
                 "[{}] {}: the contextually typed parameter `{}` must hover as `{}`; got {text:?}",
@@ -278,127 +286,137 @@ async fn assert_semantic_fixture(
     .await;
 }
 
-async fn run_semantic_partition(session: &RealProviderTestSession, index: usize) {
-    let partitions = semantic_partitions();
-    let fixtures = partitions
-        .get(index)
-        .unwrap_or_else(|| panic!("semantic partition {index} is missing"));
-    let mut slot = FixtureSlot::new(session);
-    for fixture in fixtures {
-        assert_semantic_fixture(session, &mut slot, fixture).await;
-    }
-    slot.close(session).await;
+// Keep the original open/edit/close boundaries, but amortize project
+// initialization across several independent document lifetimes.
+macro_rules! semantic_batch {
+    ($index:literal) => {
+        paste::paste! {
+            real_provider_test!(
+                [<flow_narrowing_semantics_batch_ $index>],
+                fixture = FIXTURE,
+                async fn run(session) {
+                    let partitions = semantic_partitions();
+                    let batch = partitions.chunks(PARTITIONS_PER_SESSION).nth($index)
+                        .expect("every registered flow batch must have fixtures");
+                    let mut slot = FixtureSlot::new(session);
+                    for fixtures in batch {
+                        for fixture in fixtures {
+                            assert_semantic_fixture(session, &mut slot, fixture).await;
+                        }
+                        slot.close(session).await;
+                    }
+                }
+            );
+        }
+    };
 }
 
-macro_rules! narrowing_partition {
-    ($name:ident, $index:literal) => {
+macro_rules! semantic_batches {
+    ($($index:literal),+) => {
+        pub(crate) const REGISTERED_BATCHES: &[usize] = &[$($index),+];
+        $(semantic_batch!($index);)+
+    };
+}
+
+semantic_batches!(0, 1, 2, 3, 4, 5);
+
+async fn run_narrowing_matrix(
+    session: &RealProviderTestSession,
+    build: fn(usize, bool) -> SfcFixture,
+    sizes: &[usize],
+) {
+    let mut slot = FixtureSlot::new(session);
+    for &size in sizes {
+        for broken in [false, true] {
+            let fixture = build(size, broken);
+            assert_eq!(fixture.guarded_callbacks, size, "{}", fixture.name);
+            assert_fixture(session, &mut slot, &fixture, |_| async {}).await;
+            slot.close(session).await;
+            if broken {
+                // One planted error per callback, plus the canary.
+                assert_eq!(
+                    fixture.expected.len(),
+                    fixture.guarded_callbacks + 1,
+                    "{}: one planted error per callback",
+                    fixture.name
+                );
+            }
+        }
+    }
+}
+
+// Each shape uses one project for the small sweep. The real provider
+// checks both twins of every size with a fresh open and exact authored spans.
+const LIVE_MATRIX_SIZES: [usize; 4] = [16, 32, 64, 128];
+
+// Each component branch guards both an onPick prop and a slot click.
+// Keep all live sizes in callbacks, including the original 1,024-branch case.
+fn component_callbacks(callbacks: usize, broken: bool) -> SfcFixture {
+    component_matrix(callbacks / 2, broken)
+}
+
+macro_rules! live_matrix {
+    ($name:ident, $build:ident) => {
         real_provider_test!(
             $name,
             fixture = FIXTURE,
             async fn run(session) {
-                run_semantic_partition(session, $index).await;
+                run_narrowing_matrix(session, $build, &LIVE_MATRIX_SIZES).await;
             }
         );
     };
 }
 
-narrowing_partition!(flow_narrowing_semantics_are_exact, 0);
-narrowing_partition!(flow_narrowing_semantics_partition_1, 1);
-narrowing_partition!(flow_narrowing_semantics_partition_2, 2);
-narrowing_partition!(flow_narrowing_semantics_partition_3, 3);
-narrowing_partition!(flow_narrowing_semantics_partition_4, 4);
-narrowing_partition!(flow_narrowing_semantics_partition_5, 5);
-narrowing_partition!(flow_narrowing_semantics_partition_6, 6);
-narrowing_partition!(flow_narrowing_semantics_partition_7, 7);
-narrowing_partition!(flow_narrowing_semantics_partition_8, 8);
-narrowing_partition!(flow_narrowing_semantics_partition_9, 9);
-narrowing_partition!(flow_narrowing_semantics_partition_10, 10);
-narrowing_partition!(flow_narrowing_semantics_partition_11, 11);
-narrowing_partition!(flow_narrowing_semantics_partition_12, 12);
-narrowing_partition!(flow_narrowing_semantics_partition_13, 13);
-narrowing_partition!(flow_narrowing_semantics_partition_14, 14);
-narrowing_partition!(flow_narrowing_semantics_partition_15, 15);
-narrowing_partition!(flow_narrowing_semantics_partition_16, 16);
-narrowing_partition!(flow_narrowing_semantics_partition_17, 17);
-narrowing_partition!(flow_narrowing_semantics_partition_18, 18);
-narrowing_partition!(flow_narrowing_semantics_partition_19, 19);
-narrowing_partition!(flow_narrowing_semantics_partition_20, 20);
-narrowing_partition!(flow_narrowing_semantics_partition_21, 21);
-narrowing_partition!(flow_narrowing_semantics_partition_22, 22);
-narrowing_partition!(flow_narrowing_semantics_partition_23, 23);
-narrowing_partition!(flow_narrowing_semantics_partition_24, 24);
-narrowing_partition!(flow_narrowing_semantics_partition_25, 25);
-narrowing_partition!(flow_narrowing_semantics_partition_26, 26);
+live_matrix!(flow_narrowing_every_callback, flat_matrix);
+live_matrix!(flow_narrowing_nested_callbacks, nested_matrix);
+live_matrix!(flow_narrowing_component_callbacks, component_callbacks);
+live_matrix!(
+    flow_narrowing_nested_component_callbacks,
+    nested_component_matrix
+);
 
-async fn run_narrowing_matrix(
-    session: &RealProviderTestSession,
-    build: fn(usize, bool) -> SfcFixture,
-    size: usize,
-) {
-    let mut slot = FixtureSlot::new(session);
-    for broken in [false, true] {
-        let fixture = build(size, broken);
-        assert_fixture(session, &mut slot, &fixture, |_| async {}).await;
-        slot.close(session).await;
-        if broken {
-            // One planted error per callback, plus the canary.
-            assert_eq!(
-                fixture.expected.len(),
-                fixture.guarded_callbacks + 1,
-                "{}: one planted error per callback",
-                fixture.name
-            );
-        }
+// The full provider lane also runs the large shapes in separate projects.
+// The compiler's work-counter tests exercise 128 through 1024 on every PR.
+mod nightly_scale {
+    use super::*;
+
+    macro_rules! large_matrix {
+        ($name:ident, $build:ident, $($size:literal),+) => {
+            paste::paste! {
+                $(
+                    real_provider_test!(
+                        [<$name _ $size>],
+                        fixture = FIXTURE,
+                        async fn run(session) {
+                            run_narrowing_matrix(session, $build, &[$size]).await;
+                        }
+                    );
+                )+
+            }
+        };
     }
-}
 
-/// Each size gets its own provider session. Reopen the document with each
-/// twin's full source and require its own canary and exact diagnostics.
-macro_rules! narrowing_matrix_case {
-    ($name:ident, $build:ident, $($size:literal),+) => {
-        paste::paste! {
-            $(
-                real_provider_test!(
-                    [<$name _ $size>],
-                    fixture = FIXTURE,
-                    async fn run(session) {
-                        run_narrowing_matrix(session, ide_fixtures::$build, $size).await;
-                    }
-                );
-            )+
-        }
-    };
+    large_matrix!(flow_narrowing_every_callback, flat_matrix, 256, 512, 1024);
+    large_matrix!(
+        flow_narrowing_nested_callbacks,
+        nested_matrix,
+        256,
+        512,
+        1024
+    );
+    large_matrix!(
+        flow_narrowing_component_callbacks,
+        component_callbacks,
+        256,
+        512,
+        1024,
+        2048
+    );
+    large_matrix!(
+        flow_narrowing_nested_component_callbacks,
+        nested_component_matrix,
+        256,
+        512,
+        1024
+    );
 }
-
-narrowing_matrix_case!(
-    flow_narrowing_linear_matrix_checks_every_callback,
-    flat_matrix,
-    128,
-    256,
-    512,
-    1024
-);
-narrowing_matrix_case!(
-    flow_narrowing_linear_matrix_checks_nested_callbacks,
-    nested_matrix,
-    128,
-    256,
-    512,
-    1024
-);
-narrowing_matrix_case!(
-    flow_narrowing_linear_matrix_checks_component_callbacks,
-    component_matrix,
-    128,
-    256,
-    512,
-    1024
-);
-narrowing_matrix_case!(
-    flow_narrowing_linear_matrix_checks_nested_component_callbacks,
-    nested_component_matrix,
-    128,
-    256,
-    512,
-    1024
-);

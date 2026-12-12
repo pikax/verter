@@ -24,8 +24,8 @@ Filter globs are plain positive globs (`**` spans path segments, `*` stays in on
 
 **A merge is not tested twice.** On a push to `main`, `detect-changes` first runs `scripts/release-proof.mjs --landed`: when the pushed commit is the squash of a pull request, and a successful CI run of THAT pull request recorded testing exactly the squash's tree, every lane is off and `CI Required` passes on that proof, so the commit on `main` keeps its green tick without re-running the pull request's lanes. The record is a `ci-tested` notice (`pull=<number> tree=<sha>`) that `detect-changes` leaves on every pull request run: a `pull_request` run tests `refs/pull/N/merge`, not the head, and GitHub forgets which pull request a run belonged to once it merges. Another pull request sharing the head tested another base, so its run never counts. A force-push, a direct push, a run that tested another tree, or any commit the proof cannot vouch for runs CI as usual.
 
-- **Rust changes** (`crates/**`, `Cargo.toml`, etc.) -- `rust-fmt`, `rust-clippy`, `rust-clippy-wasm`, `rust-build-configs`, one provider-free `rust-test-build` archive consumed by `rust-test`; the required `rust-observe` smoke (`node scripts/observe-lane.mjs smoke`) builds a small host-backed example with `semantic-observe`, verifies generated output and a stored compile audit record, and checks that disabling audit preserves the output and stores no record. It builds no test harnesses or full-suite fixture metadata. The full instrumented Rust suite runs nightly. The closure-gated `rust-providers-live` job (the serial tsgo libtest lane; the tsserver lane runs in `tsserver-nightly.yml`), the standalone `compiler-contracts` lane, BF2 and the Svelte conformance lane run when their root crates' closure is touched
-- **Proto changes** -- `proto-fmt` regenerates with the pinned `buf`/`oxfmt` tools and byte-compares the complete committed TypeScript binding tree
+- **Rust changes** (`crates/**`, `Cargo.toml`, etc.) -- `rust-clippy` (format and lint), `wasm-checks`, `rust-build-configs`, one provider-free `rust-test-build` archive consumed by `rust-test`; the required `rust-observe` smoke (`node scripts/observe-lane.mjs smoke`) builds a small host-backed example with `semantic-observe`, verifies generated output and a stored compile audit record, and checks that disabling audit preserves the output and stores no record. It builds no test harnesses or full-suite fixture metadata. The full instrumented Rust suite runs nightly. The closure-gated `rust-providers-live` job (the serial tsgo libtest lane; the tsserver lane runs in `tsserver-nightly.yml`), the standalone `compiler-contracts` lane, BF2 and the Svelte conformance lane run when their root crates' closure is touched. PRs run live flow narrowing with 16, 32, 64 and 128 callbacks per shape. Nightly provider runs also cover 256, 512 and 1,024 callbacks, plus 2,048 for the two-callback component shape. Full compiler growth checks stay in the PR gate.
+- **Proto changes** -- `js-checks` shares dependency setup with the independently selected Svelte client smokes. The proto step regenerates with the pinned `buf`/`oxfmt` tools and byte-compares the complete committed TypeScript binding tree
 - **JS changes** (`packages/**`, `package.json`, etc.) -- `js-build-test`, plus the native binding's workspace suites; its script self-tests run `test:scripts:ci`, which omits the tests another required lane already owns (the ARH dirty twins in `architecture-health`, the lane self-tests in their lanes, the sfc-projection verifiers in `sfc-projection`, the aggregate test in its own step)
 - **Native binding changes** (verter_napi's crate closure plus any JS change) -- `native-test` runs the native-backed package suites against the default release binding, which reports unavailable audit capture, so its capture-aware specs assert the unavailable outcome; `native-observe-test` builds the binding with `semantic-observe` (`pnpm --filter @verter/native build:observe:debug`), fails unless `captureAvailability()` is `"Available"`, and runs `@verter/native` and `@verter/typeinfo` so the record-reading cases still run
 - **Script changes** (`scripts/**`) -- `js-build-test` for the scripts' self-tests; a script a lane executes also selects that lane
@@ -35,11 +35,9 @@ Filter globs are plain positive globs (`**` spans path segments, `*` stays in on
 - **Browser-host changes** (`packages/browser-host/**`, `scripts/browser-host-gate*.mjs`, `tests/browser-host/**`, plus the wasm filter) -- `browser-host` runs `node scripts/browser-host-gate.mjs --skip-build` after `wasm-build` in the official Playwright container, pinned to the version resolved in `pnpm-lock.yaml` with its browsers and system libraries preinstalled: wasm32 census, native same-fixture probe, Chromium/Firefox/WebKit workers; missing browsers, exports, tests or empty operation arrays fail
 - **JetBrains plugin changes** (`extensions/jetbrains/**`, `scripts/jetbrains-gate*.mjs`, `tests/jetbrains-product/**`) -- `jetbrains-plugin` runs `node scripts/jetbrains-gate.mjs` on a JDK 21 runner: the pinned Gradle build's real JVM tests (including JBT1H real-IDE capture hooks), the IntelliJ plugin verifier (every failure level, pinned WebStorm build only) and installable packaging, failing closed on missing JDK/SDK, build output or test evidence. The comparison recorder (`packages/dx-harness/jetbrains`) is typechecked and unit-tested on the `dx-harness-hermetic` lane; that job is the Node side of the jetbrains-product profile.
 
-After `detect-changes`, artifact producers, projection shards and long builds
-can start immediately.
-A second group of checks waits for the tree-wide TypeScript pin guard. This
-gives producers priority when runner slots are limited. The guard also runs
-on docs-only changes. `CI Required` checks the guard and each job directly.
+The tree-wide TypeScript pin guard runs in `detect-changes`, including on
+docs-only changes. Selected jobs can start once detection finishes.
+`CI Required` checks the result of detection and every selected job.
 
 The host build matrix follows the native artifact and editor gates. When
 an ordinary PR needs both, `scripts/build-host.mjs --single-pass` lets the
@@ -59,8 +57,9 @@ Host and wasm32 Clippy run independently on the same Rust changes. The
 transport feature lint also runs on every Rust change, alongside the transport
 build when selected. The comparison runs once its executable and both native
 and WASM artifacts are ready. The release and shipped-configuration checks
-run in parallel. Lapce and Zed build and lint their WASI targets while the
-optimized server builds. All four editor smoke tests share that server.
+run in parallel. The editor contracts job builds and lints the Lapce and
+Zed WASI targets on the same runner that runs the host-side checks.
+All four editor smoke tests share the optimized server.
 
 Core nextest alone consumes the shared archive. The archive, tsgo and
 transport builds share an sccache namespace for compatible compilation units.

@@ -1096,30 +1096,30 @@ fn nested_slot_forwards_through_plain_wrapper_element() {
     for result in pipeline_outputs(
         "<template><div class=\"panel\"><header><slot name=\"header\">Untitled</slot></header><main><slot /></main></div></template>",
     ) {
-    // Fallback ("Untitled") gets its own hoisted template, like a v-if branch.
-    assert!(
-        result.contains(r#"_template("Untitled""#),
-        "fallback content must hoist to its own template, got:\n{result}"
-    );
-    // Each wrapper's only content is its slot — 1-arg append, no `<!>`.
-    assert!(
-        !result.contains("<!>"),
-        "neither slot needs an anchor (each is the sole content of its \
-         wrapper) — got:\n{result}"
-    );
-    assert!(result.contains("_createSlot("), "got:\n{result}");
-    assert!(result.contains("_setInsertionState("), "got:\n{result}");
-    // Skeleton is whitespace-clean: `<div class=panel><header></header><main>`.
-    assert!(
-        result.contains(r#""<div class=panel><header></header><main>""#),
-        "inter-tag whitespace must be stripped (WhitespaceNewline), got:\n{result}"
-    );
-    // Unnamed fallback-less default slot: `_createSlot()`.
-    assert!(
-        result.contains("_createSlot()"),
-        "an unnamed slot with no fallback must omit all trailing default \
-         args, got:\n{result}"
-    );
+        // Fallback ("Untitled") gets its own hoisted template, like a v-if branch.
+        assert!(
+            result.contains(r#"_template("Untitled""#),
+            "fallback content must hoist to its own template, got:\n{result}"
+        );
+        // Each wrapper's only content is its slot — 1-arg append, no `<!>`.
+        assert!(
+            !result.contains("<!>"),
+            "neither slot needs an anchor (each is the sole content of its \
+             wrapper) — got:\n{result}"
+        );
+        assert!(result.contains("_createSlot("), "got:\n{result}");
+        assert!(result.contains("_setInsertionState("), "got:\n{result}");
+        // Skeleton is whitespace-clean: `<div class=panel><header></header><main>`.
+        assert!(
+            result.contains(r#""<div class=panel><header></header><main>""#),
+            "inter-tag whitespace must be stripped (WhitespaceNewline), got:\n{result}"
+        );
+        // Unnamed fallback-less default slot: `_createSlot()`.
+        assert!(
+            result.contains("_createSlot()"),
+            "an unnamed slot with no fallback must omit all trailing default \
+             args, got:\n{result}"
+        );
     }
 }
 

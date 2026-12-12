@@ -214,7 +214,7 @@ export const PATH_FILTERS = Object.freeze({
     "docs/evidence/signature-kernel/**",
     "docs/generated/**",
     ".claude/skills/component-meta/SKILL.md",
-    // Lint and format configuration (rust-clippy, rust-build-configs, rust-fmt).
+    // Lint and format configuration (rust-clippy, rust-build-configs).
     "clippy.toml",
     "rustfmt.toml",
     // Scripts Rust tests execute: the corpus-audit and typeinfo-manifest
