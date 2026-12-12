@@ -664,13 +664,23 @@ fn component_destructuring_let_alias_fails_closed() {
 }
 
 #[test]
-fn component_class_directive_fails_closed() {
-    // A `class:` directive on a COMPONENT is invalid Svelte (a component is not a DOM host) —
-    // it fails CLOSED, NOT silently dropped (a silent no-op would emit `<Child class:foo={x}/>`
-    // as `Child($$anchor, {})`, dropping the directive).
-    assert_fail_closed(
-        "<script>import Child from './Child.svelte'; let x = $state(0);</script>\n<Child class:foo={x} />\n",
-        |s| {
+fn component_class_and_style_directives_fail_closed() {
+    for (label, source) in [
+        // A `class:` directive on a COMPONENT is invalid Svelte (a component is not a DOM host) —
+        // it fails CLOSED, NOT silently dropped (a silent no-op would emit `<Child class:foo={x}/>`
+        // as `Child($$anchor, {})`, dropping the directive).
+        (
+            "component class directive",
+            "<script>import Child from './Child.svelte'; let x = $state(0);</script>\n<Child class:foo={x} />\n",
+        ),
+        // A `style:` directive on a COMPONENT is likewise invalid — fail CLOSED, never a silent
+        // drop (sibling to the `class:` / `use:` / `transition:` component-directive refusal).
+        (
+            "component style directive",
+            "<script>import Child from './Child.svelte'; let x = $state(0);</script>\n<Child style:color={x} />\n",
+        ),
+    ] {
+        assert_fail_closed_labeled(label, source, |s| {
             matches!(
                 s,
                 UnsupportedSvelteRuntimeSurface::ComponentOrSnippet {
@@ -678,26 +688,8 @@ fn component_class_directive_fails_closed() {
                     ..
                 }
             )
-        },
-    );
-}
-
-#[test]
-fn component_style_directive_fails_closed() {
-    // A `style:` directive on a COMPONENT is likewise invalid — fail CLOSED, never a silent
-    // drop (sibling to the `class:` / `use:` / `transition:` component-directive refusal).
-    assert_fail_closed(
-        "<script>import Child from './Child.svelte'; let x = $state(0);</script>\n<Child style:color={x} />\n",
-        |s| {
-            matches!(
-                s,
-                UnsupportedSvelteRuntimeSurface::ComponentOrSnippet {
-                    construct: "directive",
-                    ..
-                }
-            )
-        },
-    );
+        });
+    }
 }
 
 #[test]
@@ -1477,31 +1469,31 @@ fn props_whole_object_component_spread_lowers_spread_props() {
 // sibling; each fails if its refusal arm were removed). ──
 
 #[test]
-fn props_rest_call_with_arg_fails_closed() {
-    // `$props(x)` — the only accepted call shape is zero-arg. One arg is the
-    // surviving invalid-arguments arm.
-    assert_fail_closed(
-        "<script>let { a, ...rest } = $props(x);</script>\n<p>{a}</p>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::AdvancedRune { rune, .. } if *rune == "$props() invalid arguments"),
-    );
-}
-
-#[test]
-fn props_rest_call_with_two_args_fails_closed() {
-    // `$props(x, y)` — invalid arguments (surviving arm).
-    assert_fail_closed(
-        "<script>let { a, ...rest } = $props(x, y);</script>\n<p>{a}</p>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::AdvancedRune { rune, .. } if *rune == "$props() invalid arguments"),
-    );
-}
-
-#[test]
-fn props_rest_call_with_spread_arg_fails_closed() {
-    // `$props(...x)` — invalid arguments (surviving arm; a spread arg is non-empty).
-    assert_fail_closed(
-        "<script>let { a, ...rest } = $props(...x);</script>\n<p>{a}</p>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::AdvancedRune { rune, .. } if *rune == "$props() invalid arguments"),
-    );
+fn props_rest_requires_a_call_without_arguments() {
+    for (label, source) in [
+        // `$props(x)` — the only accepted call shape is zero-arg. One arg is the
+        // surviving invalid-arguments arm.
+        (
+            "props rest call with arg",
+            "<script>let { a, ...rest } = $props(x);</script>\n<p>{a}</p>\n",
+        ),
+        // `$props(x, y)` — invalid arguments (surviving arm).
+        (
+            "props rest call with two args",
+            "<script>let { a, ...rest } = $props(x, y);</script>\n<p>{a}</p>\n",
+        ),
+        // `$props(...x)` — invalid arguments (surviving arm; a spread arg is non-empty).
+        (
+            "props rest call with spread arg",
+            "<script>let { a, ...rest } = $props(...x);</script>\n<p>{a}</p>\n",
+        ),
+    ] {
+        assert_fail_closed_labeled(
+            label,
+            source,
+            |s| matches!(s, UnsupportedSvelteRuntimeSurface::AdvancedRune { rune, .. } if *rune == "$props() invalid arguments"),
+        );
+    }
 }
 
 #[test]
@@ -2819,25 +2811,27 @@ fn boolean_props_module_matches_the_committed_jsdom_smoke_fixture() {
 }
 
 #[test]
-fn props_computed_key_fails_closed_not_partial() {
-    // R7b: a computed-key `$props()` destructure (`{ [k]: a }`) is rejected by
-    // official (`props_invalid_pattern`); Verter fails closed rather than reading
-    // the wrong key. RED against the prior classifier (which accepted it as
-    // basic).
-    assert_fail_closed(
-        "<script>const k = 'x'; let { [k]: a } = $props();</script>\n<p>{a}</p>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::AdvancedRune { .. }),
-    );
-}
-
-#[test]
-fn props_nested_destructure_fails_closed_not_partial() {
-    // R7b: a nested `$props()` destructure (`{ a: { b } }`) is rejected by official
-    // (`props_invalid_pattern`); Verter fails closed.
-    assert_fail_closed(
-        "<script>let { a: { b } } = $props();</script>\n<p>{b}</p>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::AdvancedRune { .. }),
-    );
+fn unsupported_props_patterns_fail_closed() {
+    for (label, source) in [
+        // R7b: a computed-key `$props()` destructure (`{ [k]: a }`) is rejected by
+        // official (`props_invalid_pattern`); Verter fails closed rather than reading
+        // the wrong key. RED against the prior classifier (which accepted it as
+        // basic).
+        (
+            "props computed key",
+            "<script>const k = 'x'; let { [k]: a } = $props();</script>\n<p>{a}</p>\n",
+        ),
+        // R7b: a nested `$props()` destructure (`{ a: { b } }`) is rejected by official
+        // (`props_invalid_pattern`); Verter fails closed.
+        (
+            "props nested destructure",
+            "<script>let { a: { b } } = $props();</script>\n<p>{b}</p>\n",
+        ),
+    ] {
+        assert_fail_closed_labeled(label, source, |s| {
+            matches!(s, UnsupportedSvelteRuntimeSurface::AdvancedRune { .. })
+        });
+    }
 }
 
 #[test]
@@ -3615,31 +3609,31 @@ fn props_id_module_script_fails_closed() {
 }
 
 #[test]
-fn props_id_uncalled_member_fails_closed() {
-    // An uncalled `$props.id` (no parens) — official `rune_missing_parentheses`.
-    assert_fail_closed(
-        "<script>const f = $props.id;</script>\n<p>{f}</p>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::AdvancedRune { rune, .. } if *rune == "$props.id"),
-    );
-}
-
-#[test]
-fn props_id_with_arguments_fails_closed() {
-    // `$props.id('x')` — official `rune_invalid_arguments` (zero args only), even
-    // in the valid declarator position.
-    assert_fail_closed(
-        "<script>const uid = $props.id('x');</script>\n<p>{uid}</p>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::AdvancedRune { rune, .. } if *rune == "$props.id"),
-    );
-}
-
-#[test]
-fn props_id_with_spread_argument_fails_closed() {
-    // `$props.id(...a)` — official `rune_invalid_spread`.
-    assert_fail_closed(
-        "<script>const uid = $props.id(...[1]);</script>\n<p>{uid}</p>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::AdvancedRune { rune, .. } if *rune == "$props.id"),
-    );
+fn props_id_requires_a_call_without_arguments() {
+    for (label, source) in [
+        // An uncalled `$props.id` (no parens) — official `rune_missing_parentheses`.
+        (
+            "props id uncalled member",
+            "<script>const f = $props.id;</script>\n<p>{f}</p>\n",
+        ),
+        // `$props.id('x')` — official `rune_invalid_arguments` (zero args only), even
+        // in the valid declarator position.
+        (
+            "props id with arguments",
+            "<script>const uid = $props.id('x');</script>\n<p>{uid}</p>\n",
+        ),
+        // `$props.id(...a)` — official `rune_invalid_spread`.
+        (
+            "props id with spread argument",
+            "<script>const uid = $props.id(...[1]);</script>\n<p>{uid}</p>\n",
+        ),
+    ] {
+        assert_fail_closed_labeled(
+            label,
+            source,
+            |s| matches!(s, UnsupportedSvelteRuntimeSurface::AdvancedRune { rune, .. } if *rune == "$props.id"),
+        );
+    }
 }
 
 #[test]
@@ -4351,25 +4345,25 @@ fn props_instance_script_prop_write_stays_fail_closed() {
 }
 
 #[test]
-fn props_plain_default_ts_nonnull_member_update_fails_closed() {
-    // `a!.b.c++` on a PLAIN default prop (no `$bindable`) — the flags path
-    // shares the same fail-closed chain classification as the bindable wrap
-    // path (one gate, not per-lane checks).
-    assert_fail_closed(
-        "<script>let { a = { b: { c: 0 } } } = $props();</script>\n<button onclick={() => a!.b.c++}>{a}</button>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::DestructuringWrite { .. }),
-    );
-}
-
-#[test]
-fn props_plain_computed_key_ts_nonnull_update_fails_closed() {
-    // `v.a[k!]++` — a non-null-wrapped computed key deeper in the chain, on a
-    // PLAIN default prop (no `$bindable`): the flags path shares the same
-    // fail-closed key inspection as the bindable wrap path.
-    assert_fail_closed(
-        "<script>let { v = { a: { b: 0 } }, k = 'b' } = $props();</script>\n<button onclick={() => v.a[k!]++}>{v}</button>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::DestructuringWrite { .. }),
-    );
+fn plain_prop_member_writes_reject_non_null_assertions() {
+    for (label, source) in [
+        // `a!.b.c++` on a PLAIN default prop (no `$bindable`) — the flags path
+        // shares the same fail-closed chain classification as the bindable wrap
+        // path (one gate, not per-lane checks).
+        (
+            "props plain default ts nonnull member update",
+            "<script>let { a = { b: { c: 0 } } } = $props();</script>\n<button onclick={() => a!.b.c++}>{a}</button>\n",
+        ),
+        // `v.a[k!]++` — a non-null-wrapped computed key deeper in the chain, on a
+        // PLAIN default prop (no `$bindable`): the flags path shares the same
+        // fail-closed key inspection as the bindable wrap path.
+        (
+            "props plain computed key ts nonnull update",
+            "<script>let { v = { a: { b: 0 } }, k = 'b' } = $props();</script>\n<button onclick={() => v.a[k!]++}>{v}</button>\n",
+        ),
+    ] {
+        assert_fail_closed_labeled(label, source, |s| matches!(s, UnsupportedSvelteRuntimeSurface::DestructuringWrite { .. }));
+    }
 }
 
 #[test]
@@ -4705,52 +4699,47 @@ fn props_default_shadowed_param_write_keeps_prop_read_only_flag_19() {
 // the rail's typed refusal.
 
 #[test]
-fn props_default_object_destructuring_write_fails_closed() {
-    // `let { a = ({ a } = { a: 1 }) } = $props();` — official svelte@5.56.10
-    // ACCEPTS the OBJECT-pattern destructuring-assignment write inside the
-    // default, assigning through the prop setter (oracle-verified emit):
-    //   let a = $.prop($$props, 'a', 23, () => (($$value) => {
-    //       a($$value.a);
-    //       return $$value;
-    //   })({ a: 1 }));
-    // Verter deliberately fails ALL destructuring-assignment writes closed
-    // through the shared `DestructuringWrite` rail, so this officially-
-    // accepted form refuses too — the pin documents the boundary so the
-    // exclusion stays explicit, not silent. It must go RED if destructuring
-    // writes ever start emitting WITHOUT the rail's typed refusal.
-    assert_fail_closed(
-        "<script>let { a = ({ a } = { a: 1 }) } = $props();</script>\n<p>{a}</p>\n",
-        |s| {
+fn props_default_destructuring_writes_fail_closed() {
+    for (label, source) in [
+        // `let { a = ({ a } = { a: 1 }) } = $props();` — official svelte@5.56.10
+        // ACCEPTS the OBJECT-pattern destructuring-assignment write inside the
+        // default, assigning through the prop setter (oracle-verified emit):
+        //   let a = $.prop($$props, 'a', 23, () => (($$value) => {
+        //       a($$value.a);
+        //       return $$value;
+        //   })({ a: 1 }));
+        // Verter deliberately fails ALL destructuring-assignment writes closed
+        // through the shared `DestructuringWrite` rail, so this officially-
+        // accepted form refuses too — the pin documents the boundary so the
+        // exclusion stays explicit, not silent. It must go RED if destructuring
+        // writes ever start emitting WITHOUT the rail's typed refusal.
+        (
+            "props default object destructuring write",
+            "<script>let { a = ({ a } = { a: 1 }) } = $props();</script>\n<p>{a}</p>\n",
+        ),
+        // `let { a = ([a] = [1]) } = $props();` — the ARRAY-pattern form. Official
+        // svelte@5.56.10 ACCEPTS it, assigning through the prop setter over the
+        // destructured array (oracle-verified emit):
+        //   let a = $.prop($$props, 'a', 23, () => (($$value) => {
+        //       var $$array = $.to_array($$value, 1);
+        //       a($$array[0]);
+        //       return $$value;
+        //   })([1]));
+        // Verter fails it closed through the same shared `DestructuringWrite`
+        // rail — both pattern kinds sit on one explicit, documented boundary; a
+        // silent acceptance/emission without the typed refusal turns this RED.
+        (
+            "props default array destructuring write",
+            "<script>let { a = ([a] = [1]) } = $props();</script>\n<p>{a}</p>\n",
+        ),
+    ] {
+        assert_fail_closed_labeled(label, source, |s| {
             matches!(
                 s,
                 UnsupportedSvelteRuntimeSurface::DestructuringWrite { .. }
             )
-        },
-    );
-}
-
-#[test]
-fn props_default_array_destructuring_write_fails_closed() {
-    // `let { a = ([a] = [1]) } = $props();` — the ARRAY-pattern form. Official
-    // svelte@5.56.10 ACCEPTS it, assigning through the prop setter over the
-    // destructured array (oracle-verified emit):
-    //   let a = $.prop($$props, 'a', 23, () => (($$value) => {
-    //       var $$array = $.to_array($$value, 1);
-    //       a($$array[0]);
-    //       return $$value;
-    //   })([1]));
-    // Verter fails it closed through the same shared `DestructuringWrite`
-    // rail — both pattern kinds sit on one explicit, documented boundary; a
-    // silent acceptance/emission without the typed refusal turns this RED.
-    assert_fail_closed(
-        "<script>let { a = ([a] = [1]) } = $props();</script>\n<p>{a}</p>\n",
-        |s| {
-            matches!(
-                s,
-                UnsupportedSvelteRuntimeSurface::DestructuringWrite { .. }
-            )
-        },
-    );
+        });
+    }
 }
 
 // ---------------------------------------------------------------------------

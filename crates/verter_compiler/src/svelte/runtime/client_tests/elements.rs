@@ -628,36 +628,32 @@ fn datalist_element_fails_closed_at_the_element_allowlist() {
 // — the attr silently VANISHES. Fail closed.
 
 #[test]
-fn custom_element_static_attr_fails_closed() {
-    // F-γ: `<my-widget foo="bar">` → official `$.set_custom_element_data(my_widget,
-    // 'foo', 'bar')`. RED: Verter dropped `foo` entirely (no skeleton entry, no
-    // setter).
-    assert_fail_closed(
-        "<script>let c = $state(0);</script>\n<my-widget foo=\"bar\"></my-widget>\n<button onclick={() => c++}>{c}</button>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::HostOrCustomElement { .. }),
-    );
-}
-
-#[test]
-fn customized_builtin_static_attr_fails_closed() {
-    // F-γ: a customized built-in (`is=`) with a non-`is` static attr — official
-    // `$.set_custom_element_data(button, 'foo', 'bar')`. Fail closed.
-    assert_fail_closed(
-        "<script>let c = $state(0);</script>\n<button is=\"my-btn\" foo=\"bar\">x</button>\n<button onclick={() => c++}>{c}</button>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::HostOrCustomElement { .. }),
-    );
-}
-
-#[test]
-fn customized_builtin_is_only_now_fails_closed_at_the_element_gate() {
-    // DEMOTION proof: a customized built-in with ONLY the `is` attr USED to serialize
-    // `is="my-btn"` and emit a Main. Under the strict allowlist, ANY element carrying
-    // an `is` attribute is rejected at the element gate (`host-custom-element`)
-    // BEFORE the attr walk — so an `is`-only `<button>` now fails closed (no Main).
-    assert_fail_closed(
-        "<script>let c = $state(0);</script>\n<button is=\"my-btn\">x</button>\n<button onclick={() => c++}>{c}</button>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::HostOrCustomElement { .. }),
-    );
+fn custom_elements_with_static_attributes_fail_closed() {
+    for (label, source) in [
+        // F-γ: `<my-widget foo="bar">` → official `$.set_custom_element_data(my_widget,
+        // 'foo', 'bar')`. RED: Verter dropped `foo` entirely (no skeleton entry, no
+        // setter).
+        (
+            "custom element static attr",
+            "<script>let c = $state(0);</script>\n<my-widget foo=\"bar\"></my-widget>\n<button onclick={() => c++}>{c}</button>\n",
+        ),
+        // F-γ: a customized built-in (`is=`) with a non-`is` static attr — official
+        // `$.set_custom_element_data(button, 'foo', 'bar')`. Fail closed.
+        (
+            "customized builtin static attr",
+            "<script>let c = $state(0);</script>\n<button is=\"my-btn\" foo=\"bar\">x</button>\n<button onclick={() => c++}>{c}</button>\n",
+        ),
+        // DEMOTION proof: a customized built-in with ONLY the `is` attr USED to serialize
+        // `is="my-btn"` and emit a Main. Under the strict allowlist, ANY element carrying
+        // an `is` attribute is rejected at the element gate (`host-custom-element`)
+        // BEFORE the attr walk — so an `is`-only `<button>` now fails closed (no Main).
+        (
+            "customized builtin is only now",
+            "<script>let c = $state(0);</script>\n<button is=\"my-btn\">x</button>\n<button onclick={() => c++}>{c}</button>\n",
+        ),
+    ] {
+        assert_fail_closed_labeled(label, source, |s| matches!(s, UnsupportedSvelteRuntimeSurface::HostOrCustomElement { .. }));
+    }
 }
 
 // ── static-import malformed/adjacent siblings — every accepted import/bind/read
