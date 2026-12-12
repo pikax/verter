@@ -35,7 +35,8 @@ Filter globs are plain positive globs (`**` spans path segments, `*` stays in on
 - **Browser-host changes** (`packages/browser-host/**`, `scripts/browser-host-gate*.mjs`, `tests/browser-host/**`, plus the wasm filter) -- `browser-host` runs `node scripts/browser-host-gate.mjs --skip-build` after `wasm-build` in the official Playwright container, pinned to the version resolved in `pnpm-lock.yaml` with its browsers and system libraries preinstalled: wasm32 census, native same-fixture probe, Chromium/Firefox/WebKit workers; missing browsers, exports, tests or empty operation arrays fail
 - **JetBrains plugin changes** (`extensions/jetbrains/**`, `scripts/jetbrains-gate*.mjs`, `tests/jetbrains-product/**`) -- `jetbrains-plugin` runs `node scripts/jetbrains-gate.mjs` on a JDK 21 runner: the pinned Gradle build's real JVM tests (including JBT1H real-IDE capture hooks), the IntelliJ plugin verifier (every failure level, pinned WebStorm build only) and installable packaging, failing closed on missing JDK/SDK, build output or test evidence. The comparison recorder (`packages/dx-harness/jetbrains`) is typechecked and unit-tested on the `dx-harness-hermetic` lane; that job is the Node side of the jetbrains-product profile.
 
-After `detect-changes`, artifact producers and long builds can start immediately.
+After `detect-changes`, artifact producers, projection shards and long builds
+can start immediately.
 A second group of checks waits for the tree-wide TypeScript pin guard. This
 gives producers priority when runner slots are limited. The guard also runs
 on docs-only changes. `CI Required` checks the guard and each job directly.
@@ -43,8 +44,9 @@ on docs-only changes. `CI Required` checks the guard and each job directly.
 The host build matrix follows the native artifact and editor gates. When
 an ordinary PR needs both, `scripts/build-host.mjs --single-pass` lets the
 N-API CLI build both packages in one Cargo invocation for the host target.
-The joint build uses sccache across revisions of the PR. A single product builds
-alone. Pushes and release rehearsals build the two products independently
+The joint build uses a fresh target directory to avoid competing for cache
+space with the test builds. A single requested product builds alone.
+Pushes and release rehearsals build the two products independently
 to preserve their separate feature sets.
 
 On ordinary PRs the optimized host and WASM artifacts use the release profile
@@ -60,10 +62,9 @@ and WASM artifacts are ready. The release and shipped-configuration checks
 run in parallel. Lapce and Zed build and lint their WASI targets while the
 optimized server builds. All four editor smoke tests share that server.
 
-Core nextest alone consumes the shared archive. The archive, tsgo, transport,
-debug LSP and instrumented native builds share an sccache namespace for
-compatible compilation units. These CI builds omit debug line tables, which
-can reduce backtrace detail.
+Core nextest alone consumes the shared archive. The archive, tsgo and
+transport builds share an sccache namespace for compatible compilation units.
+These CI test builds omit debug line tables, which can reduce backtrace detail.
 The provider runner builds only the targets that own the selected suites.
 Caches are restored on every ref and saved only from `main` (`save-if` on
 rust-cache, a restore/save split for Gradle): the repository's
