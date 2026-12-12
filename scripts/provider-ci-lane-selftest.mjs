@@ -124,6 +124,8 @@ function syntheticInventory() {
   for (const selector of PROVIDER_LIVE_SELECTORS) {
     const suite = (suites[selector.package] ||= {
       "package-name": selector.package,
+      "binary-id":
+        selector.package === "verter_session" ? "verter_session::main" : selector.package,
       testcases: {},
     });
     if (selector.kind === "exact") {
@@ -151,6 +153,14 @@ test("provider filters form one non-empty, disjoint canonical partition", () => 
   assert.ok(verdict.counts.core > 0);
   assert.ok(verdict.counts.tsserver > 0);
   assert.ok(verdict.counts.tsgo > 0);
+
+  // A package filter could otherwise exclude a new test from core without
+  // its binary ever being launched by the live runner.
+  const misplaced = syntheticInventory();
+  misplaced["rust-suites"].verter_session["binary-id"] = "verter_session::other";
+  const rejected = verifyProviderCiPartition(misplaced);
+  assert.equal(rejected.ok, false);
+  assert.match(rejected.errors.join("\n"), /verter_session::other.*verter_session::main/);
 
   const missingExact = syntheticInventory();
   const exact = PROVIDER_LIVE_SELECTORS.find((selector) => selector.kind === "exact");
@@ -242,6 +252,13 @@ test("verify fails at its listing bound and reaps a listing that never returns",
 });
 
 test("provider runners use serial libtest commands instead of nextest", () => {
+  const svelte = providerCargoInvocations("tsgo").find(({ args }) =>
+    args.includes("cases::svelte_typecheck_gate::"),
+  );
+  assert.match(
+    svelte.args.join(" "),
+    /-p verter_session --test main cases::svelte_typecheck_gate::/,
+  );
   for (const lane of ["tsserver", "tsgo"]) {
     const invocations = providerCargoInvocations(lane);
     assert.ok(invocations.length > 0);

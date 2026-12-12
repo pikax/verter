@@ -156,6 +156,9 @@ export const PROVIDER_LIVE_SELECTORS = Object.freeze([
   {
     lane: "tsgo",
     package: "verter_session",
+    // The entire Svelte provider suite lives in tests/main.rs. Compiling
+    // the session library's unit tests and allocator canaries adds no cases.
+    testTarget: "main",
     kind: "prefix",
     value: "cases::svelte_typecheck_gate::",
     example: "cases::svelte_typecheck_gate::projected_runes_props_fixture_type_checks_clean",
@@ -251,6 +254,14 @@ export function verifyProviderCiPartition(listJson) {
       for (let index = 0; index < PROVIDER_LIVE_SELECTORS.length; index++) {
         const selector = PROVIDER_LIVE_SELECTORS[index];
         if (!selectorMatches(selector, packageName, testName)) continue;
+        if (selector.testTarget) {
+          const expected = `${packageName}::${selector.testTarget}`;
+          if (suite["binary-id"] !== expected) {
+            errors.push(
+              `provider test ${testName} is in ${suite["binary-id"]}, but the live runner selects ${expected}`,
+            );
+          }
+        }
         selectorCounts[index]++;
         matches.push(selector);
         const exactKey = `${packageName}\0${testName}`;

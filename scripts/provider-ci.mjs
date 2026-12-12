@@ -235,6 +235,7 @@ export async function verifyArchive(
 
 function selectorCargoInvocation(selector) {
   const args = ["test", "--locked", "--no-fail-fast", "-p", selector.package];
+  if (selector.testTarget) args.push("--test", selector.testTarget);
   const libtestArgs = ["--test-threads=1"];
   switch (selector.kind) {
     case "package":

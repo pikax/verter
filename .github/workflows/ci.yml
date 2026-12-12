@@ -217,11 +217,21 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.97.1
         with:
           components: clippy
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           key: rust-clippy
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      # Reuse the host dependencies for the feature-specific lint. The
+      # comparison tests themselves run after the native and WASM builds.
+      - name: Clippy (transport-equivalence feature)
+        run: cargo clippy -p verter_session --tests --features transport-authoritative -- -D warnings
+      # Host Clippy cannot see the wasm32-only bindings.
+      - name: Clippy (wasm32-unknown-unknown)
+        run: cargo clippy --target wasm32-unknown-unknown -p verter_wasm -- -D warnings
+      - name: Check the instrumented wasm32 build
+        run: cargo check --target wasm32-unknown-unknown -p verter_wasm --features semantic-observe
 
   # ---------------------------------------------------------------------------
   # The build configurations no other job compiles.
@@ -251,23 +261,6 @@ jobs:
   #   crate's two profile-sanity canaries fail loudly if the alternate profile
   #   did not take effect, so a run that silently used `dev` cannot read green.
   #
-  # - wasm32-unknown-unknown. `rust-clippy` above is host-only and cannot see
-  #   target-gated code at all. The existing `editor-lapce` / `editor-zed` jobs
-  #   do run wasm clippy, but against `wasm32-wasip1`/`wasip2` and the SEPARATE
-  #   `extensions/*` manifests; nothing linted the wasm32 build that the
-  #   playground and `@verter/wasm` consumers actually run.
-  #
-  # - The `transport-authoritative` FEATURE. Its suite compiles only when that
-  #   opt-in cargo feature is on, so no job above sees it: a signature change in
-  #   a crate it calls leaves it uncompilable while every default job stays
-  #   green, and the breakage surfaces only when someone runs the suite by hand.
-  #   That already happened — a `transform_vue_style` parameter addition and a
-  #   field-to-method change landed against call sites in that suite and nothing
-  #   failed. Checking the feature keeps the drift loud. Execution of the
-  #   native/WASM comparison lanes lives in `transport-route-equivalence`,
-  #   which consumes the `wasm-build` and `build-native-node` artifacts.
-  #   This clippy step is NOT that lane.
-  #
   # `cargo check` (not `build`) for release: this is a compile-configuration
   # gate, not an artifact producer, and skipping codegen keeps it cheap.
   # ---------------------------------------------------------------------------
@@ -284,9 +277,6 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.97.1
-        with:
-          components: clippy
-          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -301,12 +291,6 @@ jobs:
         run: |
           cargo nextest run --no-fail-fast -p verter_shipped_cfg_contract \
             --cargo-profile no-debug-assertions
-      - name: Clippy (wasm32-unknown-unknown)
-        run: cargo clippy --target wasm32-unknown-unknown -p verter_wasm -- -D warnings
-      - name: Check the instrumented wasm32 build
-        run: cargo check --target wasm32-unknown-unknown -p verter_wasm --features semantic-observe
-      - name: Clippy (transport-equivalence feature)
-        run: cargo clippy -p verter_session --tests --features transport-authoritative -- -D warnings
 
   # Build the provider-free default-feature Rust test universe once. Real
   # providers have separate serial libtest jobs below because each third-party
@@ -318,6 +302,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 95
     env:
+      # Four consumers download and extract this archive. Omit debug
+      # line tables in CI while keeping test assertions and overflow checks.
+      CARGO_PROFILE_TEST_DEBUG: "0"
       # The GitHub backend makes repeat builds portable across fresh runners.
       # Bump the namespace only for an intentional cache-generation reset.
       SCCACHE_GHA_ENABLED: "true"
@@ -1198,23 +1185,38 @@ jobs:
       # needs no workspace resolution.
       - name: Verify committed carrier fixtures against the built WASM
         run: node packages/playground/scripts/capture-wasm-carrier-fixtures.mjs --check
-      # The workspace's `#[wasm_bindgen_test]` cases prove the closed-shape
-      # refusals where a browser caller meets them — against a real JS object
-      # graph, on the wasm target. They are `#[cfg(target_arch = "wasm32")]`,
-      # so the shared nextest archive the Rust lanes run CANNOT contain a
-      # single one; only a wasm-target run executes them.
-      #
-      # This is that run, and it lives here because this is the job already
-      # provisioned for it: the `wasm32-unknown-unknown` target and the pinned
-      # `wasm-bindgen-cli` above are exactly what the lane needs. The local
-      # gate runs the same lane through the same `gate-internals.mjs`
-      # helpers, so the two cannot disagree on what passing means.
-      - name: WASM JavaScript-boundary lane
-        run: node scripts/wasm-js-boundary-lane.mjs --exhaustive
       - name: Build TS packages
         run: pnpm run build:ts
       - name: Test @verter/wasm
         run: pnpm --filter @verter/wasm test
+
+  # These wasm32 tests compile their own test modules. They need the same
+  # toolchain and change filter as the artifact build, but consume no artifact.
+  # Consumers can start as soon as the package and fixture checks pass.
+  wasm-boundary:
+    name: WASM JavaScript boundary
+    needs: detect-changes
+    if: needs.detect-changes.outputs.wasm_artifact == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.97.1
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          key: wasm-boundary
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen-cli@0.2.129
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: WASM JavaScript-boundary lane
+        run: node scripts/wasm-js-boundary-lane.mjs --exhaustive
 
   # The wasm half of the instrumentation lane: a release module built with
   # `semantic-observe`, so the @verter/wasm specs that read captured records
@@ -2423,6 +2425,7 @@ jobs:
       - svelte-compiler-benchmark
       - playground-test
       - wasm-build
+      - wasm-boundary
       - build-vscode-e2e
       - editor-neutral-lsp
       - vscode-e2e
