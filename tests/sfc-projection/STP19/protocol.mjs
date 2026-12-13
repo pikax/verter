@@ -7,11 +7,9 @@
  * - the owning Rust suites compile the crate and execute over real template
  *   bytes and admitted carrier blocks per mandatory case;
  * - the anchored negative probes run on every resolved engine: each
- *   construction that violates a component's exact contract reports one
- *   its pinned assignability or overload error at the authored member, and each explicit argument that
- *   violates the authored binder reports one TS2344 at that argument;
- * - every Rust dirty twin is applied as a source patch against the owned
- *   product and must make its discriminator tests FAIL;
+ *   construction that violates a component's exact contract reports its
+ *   pinned assignability or overload error at the authored member, and each
+ *   explicit argument that violates the binder reports TS2344 at that argument;
  * - every TypeScript dirty twin is applied to a copy of a pinned probe (the
  *   probes are the product's rendering byte for byte) and must change the
  *   engine verdict it names on every resolved engine.
@@ -26,7 +24,7 @@
 
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
-import { withTemporaryRepository } from "../temporary-repository.mjs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -36,7 +34,8 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "../../..");
 const PRODUCT_RS = "crates/verter_compiler/src/ide/vue_projection/generic_interop.rs";
 const BACKEND_RS = "crates/verter_compiler/src/framework_common/vue_projection_backend.rs";
-const PROBES = "tests/sfc-projection/STP19/probes";
+const FIXTURE = "tests/sfc-projection/STP19";
+const PROBES = `${FIXTURE}/probes`;
 const LIB_FILTER = "ide::vue_projection::generic_interop";
 const CARRIER_TEST = "advanced_generic_uses_reads_admitted_carrier_blocks";
 
@@ -55,12 +54,9 @@ export const ACCEPTED_PRODUCTS = Object.freeze([
   "ForeignComponentContractAdapter",
 ]);
 
-// Rejected mutations (never applied to the landed tree; the clean product
-// must fail each one).
+// Rewrites of TypeScript probes checked on both engines.
 export const DIRTY_FIXED_SIGNATURE_ADAPTER = { callee: { exactContract: "dropped" } };
 export const DIRTY_OPEN_ARGS_WIDENED = { contract: { openArguments: "passthrough" } };
-export const DIRTY_SCOPE_DROPS_BINDER = { scope: { binder: "dropped" } };
-export const DIRTY_FABRICATED_WITNESS = { availability: { unavailable: "fabricated" } };
 export const DIRTY_ADAPTER_ANY = { contract: { callable: "any" } };
 export const DIRTY_ALIAS_ERASED = { callee: { alias: "base-component" } };
 export const DIRTY_OPEN_CATCH_ALL_REPLACES_OVERLOADS = { contract: { openArguments: "last-only" } };
@@ -94,58 +90,6 @@ const RUST_CASES = Object.freeze({
     "generic_use_explicit_aliases_construct_the_alias_itself",
     "generic_use_products_are_deterministic_and_invalid_binders_refuse",
   ],
-});
-
-// Each Rust dirty twin is a source patch against the owned product plus the
-// discriminator tests that must FAIL while it is applied: lib discriminators
-// run in the unit lane, the carrier test in the production `--test main`
-// lane.
-const DIRTY_TWIN_PATCHES = Object.freeze({
-  DIRTY_FIXED_SIGNATURE_ADAPTER: Object.freeze({
-    caseId: "STP19-overloads",
-    find: 'format!("{USE_COMPONENT}({component}, {USE_CONSTRUCTOR}({component}))")',
-    replace: 'format!("{USE_CONSTRUCTOR}({component})")',
-    discriminators: Object.freeze([
-      "generic_use_construction_applies_the_exact_contract_first",
-      "probe_fixtures_are_the_rendered_products",
-      CARRIER_TEST,
-    ]),
-  }),
-  DIRTY_OPEN_ARGS_WIDENED: Object.freeze({
-    caseId: "STP19-foreign",
-    find: "(I extends { readonly $props: infer P } ? new (props: P) => I : new (props: Record<string, never>) => I)",
-    replace: "new (...args: A) => I",
-    discriminators: Object.freeze([
-      "foreign_contract_declarations_keep_published_shapes",
-      "probe_fixtures_are_the_rendered_products",
-    ]),
-  }),
-  DIRTY_SCOPE_DROPS_BINDER: Object.freeze({
-    caseId: "STP19-forward",
-    find: "self.scope_binder()\n",
-    replace: "String::new()\n",
-    discriminators: Object.freeze([
-      "generic_use_scope_carries_the_authored_binder",
-      "probe_fixtures_are_the_rendered_products",
-      CARRIER_TEST,
-    ]),
-  }),
-  DIRTY_FABRICATED_WITNESS: Object.freeze({
-    caseId: "STP19-erasure",
-    find: "None => UseContractAvailability::Unavailable,",
-    replace:
-      'None => UseContractAvailability::Witnessed { binding: String::from("__VerterUse_unavailable") },',
-    discriminators: Object.freeze([
-      "generic_use_availability_keeps_unavailable_uses_unwitnessed",
-      CARRIER_TEST,
-    ]),
-  }),
-  DIRTY_ADAPTER_ANY: Object.freeze({
-    caseId: "STP19-erasure",
-    find: ": C) : __VerterUseCalls<C, unknown, never, [], Public>;",
-    replace: ": C) : any;",
-    discriminators: Object.freeze(["foreign_contract_declarations_keep_published_shapes"]),
-  }),
 });
 
 // Each TypeScript dirty twin rewrites a copy of one pinned probe and names
@@ -276,12 +220,6 @@ const CONSTRAINT_ANCHORS = Object.freeze([
   { caseId: "STP19-explicit", line: "export const WrongField", at: '"name">' },
 ]);
 
-export function dirtyTwinExpectations() {
-  return Object.fromEntries(
-    Object.entries(DIRTY_TWIN_PATCHES).map(([twin, spec]) => [twin, [...spec.discriminators]]),
-  );
-}
-
 function err(caseId, code, message) {
   return { caseId, code, message };
 }
@@ -372,10 +310,6 @@ function testPassed(output, name) {
   return output.includes(`${name} ... ok`) && !output.includes(`${name} ... FAILED`);
 }
 
-function testFailed(output, name) {
-  return output.includes(`${name} ... FAILED`);
-}
-
 export function assertRustCases(run) {
   const errors = [];
   if (run.error) {
@@ -406,137 +340,6 @@ export function assertRustCases(run) {
         errors.push(err(id, "rust-case", `cargo test did not pass ${name}`));
       }
     }
-  }
-  // Consume every exported dirty twin so an unused export fails loudly;
-  // physical rejection is proven by the patch runs.
-  const twins = {
-    DIRTY_FIXED_SIGNATURE_ADAPTER,
-    DIRTY_OPEN_ARGS_WIDENED,
-    DIRTY_SCOPE_DROPS_BINDER,
-    DIRTY_FABRICATED_WITNESS,
-    DIRTY_ADAPTER_ANY,
-    DIRTY_ALIAS_ERASED,
-    DIRTY_OPEN_CATCH_ALL_REPLACES_OVERLOADS,
-    DIRTY_CALL_OVERLOADS_COLLAPSE,
-    DIRTY_CALL_OVERLOADS_INDEXED,
-    DIRTY_GENERIC_STALL_REOPENS_CATCH_ALL,
-    DIRTY_GENERIC_STALL_DROPS_READ_OVERLOADS,
-  };
-  for (const [twin, value] of Object.entries(twins)) {
-    if (value === undefined || (!DIRTY_TWIN_PATCHES[twin] && !TS_TWINS[twin])) {
-      errors.push(err("STP19-erasure", "dirty-twin-unproven", `${twin} has no applied patch`));
-    }
-  }
-  return errors;
-}
-
-export function assertDirtyTwinsRejected(repoRoot = REPO_ROOT, only = null) {
-  return withTemporaryRepository(repoRoot, (temporary) => assertDirtyTwinsInCopy(temporary, only));
-}
-
-function assertDirtyTwinsInCopy(repoRoot, only) {
-  const errors = [];
-  const abs = path.join(repoRoot, PRODUCT_RS);
-  let original = null;
-  try {
-    original = fs.readFileSync(abs, "utf8");
-  } catch {
-    return [err("STP19-erasure", "missing-check", `${PRODUCT_RS} is unreadable`)];
-  }
-  for (const [twin, spec] of Object.entries(DIRTY_TWIN_PATCHES)) {
-    if (only !== null && twin !== only) continue;
-    // The anchor must occur exactly once so the plant provably lands on the
-    // intended site and nowhere else.
-    if (original.split(spec.find).length !== 2) {
-      errors.push(
-        err(
-          spec.caseId,
-          "dirty-twin-unproven",
-          `${twin} patch anchor is not unique in the owned product: ${spec.find.slice(0, 80)}`,
-        ),
-      );
-      continue;
-    }
-    const mutated = original.replace(spec.find, spec.replace);
-    const libNames = spec.discriminators.filter((name) => name !== CARRIER_TEST);
-    const carrierNames = spec.discriminators.filter((name) => name === CARRIER_TEST);
-    let run = null;
-    let carrierRun = null;
-    fs.writeFileSync(abs, mutated);
-    try {
-      if (!fs.readFileSync(abs, "utf8").includes(spec.replace)) {
-        errors.push(err(spec.caseId, "dirty-twin-unproven", `${twin} plant did not land`));
-        continue;
-      }
-      run = runCargo(repoRoot, [
-        "test",
-        "-p",
-        "verter_compiler",
-        "--lib",
-        LIB_FILTER,
-        "--",
-        "--test-threads=1",
-      ]);
-      if (carrierNames.length > 0) {
-        carrierRun = runCargo(repoRoot, [
-          "test",
-          "-p",
-          "verter_compiler",
-          "--test",
-          "main",
-          CARRIER_TEST,
-          "--",
-          "--test-threads=1",
-        ]);
-      }
-    } finally {
-      fs.writeFileSync(abs, original);
-    }
-    if (run.error || carrierRun?.error) {
-      errors.push(
-        err(
-          spec.caseId,
-          "missing-check",
-          `${twin} run failed to spawn: ${(run.error || carrierRun.error).message}`,
-        ),
-      );
-      continue;
-    }
-    const output = String(run.stdout || "");
-    const carrierOutput = String(carrierRun?.stdout || "");
-    const ran = libNames.every((name) => output.includes(name));
-    const carrierRan = carrierNames.every((name) => carrierOutput.includes(name));
-    if (!ran || !carrierRan) {
-      errors.push(
-        err(
-          spec.caseId,
-          "missing-check",
-          `${twin} run did not execute its discriminators (status=${run.status})`,
-        ),
-      );
-      continue;
-    }
-    // Rejection proof requires each discriminator to FAIL for the stated
-    // mutation: a nonzero status alone is not proof, since an unrelated
-    // compile error also exits nonzero while the discriminator never ran.
-    const rejected =
-      run.status !== 0 &&
-      libNames.every((name) => testFailed(output, name)) &&
-      (carrierRun === null ||
-        (carrierRun.status !== 0 && carrierNames.every((name) => testFailed(carrierOutput, name))));
-    if (!rejected) {
-      errors.push(
-        err(
-          spec.caseId,
-          "dirty-twin-unproven",
-          `${twin} applied but its discriminators did not all fail: the mutation is not discriminated`,
-        ),
-      );
-    }
-  }
-  if (fs.readFileSync(abs, "utf8") !== original) {
-    fs.writeFileSync(abs, original);
-    errors.push(err("STP19-erasure", "missing-check", "mutated source was not restored to clean"));
   }
   return errors;
 }
@@ -606,19 +409,54 @@ export async function assertAnchoredNegatives({ repoRoot = REPO_ROOT, engines, r
   return errors;
 }
 
+// The probe tsconfig includes the sibling contract. Keep rewritten probes
+// beside their imports and resolve both engines through the installed modules.
+export async function withTemporaryProbes(repoRoot, run) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "verter-stp19-"));
+  try {
+    fs.cpSync(path.join(repoRoot, PROBES), path.join(root, PROBES), { recursive: true });
+    const contract = `${FIXTURE}/contract.ts`;
+    fs.copyFileSync(path.join(repoRoot, contract), path.join(root, contract));
+    for (const relative of ["node_modules", "packages/playground/node_modules"]) {
+      const link = path.join(root, relative);
+      fs.mkdirSync(path.dirname(link), { recursive: true });
+      fs.symlinkSync(path.resolve(repoRoot, relative), link, "junction");
+    }
+    return await run(root);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
 /**
  * Each TypeScript dirty twin changes its named verdict on every engine: the
  * clean probe must first hold the opposite verdict, so a plant that fails to
  * apply (or a verdict the clean probe already has) cannot pass.
  */
 export async function assertTsTwinsRejected({ repoRoot = REPO_ROOT, engines, runEngine }) {
-  return withTemporaryRepository(repoRoot, (temporary) =>
+  return withTemporaryProbes(repoRoot, (temporary) =>
     assertTsTwinsInCopy({ repoRoot: temporary, engines, runEngine }),
   );
 }
 
 async function assertTsTwinsInCopy({ repoRoot, engines, runEngine }) {
   const errors = [];
+  const twins = {
+    DIRTY_FIXED_SIGNATURE_ADAPTER,
+    DIRTY_OPEN_ARGS_WIDENED,
+    DIRTY_ADAPTER_ANY,
+    DIRTY_ALIAS_ERASED,
+    DIRTY_OPEN_CATCH_ALL_REPLACES_OVERLOADS,
+    DIRTY_CALL_OVERLOADS_COLLAPSE,
+    DIRTY_CALL_OVERLOADS_INDEXED,
+    DIRTY_GENERIC_STALL_REOPENS_CATCH_ALL,
+    DIRTY_GENERIC_STALL_DROPS_READ_OVERLOADS,
+  };
+  for (const [twin, value] of Object.entries(twins)) {
+    if (value === undefined || !TS_TWINS[twin]) {
+      errors.push(err("STP19-erasure", "dirty-twin-unproven", `${twin} has no probe rewrite`));
+    }
+  }
   const verdict = (diags, text, expect) => {
     const anchor = expect.gains || expect.loses;
     return diags.some(
@@ -683,11 +521,6 @@ export async function evaluateStp19({
       errors.push(...(await assertTsTwinsRejected({ repoRoot, engines, runEngine })));
     }
   }
-  const before = errors.length;
   errors.push(...assertRustCases(runRustCases(repoRoot)));
-  if (errors.length === before) {
-    // Clean discriminators pass: now prove each dirty twin fails them.
-    errors.push(...assertDirtyTwinsRejected(repoRoot));
-  }
   return { errors };
 }

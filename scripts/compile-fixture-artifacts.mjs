@@ -14,6 +14,19 @@ import { pathToFileURL } from "node:url";
 
 const EXTERNS = ["verter_semantic", "verter_session_query", "verter_macro_dto"];
 
+// Passing CARGO_PROFILE_TEST_STRIP through the environment changes sccache
+// keys even for dependencies whose rustc arguments stay identical. Give
+// both nextest invocations the same Cargo option so the archive stays fresh.
+function profileArgs(args) {
+  return args.flatMap((arg) =>
+    arg === "--strip-symbols" ? ["--config", 'profile.test.strip="symbols"'] : [arg],
+  );
+}
+
+export function fixtureArchiveArgs(args) {
+  return profileArgs(args.filter((arg) => arg !== "--timings"));
+}
+
 export function fixtureBuildArgs(args) {
   const buildArgs = [];
   for (let index = 0; index < args.length; index++) {
@@ -22,16 +35,36 @@ export function fixtureBuildArgs(args) {
       if (args[index] === option) index++;
     } else buildArgs.push(args[index]);
   }
-  return buildArgs;
+  return profileArgs(buildArgs);
 }
 
 function fileDigest(path) {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
+// The semantic fixtures invoke rustc with just EXTERNS as roots. Keep every
+// reachable Cargo package (including build, dev and proc-macro dependencies).
+// A package ID distinguishes versions and sources with the same crate name.
+function fixturePackages(artifacts, nodes) {
+  const edges = new Map(nodes.map(({ id, dependencies }) => [id, dependencies]));
+  const pending = artifacts
+    .filter(({ target }) => EXTERNS.includes(target.name))
+    .map(({ package_id }) => package_id);
+  const selected = new Set();
+  while (pending.length) {
+    const id = pending.pop();
+    if (selected.has(id)) continue;
+    const dependencies = edges.get(id);
+    if (!dependencies) throw new Error(`missing fixture dependency graph node: ${id}`);
+    selected.add(id);
+    pending.push(...dependencies);
+  }
+  return selected;
+}
+
 // Select from Cargo's fresh artifact stream, never from a target-directory glob:
 // shared caches can hold several incompatible revisions and feature sets.
-export function stageFixtureArtifacts(messages) {
+export function stageFixtureArtifacts(messages, nodes) {
   const artifacts = messages.filter((message) => message.reason === "compiler-artifact");
   const tests = artifacts.filter(
     (artifact) =>
@@ -54,10 +87,14 @@ export function stageFixtureArtifacts(messages) {
   if (basename(deps) !== "deps" || tests.some((test) => dirname(test.executable) !== deps)) {
     throw new Error("compile fixtures require one Cargo dependency directory");
   }
+  const packages = nodes && fixturePackages(artifacts, nodes);
+  const selected = packages
+    ? artifacts.filter((artifact) => packages.has(artifact.package_id))
+    : artifacts;
   const files = new Map();
   const externs = {};
   const sources = {};
-  for (const artifact of artifacts) {
+  for (const artifact of selected) {
     for (const filename of artifact.filenames) {
       // An rlib carries metadata too. Prefer standalone metadata only when
       // Cargo reports it, never an assumed (possibly stale) sibling.
@@ -96,7 +133,7 @@ export function stageFixtureArtifacts(messages) {
       "allocator-convert.rs",
     ],
   ]) {
-    const artifact = artifacts.find(
+    const artifact = selected.find(
       (artifact) => artifact.target.name === crate && artifact.target.kind.includes("lib"),
     );
     if (!artifact) throw new Error(`missing fixture source owner: ${crate}`);
@@ -166,7 +203,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const [mode, ...args] = process.argv.slice(2);
     if (mode !== "archive" && mode !== "prepare") {
       throw new Error(
-        "usage: compile-fixture-artifacts.mjs archive|prepare [nextest build options]",
+        "usage: compile-fixture-artifacts.mjs archive|prepare [--strip-symbols] [nextest build options]",
       );
     }
     const buildArgs = fixtureBuildArgs(args);
@@ -193,12 +230,23 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         .split(/\r?\n/)
         .map((line) => JSON.parse(line));
     }
-    const bundle = stageFixtureArtifacts(messages);
+    // A default workspace archive and Cargo metadata resolve the same feature
+    // set. Custom selectors and features, and local prepare-only runs, keep
+    // the complete artifact stream instead of inferring a different graph.
+    const options = fixtureBuildArgs(
+      args.filter((arg) => arg !== "--timings" && arg !== "--strip-symbols"),
+    );
+    const workspace = options.length === 1 && options[0] === "--workspace";
+    const nodes =
+      mode === "archive" && workspace
+        ? JSON.parse(runCargo(["metadata", "--locked", "--format-version", "1"], true)).resolve
+            .nodes
+        : undefined;
+    const bundle = stageFixtureArtifacts(messages, nodes);
     if (bundle) process.stderr.write(`Compile fixture metadata: ${bundle}\n`);
     // The list built the test universe. This second Cargo invocation checks
     // freshness and archives it without compiling another dependency graph.
-    if (mode === "archive")
-      runCargo(["nextest", "archive", ...args.filter((arg) => arg !== "--timings")]);
+    if (mode === "archive") runCargo(["nextest", "archive", ...fixtureArchiveArgs(args)]);
   } catch (error) {
     process.stderr.write(`${error.stack}\n`);
     process.exitCode = error.exitCode ?? 1;

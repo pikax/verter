@@ -4,6 +4,8 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  deriveFieldConsumers,
+  deriveHookConsumers,
   fieldUseForms,
   loadArh0Products,
   loadManifest,
@@ -684,6 +686,16 @@ test("ARH1-surface dirty twin: a hook consumer that references nothing and an om
   const row = hotspot(stale, SCHEDULER).minimalPublicSurface.narrow.find(
     (n) => n.item === "test_new",
   );
+  const owner = hotspot(stale, SCHEDULER);
+  const forms = [...row.referenceForms];
+  const live = deriveHookConsumers(owner, forms);
+  const coordinator = [...live].find((rel) => rel.endsWith("host_batch_coordinator.rs"));
+  assert.ok(coordinator);
+  live.clear();
+  assert.ok(deriveHookConsumers(owner, forms).has(coordinator));
+  assert.ok(!deriveHookConsumers({ path: coordinator }, forms).has(coordinator));
+  forms.splice(0, forms.length, "Scheduler::nonexistent_hook_for_test(");
+  assert.equal(deriveHookConsumers(owner, forms).size, 0);
   // Exists and is a real hook consumer file — of a different hook.
   row.consumersAffected.push("crates/verter_session/src/host_construction.rs");
   let result = validate(stale, loadManifest(), arh0);
@@ -1229,6 +1241,11 @@ test("ARH1-surface dirty twin: a recorded field consumer without qualified use i
   const row = hotspot(dirty, SCHEDULER).minimalPublicSurface.narrow.find(
     (n) => n.item === "deferred_blocker_ids",
   );
+  const owner = hotspot(dirty, SCHEDULER);
+  const live = deriveFieldConsumers(owner, row.item);
+  live.consumers.add("injected.rs");
+  assert.ok(!deriveFieldConsumers(owner, row.item).consumers.has("injected.rs"));
+  assert.equal(deriveFieldConsumers(owner, "nonexistent_field_for_test").ownerType, null);
   // host_construction.rs uses constructors, not the retained scheduler field.
   row.consumersAffected.push("crates/verter_session/src/host_construction.rs");
   const result = validate(dirty, loadManifest(), arh0);

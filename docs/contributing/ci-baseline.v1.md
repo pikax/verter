@@ -78,7 +78,7 @@ Grouping by workflow name would compare unlike things, so `report` keeps these a
 | --------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
 | `pull-request`        | Every workflow on a pull request's head branch                                                                                |
 | `push-executed`       | A `ci.yml` push where a lane held a runner, or which did not succeed                                                          |
-| `push-no-lanes`       | A successful `ci.yml` push where only `detect-changes` and `CI Required` ran: a landed push reusing its proof looks like this |
+| `push-no-lanes`       | A successful `ci.yml` push where only `detect-changes`, `TypeScript pin` and `CI Required` can have run, including proof reuse |
 | `push-other-workflow` | A push to another workflow, such as tagging                                                                                   |
 | `push-unclassified`   | A `ci.yml` push whose jobs were not read                                                                                      |
 | `other`               | Schedules, comments and the like                                                                                              |

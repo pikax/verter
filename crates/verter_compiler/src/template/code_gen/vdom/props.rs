@@ -172,38 +172,13 @@ mod tests {
     // ==================== needs_quoted_key ====================
 
     #[test]
-    fn quoted_key_simple_identifiers() {
-        assert!(!needs_quoted_key("class"));
-        assert!(!needs_quoted_key("onClick"));
-        assert!(!needs_quoted_key("_private"));
-        assert!(!needs_quoted_key("$data"));
-    }
-
-    #[test]
-    fn quoted_key_with_hyphen() {
-        assert!(needs_quoted_key("data-id"));
-        assert!(needs_quoted_key("my-prop"));
-    }
-
-    #[test]
-    fn quoted_key_with_colon() {
-        assert!(needs_quoted_key("onUpdate:modelValue"));
-    }
-
-    #[test]
-    fn quoted_key_starts_with_digit() {
-        assert!(needs_quoted_key("0abc"));
-    }
-
-    #[test]
-    fn quoted_key_empty() {
-        assert!(needs_quoted_key(""));
-    }
-
-    #[test]
-    fn quoted_key_alphanumeric() {
-        assert!(!needs_quoted_key("prop1"));
-        assert!(!needs_quoted_key("a123"));
+    fn object_keys_quote_only_non_identifiers() {
+        for key in ["class", "onClick", "_private", "$data", "prop1", "a123"] {
+            assert!(!needs_quoted_key(key), "{key:?}");
+        }
+        for key in ["data-id", "my-prop", "onUpdate:modelValue", "0abc", ""] {
+            assert!(needs_quoted_key(key), "{key:?}");
+        }
     }
 
     // ==================== emit_static_style_object ====================

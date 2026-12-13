@@ -913,23 +913,6 @@ pub fn format_template_declaration(idx: u32, html: &str, is_root: bool, is_stati
     buf
 }
 
-/// Format a `_renderEffect(() => { ... })` wrapper around effect statements.
-#[cfg(test)]
-pub fn format_render_effect(effects: &[String]) -> String {
-    if effects.is_empty() {
-        return String::new();
-    }
-    let mut buf = String::with_capacity(effects.iter().map(|e| e.len()).sum::<usize>() + 32);
-    buf.push_str("_renderEffect(() => {\n");
-    for effect in effects {
-        buf.push_str("  ");
-        buf.push_str(effect);
-        buf.push('\n');
-    }
-    buf.push_str("})");
-    buf
-}
-
 // ======================== Patch flags ========================
 
 /// Indicates that text content is dynamic.

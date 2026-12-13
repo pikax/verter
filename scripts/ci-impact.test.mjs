@@ -155,6 +155,80 @@ test("a crate nothing depends on impacts no lane, and a dev-dependency edge coun
   assert.equal(dev.lanes.harness, true);
 });
 
+test("test modules keep their own checks without rebuilding downstream artifacts", () => {
+  const graph = fixtureMetadata(
+    LANE_ROOT_CRATES.map((name) => ({
+      name,
+      dir: `crates/${name}`,
+      deps: ["verter_wasm", "verter_napi", "verter_lsp"].includes(name)
+        ? [{ name: "verter_session" }]
+        : name === "verter_session"
+          ? [{ name: "verter_compiler" }]
+          : [],
+    })),
+  );
+  const gates = (...files) => {
+    const { hits, owned } = matchPathFilters(files);
+    return composeLaneGates(
+      hits,
+      classifyCiImpact(files, graph, LANE_ROOTS, { ownedFiles: owned }),
+    );
+  };
+  const test = "crates/verter_compiler/tests/cases/indexed_prop_lookup.rs";
+  for (const file of [
+    test,
+    "crates/verter_compiler/src/svelte/runtime/client_tests/events.rs",
+    "crates/verter_session/src/project_semantic_dispatch_tests/continuation_depth_tests.rs",
+    "crates/verter_session/tests/cases/svelte_typecheck_gate/mod.rs",
+  ]) {
+    const result = gates(file);
+    assert.equal(result.rust, "true", file);
+    assert.equal(result.compiler_contracts, "true", file);
+    for (const gate of ["native_artifact", "wasm_artifact", "transport", "vscode", "editors"]) {
+      assert.equal(result[gate], "false", file + " " + gate);
+    }
+    assert.equal(result.providers, String(file.startsWith("crates/verter_session/")), file);
+  }
+  assert.equal(
+    gates("crates/verter_compiler/tests/cases/svelte_oracle_harness.rs").svelte_oracle,
+    "true",
+  );
+  for (const file of [
+    "crates/verter_compiler/src/lib.rs",
+    "crates/verter_compiler/src/other_tests.rs",
+    "crates/verter_compiler/tests/cases/fixtures/component.vue",
+    "crates/verter_compiler/src/svelte/runtime/client_tests.rs",
+    "crates/verter_session/src/lib.rs",
+    "Cargo.lock",
+    "unknown-input",
+  ]) {
+    for (const paths of [
+      [test, file],
+      [file, test],
+    ]) {
+      assert.equal(gates(...paths).wasm_artifact, "true", file);
+    }
+  }
+});
+
+test("the shared host builder and target resolver exercise both host artifacts", () => {
+  for (const file of ["scripts/build-host.mjs", "scripts/host-target.mjs"]) {
+    const { gates, impact } = select([file]);
+    assert.equal(impact.full, false, file);
+    assert.equal(gates.native_artifact, "true", file);
+    assert.equal(gates.editors, "true", file);
+    assert.equal(gates.wasm_artifact, "false", file);
+  }
+});
+
+test("compiler cache helper edits exercise both wrapped jobs", () => {
+  for (const file of ["scripts/run-cached.mjs", "scripts/sccache-env.mjs"]) {
+    const { gates } = select([file]);
+    assert.equal(gates.rust, "true", file);
+    assert.equal(gates.providers, "true", file);
+  }
+});
+
 test("a non-crate file a path filter owns, or an explicitly CI-inert one, impacts nothing", () => {
   const owned = new Set([
     "package.json",
@@ -628,9 +702,35 @@ test("matchPathFilters reports every filter and owns exactly the files some filt
   ]);
 });
 
-test("formatGithubOutput emits one gate line per gate plus the fallback flag", () => {
+test("host builds combine only when an ordinary pull request needs both artifacts", () => {
+  for (const [event, release, expected] of [
+    ["pull_request", "", ["joint"]],
+    ["pull_request", "project", ["native", "editor"]],
+    ["pull_request", "ide", ["native", "editor"]],
+    ["push", "", ["native", "editor"]],
+  ]) {
+    for (const [native, editors, builds] of [
+      [true, true, expected],
+      [true, false, ["native"]],
+      [false, true, ["editor"]],
+      [false, false, []],
+    ]) {
+      const gates = { native_artifact: String(native), editors: String(editors) };
+      const lines = formatGithubOutput(gates, { full: false }, release, event);
+      assert.ok(lines.includes(`host_builds=${JSON.stringify(builds)}`), lines.join(" "));
+    }
+  }
+});
+
+test("formatGithubOutput emits each gate and the host build selection", () => {
   const lines = formatGithubOutput({ rust: "true", wasm: "false" }, { full: true });
-  assert.deepEqual(lines, ["gate_rust=true", "gate_wasm=false", "impact_full=true", "release="]);
+  assert.deepEqual(lines, [
+    "gate_rust=true",
+    "gate_wasm=false",
+    "host_builds=[]",
+    "impact_full=true",
+    "release=",
+  ]);
 });
 
 // A release pull request's tests are CI's own lanes, selected as for any PR; the
@@ -646,6 +746,7 @@ test("a release pull request keeps its lanes and names its kind; its landed comm
     "gate_rust=true",
     "gate_wasm=true",
     "gate_js=false",
+    "host_builds=[]",
     "impact_full=true",
     "release=ide",
   ]);
@@ -653,6 +754,7 @@ test("a release pull request keeps its lanes and names its kind; its landed comm
     "gate_rust=false",
     "gate_wasm=false",
     "gate_js=false",
+    "host_builds=[]",
     "impact_full=false",
     "release=landed",
   ]);
@@ -692,12 +794,14 @@ test("a release pull request keeps its lanes and names its kind; its landed comm
       pr.lines.join(" "),
     );
     assert.ok(pr.lines.includes("release=project"), pr.lines.join(" "));
+    assert.ok(pr.lines.includes('host_builds=["native","editor"]'), pr.lines.join(" "));
     assert.match(
       pr.result.stdout,
       /Release pull request \(project\): the release rehearsal runs beside these lanes/u,
     );
     const landed = run("landed");
     assert.equal(landed.result.status, 0, landed.result.stderr);
+    assert.ok(landed.lines.includes("host_builds=[]"), landed.lines.join(" "));
     assert.ok(
       landed.gateLines.every((line) => line.endsWith("=false")),
       landed.lines.join(" "),
@@ -873,7 +977,7 @@ test("the CLI reads an arbitrarily large changed-file list from a file, not the 
     assert.equal(impact.full, false, "the owned files must not force the fallback");
     assert.equal(impact.lanes.wasm, true);
     assert.equal(hits.js, true);
-    const expected = formatGithubOutput(gates, impact);
+    const expected = formatGithubOutput(gates, impact, "", process.env.GITHUB_EVENT_NAME);
     assert.deepEqual(readFileSync(githubOutput, "utf8").trimEnd().split(/\r?\n/u), expected);
   } finally {
     rmSync(dir, { recursive: true, force: true });

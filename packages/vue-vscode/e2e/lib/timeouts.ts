@@ -266,13 +266,11 @@ export const POLL_BUDGETS = {
       "under its own suite's declared 90s — NOT the root hook's, which happens to be the same " +
       "number today and is exactly the coincidence that hid two wrong parents",
   },
-  decorationSettle: { budgetMs: DEFAULT_POLL_BUDGET_MS, parentTimeoutMs: SUITE_TIMEOUT_MS },
   // Restored budgets. Each of these was lowered on the false premise that an
   // override above a 15s parent was unreachable; Mocha copies a SUITE-level
   // `this.timeout` into every hook and test declared after it
   // (`Suite.prototype.addTest` / `_createHook`), so these sites always had the
   // larger parent their suite declares, and the headroom was real.
-  decorationSettleSlow: { budgetMs: 20_000, parentTimeoutMs: 30_000 },
   editorOwnedDiagnostics: {
     budgetMs: 30_000,
     parentTimeoutMs: 60_000,

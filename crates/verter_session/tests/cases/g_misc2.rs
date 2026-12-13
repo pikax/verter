@@ -40,7 +40,7 @@ mod mapped_remap_dead_key_value_forcing;
 #[path = "g_misc2/module_augmentation.rs"]
 mod module_augmentation;
 #[path = "g_misc2/no_carrier_verdict_db.rs"]
-mod no_carrier_verdict_db;
+pub(super) mod no_carrier_verdict_db;
 #[path = "g_misc2/no_empty_fact_signature_on_warm_write.rs"]
 mod no_empty_fact_signature_on_warm_write;
 #[path = "g_misc2/path_precise_invalidation.rs"]

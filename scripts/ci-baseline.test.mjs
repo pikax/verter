@@ -165,6 +165,9 @@ test("a push that ran no lane is separated from a push that ran its lanes", () =
   const push = { event: "push", conclusion: "success", path: ".github/workflows/ci.yml" };
 
   assert.equal(runClass(push, proof), "push-no-lanes");
+  const guard = job("TypeScript pin", 1, 2);
+  assert.equal(runClass(push, [...proof, guard]), "push-no-lanes");
+  assert.equal(runClass(push, [...executed, guard]), "push-executed");
   assert.equal(runClass(push, executed), "push-executed");
   // Canceled before any lane got a runner: nothing ran, but nothing was proved either.
   assert.equal(runClass({ ...push, conclusion: "cancelled" }, canceled), "push-executed");

@@ -284,43 +284,17 @@ mod tests {
     // ==================== classify_text_kind ====================
 
     #[test]
-    fn classify_empty_returns_none() {
-        assert!(classify_text_kind("").is_none());
-    }
-
-    #[test]
-    fn classify_whitespace_space() {
-        assert_eq!(classify_text_kind("   "), Some(ChildKind::WhitespaceSpace));
-    }
-
-    #[test]
-    fn classify_whitespace_newline() {
-        assert_eq!(
-            classify_text_kind(" \n "),
-            Some(ChildKind::WhitespaceNewline)
-        );
-    }
-
-    #[test]
-    fn classify_content_text() {
-        assert_eq!(classify_text_kind("hello"), Some(ChildKind::Text));
-    }
-
-    #[test]
-    fn classify_tabs_only() {
-        assert_eq!(classify_text_kind("\t\t"), Some(ChildKind::WhitespaceSpace));
-    }
-
-    #[test]
-    fn classify_cr_lf() {
-        assert_eq!(
-            classify_text_kind("\r\n"),
-            Some(ChildKind::WhitespaceNewline)
-        );
-    }
-
-    #[test]
-    fn classify_mixed_ws_and_content() {
-        assert_eq!(classify_text_kind("  hello  "), Some(ChildKind::Text));
+    fn classify_text_kind_distinguishes_empty_whitespace_and_content() {
+        for (text, expected) in [
+            ("", None),
+            ("   ", Some(ChildKind::WhitespaceSpace)),
+            ("\t\t", Some(ChildKind::WhitespaceSpace)),
+            (" \n ", Some(ChildKind::WhitespaceNewline)),
+            ("\r\n", Some(ChildKind::WhitespaceNewline)),
+            ("hello", Some(ChildKind::Text)),
+            ("  hello  ", Some(ChildKind::Text)),
+        ] {
+            assert_eq!(classify_text_kind(text), expected, "{text:?}");
+        }
     }
 }

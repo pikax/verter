@@ -453,31 +453,31 @@ fn standalone_default_value_without_bind_still_fails_closed() {
 }
 
 #[test]
-fn standalone_default_checked_without_bind_still_fails_closed() {
-    // F3 NEGATIVE control (DEFER-NEW, D-27): a standalone `defaultChecked` with NO matching
-    // `bind:checked` STAYS fail-closed at the static-attr allowlist (`DynamicAttribute { name:
-    // "defaultChecked" }`). Official svelte@5.56.10 ACCEPTS it (oracle-verified: emits
-    // `input.defaultChecked = true;`), but standalone form-default PROPERTY-attribute emission
-    // is OUT of the DOM-bind backend's ordinary-DOM `bind:*` charter (D-27). The acceptance is gated on a
-    // co-located MATCHING bind, so a bare `<input defaultChecked>` is NOT whitelisted. RED
-    // would be a blanket defaultChecked acceptance.
-    assert_fail_closed(
-        "<script>let c = $state(0);</script>\n<input defaultChecked />\n<button onclick={() => c++}>{c}</button>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::DynamicAttribute { name, .. } if name == "defaultChecked"),
-    );
-}
-
-#[test]
-fn default_checked_with_mismatched_bind_value_fails_closed() {
-    // NEGATIVE control: `defaultChecked` co-located with the WRONG bind (`bind:value`,
-    // not `bind:checked`) STAYS fail-closed. The acceptance pairs `defaultValue`↔`bind:value`
-    // and `defaultChecked`↔`bind:checked` ONLY — a mismatched default+bind is a conservative
-    // refusal (NARROWER than official, which accepts the mixed form; the DOM-bind backend keeps the strict
-    // co-location boundary). RED would be an acceptance keyed on "any default + any bind".
-    assert_fail_closed(
-        "<script>let v = $state(\"\");</script>\n<input defaultChecked bind:value={v} />\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::DynamicAttribute { name, .. } if name == "defaultChecked"),
-    );
+fn default_checked_requires_matching_binding() {
+    for (label, source) in [
+        // F3 NEGATIVE control (DEFER-NEW, D-27): a standalone `defaultChecked` with NO matching
+        // `bind:checked` STAYS fail-closed at the static-attr allowlist (`DynamicAttribute { name:
+        // "defaultChecked" }`). Official svelte@5.56.10 ACCEPTS it (oracle-verified: emits
+        // `input.defaultChecked = true;`), but standalone form-default PROPERTY-attribute emission
+        // is OUT of the DOM-bind backend's ordinary-DOM `bind:*` charter (D-27). The acceptance is gated on a
+        // co-located MATCHING bind, so a bare `<input defaultChecked>` is NOT whitelisted. RED
+        // would be a blanket defaultChecked acceptance.
+        (
+            "standalone default checked without bind still",
+            "<script>let c = $state(0);</script>\n<input defaultChecked />\n<button onclick={() => c++}>{c}</button>\n",
+        ),
+        // NEGATIVE control: `defaultChecked` co-located with the WRONG bind (`bind:value`,
+        // not `bind:checked`) STAYS fail-closed. The acceptance pairs `defaultValue`↔`bind:value`
+        // and `defaultChecked`↔`bind:checked` ONLY — a mismatched default+bind is a conservative
+        // refusal (NARROWER than official, which accepts the mixed form; the DOM-bind backend keeps the strict
+        // co-location boundary). RED would be an acceptance keyed on "any default + any bind".
+        (
+            "default checked with mismatched bind value",
+            "<script>let v = $state(\"\");</script>\n<input defaultChecked bind:value={v} />\n",
+        ),
+    ] {
+        assert_fail_closed_labeled(label, source, |s| matches!(s, UnsupportedSvelteRuntimeSurface::DynamicAttribute { name, .. } if name == "defaultChecked"));
+    }
 }
 
 #[test]
@@ -960,25 +960,25 @@ fn checked_bind_now_emits_remove_input_defaults_and_bind_checked() {
 // typed `ElementIr` attributes (NEVER a source-text scan) to enforce the gates.
 
 #[test]
-fn bind_checked_without_type_attr_fails_closed() {
-    // Official: "`bind:checked` can only be used with `<input type="checkbox">`".
-    // An `<input bind:checked>` with NO `type` attr fails closed. RED before the
-    // fix (Verter accepted it — routing only saw `(checked, input)`).
-    assert_fail_closed(
-        "<script>let c = $state(false);</script>\n<input bind:checked={c} />\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::Binding { target, .. } if target == "checked"),
-    );
-}
-
-#[test]
-fn bind_checked_with_dynamic_type_fails_closed() {
-    // A DYNAMIC `type={t}` is not a static `type="checkbox"`, so `bind:checked`
-    // fails closed (the static-attr gate requires the literal value). RED before
-    // the fix.
-    assert_fail_closed(
-        "<script>let c = $state(false); let t = $state(\"checkbox\");</script>\n<input type={t} bind:checked={c} />\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::Binding { target, .. } if target == "checked"),
-    );
+fn bind_checked_requires_a_static_type() {
+    for (label, source) in [
+        // Official: "`bind:checked` can only be used with `<input type="checkbox">`".
+        // An `<input bind:checked>` with NO `type` attr fails closed. RED before the
+        // fix (Verter accepted it — routing only saw `(checked, input)`).
+        (
+            "bind checked without type attr",
+            "<script>let c = $state(false);</script>\n<input bind:checked={c} />\n",
+        ),
+        // A DYNAMIC `type={t}` is not a static `type="checkbox"`, so `bind:checked`
+        // fails closed (the static-attr gate requires the literal value). RED before
+        // the fix.
+        (
+            "bind checked with dynamic type",
+            "<script>let c = $state(false); let t = $state(\"checkbox\");</script>\n<input type={t} bind:checked={c} />\n",
+        ),
+    ] {
+        assert_fail_closed_labeled(label, source, |s| matches!(s, UnsupportedSvelteRuntimeSurface::Binding { target, .. } if target == "checked"));
+    }
 }
 
 #[test]
@@ -1134,46 +1134,46 @@ fn bind_value_with_valueless_type_fails_closed() {
 }
 
 #[test]
-fn bind_group_with_valueless_type_fails_closed() {
-    // Official: `<input type bind:group={g} value="a">` (VALUELESS type) → COMPILE
-    // ERROR. A valueless `type` is invalid for `bind:group`. RED before the fix
-    // (only `bind:checked` was gated, so `bind:group` emitted a divergent module).
-    assert_fail_closed(
-        "<script>let g = $state(\"\");</script>\n<input type bind:group={g} value=\"a\" />\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::Binding { target, .. } if target == "group"),
-    );
+fn bind_group_requires_a_static_type() {
+    for (label, source) in [
+        // Official: `<input type bind:group={g} value="a">` (VALUELESS type) → COMPILE
+        // ERROR. A valueless `type` is invalid for `bind:group`. RED before the fix
+        // (only `bind:checked` was gated, so `bind:group` emitted a divergent module).
+        (
+            "bind group with valueless type",
+            "<script>let g = $state(\"\");</script>\n<input type bind:group={g} value=\"a\" />\n",
+        ),
+        // Official: `<input type={t} bind:group={g} value="a">` (DYNAMIC type) → COMPILE
+        // ERROR. A dynamic `type={t}` is invalid for `bind:group` (only `bind:value`
+        // tolerates a dynamic type). RED before the fix.
+        (
+            "bind group with dynamic type",
+            "<script>let g = $state(\"\"); let t = $state(\"radio\");</script>\n<input type={t} bind:group={g} value=\"a\" />\n",
+        ),
+    ] {
+        assert_fail_closed_labeled(label, source, |s| matches!(s, UnsupportedSvelteRuntimeSurface::Binding { target, .. } if target == "group"));
+    }
 }
 
 #[test]
-fn bind_group_with_dynamic_type_fails_closed() {
-    // Official: `<input type={t} bind:group={g} value="a">` (DYNAMIC type) → COMPILE
-    // ERROR. A dynamic `type={t}` is invalid for `bind:group` (only `bind:value`
-    // tolerates a dynamic type). RED before the fix.
-    assert_fail_closed(
-        "<script>let g = $state(\"\"); let t = $state(\"radio\");</script>\n<input type={t} bind:group={g} value=\"a\" />\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::Binding { target, .. } if target == "group"),
-    );
-}
-
-#[test]
-fn bind_indeterminate_with_dynamic_type_fails_closed() {
-    // Official: `<input type={t} bind:indeterminate={i}>` (DYNAMIC type) → COMPILE
-    // ERROR. A dynamic `type={t}` is invalid for `bind:indeterminate`. RED before
-    // the fix (`bind:indeterminate` was not gated at all).
-    assert_fail_closed(
-        "<script>let i = $state(false); let t = $state(\"checkbox\");</script>\n<input type={t} bind:indeterminate={i} />\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::Binding { target, .. } if target == "indeterminate"),
-    );
-}
-
-#[test]
-fn bind_indeterminate_with_valueless_type_fails_closed() {
-    // Official: `<input type bind:indeterminate={i}>` (VALUELESS type) → COMPILE
-    // ERROR. A valueless `type` is invalid for `bind:indeterminate`. RED before the fix.
-    assert_fail_closed(
-        "<script>let i = $state(false);</script>\n<input type bind:indeterminate={i} />\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::Binding { target, .. } if target == "indeterminate"),
-    );
+fn bind_indeterminate_requires_a_static_type() {
+    for (label, source) in [
+        // Official: `<input type={t} bind:indeterminate={i}>` (DYNAMIC type) → COMPILE
+        // ERROR. A dynamic `type={t}` is invalid for `bind:indeterminate`. RED before
+        // the fix (`bind:indeterminate` was not gated at all).
+        (
+            "bind indeterminate with dynamic type",
+            "<script>let i = $state(false); let t = $state(\"checkbox\");</script>\n<input type={t} bind:indeterminate={i} />\n",
+        ),
+        // Official: `<input type bind:indeterminate={i}>` (VALUELESS type) → COMPILE
+        // ERROR. A valueless `type` is invalid for `bind:indeterminate`. RED before the fix.
+        (
+            "bind indeterminate with valueless type",
+            "<script>let i = $state(false);</script>\n<input type bind:indeterminate={i} />\n",
+        ),
+    ] {
+        assert_fail_closed_labeled(label, source, |s| matches!(s, UnsupportedSvelteRuntimeSurface::Binding { target, .. } if target == "indeterminate"));
+    }
 }
 
 // ── POSITIVE controls: the input-type gate must NOT over-refuse the valid forms ─
@@ -1257,28 +1257,32 @@ fn bind_checked_with_entity_encoded_checkbox_type_still_emits() {
 // derived, …), so accepting them would emit a divergent module.
 
 #[test]
-fn bind_value_prop_member_fails_closed() {
-    // F-α: `bind:value={obj.x}` where `obj` is a `$props()` binding. Official emits
-    // `let obj = $.prop($$props,'obj',7)` + `$.bind_value(input, () => obj().x, …)`;
-    // Verter would read it off the no-default-prop path (`$$props.obj.x`) — a
-    // divergent module. RED against the pre-fix `Member` arm, which accepted ANY
-    // member target unconditionally (the prop-bind guard only caught a BARE ident).
-    assert_fail_closed(
-        "<script>let { obj } = $props();</script>\n<input bind:value={obj.x} />\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::Binding { target, .. } if target == "value"),
-    );
-}
-
-#[test]
-fn bind_value_aliased_prop_member_fails_closed() {
-    // F-α: an ALIASED prop local (`{ obj: o }`) bound member `o.x` resolves the
-    // same way — the root `o` is a prop, so it fails closed. A coarse
-    // name-based check on the source key (`obj`) would miss the alias; the
-    // scope-aware root resolution catches it.
-    assert_fail_closed(
-        "<script>let { obj: o } = $props();</script>\n<input bind:value={o.x} />\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::Binding { target, .. } if target == "value"),
-    );
+fn bind_value_rejects_prop_members() {
+    for (label, source) in [
+        // F-α: `bind:value={obj.x}` where `obj` is a `$props()` binding. Official emits
+        // `let obj = $.prop($$props,'obj',7)` + `$.bind_value(input, () => obj().x, …)`;
+        // Verter would read it off the no-default-prop path (`$$props.obj.x`) — a
+        // divergent module. RED against the pre-fix `Member` arm, which accepted ANY
+        // member target unconditionally (the prop-bind guard only caught a BARE ident).
+        (
+            "bind value prop member",
+            "<script>let { obj } = $props();</script>\n<input bind:value={obj.x} />\n",
+        ),
+        // F-α: an ALIASED prop local (`{ obj: o }`) bound member `o.x` resolves the
+        // same way — the root `o` is a prop, so it fails closed. A coarse
+        // name-based check on the source key (`obj`) would miss the alias; the
+        // scope-aware root resolution catches it.
+        (
+            "bind value aliased prop member",
+            "<script>let { obj: o } = $props();</script>\n<input bind:value={o.x} />\n",
+        ),
+    ] {
+        assert_fail_closed_labeled(
+            label,
+            source,
+            |s| matches!(s, UnsupportedSvelteRuntimeSurface::Binding { target, .. } if target == "value"),
+        );
+    }
 }
 
 #[test]
@@ -1489,26 +1493,26 @@ fn bind_value_bare_import_root_fails_closed_at_the_bind_lvalue_gate() {
 }
 
 #[test]
-fn select_static_value_attr_fails_closed_at_the_form_control_gate() {
-    // `<select value="x">` — the static `value` on the now-allowed `<select>` host is
-    // the form-control setter family (the DOM-bind backend owns `bind:value`, not the static-`value`
-    // attr), so it fails closed at the attr gate, NOT the element gate.
-    assert_fail_closed(
-        "<script>let c = $state(0);</script>\n<select value=\"x\"><option>A</option></select>\n<button onclick={() => c++}>{c}</button>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::DynamicAttribute { name, .. } if name == "value"),
-    );
-}
-
-#[test]
-fn textarea_static_value_attr_fails_closed_at_the_form_control_gate() {
-    // `<textarea>` is now an allowed DOM-bind host, so a static `value` attr (the
-    // form-control setter family — the DOM-bind backend emits `bind:value`, not the static-`value`
-    // serializer) fails closed at the attr gate. The empty content passes the
-    // special-content gate; the static `value` is the refusal.
-    assert_fail_closed(
-        "<script>let c = $state(0);</script>\n<textarea value=\"hi\"></textarea>\n<button onclick={() => c++}>{c}</button>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::DynamicAttribute { name, .. } if name == "value"),
-    );
+fn static_form_control_values_fail_closed() {
+    for (label, source) in [
+        // `<select value="x">` — the static `value` on the now-allowed `<select>` host is
+        // the form-control setter family (the DOM-bind backend owns `bind:value`, not the static-`value`
+        // attr), so it fails closed at the attr gate, NOT the element gate.
+        (
+            "select static value attr",
+            "<script>let c = $state(0);</script>\n<select value=\"x\"><option>A</option></select>\n<button onclick={() => c++}>{c}</button>\n",
+        ),
+        // `<textarea>` is now an allowed DOM-bind host, so a static `value` attr (the
+        // form-control setter family — the DOM-bind backend emits `bind:value`, not the static-`value`
+        // serializer) fails closed at the attr gate. The empty content passes the
+        // special-content gate; the static `value` is the refusal.
+        (
+            "textarea static value attr",
+            "<script>let c = $state(0);</script>\n<textarea value=\"hi\"></textarea>\n<button onclick={() => c++}>{c}</button>\n",
+        ),
+    ] {
+        assert_fail_closed_labeled(label, source, |s| matches!(s, UnsupportedSvelteRuntimeSurface::DynamicAttribute { name, .. } if name == "value"));
+    }
 }
 
 // ── Component-host binding surfaces: the component invocation host is now SUPPORTED — a
@@ -3542,83 +3546,53 @@ fn bindable_forces_context_frame_props_id_does_not() {
 }
 
 #[test]
-fn bindable_two_arguments_fails_closed() {
-    // `$bindable(1, 2)` — official `rune_invalid_arguments_length` (zero or one),
-    // even in the valid default position.
-    assert_fail_closed(
-        "<script>let { value = $bindable(1, 2) } = $props();</script>\n<p>{value}</p>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::AdvancedRune { rune, .. } if *rune == "$bindable"),
-    );
-}
-
-#[test]
-fn bindable_spread_argument_fails_closed() {
-    // `$bindable(...a)` — official `rune_invalid_spread`.
-    assert_fail_closed(
-        "<script>let { value = $bindable(...[1]) } = $props();</script>\n<p>{value}</p>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::AdvancedRune { rune, .. } if *rune == "$bindable"),
-    );
-}
-
-#[test]
-fn bindable_standalone_statement_fails_closed() {
-    // A standalone `$bindable(0);` statement — official
-    // `bindable_invalid_location`.
-    assert_fail_closed(
-        "<script>$bindable(0);</script>\n<p>x</p>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::AdvancedRune { rune, .. } if *rune == "$bindable"),
-    );
-}
-
-#[test]
-fn bindable_standalone_declarator_fails_closed() {
-    // A standalone `const x = $bindable(0);` declarator — official
-    // `bindable_invalid_location` (only a `$props()` destructure default).
-    assert_fail_closed(
-        "<script>const x = $bindable(0);</script>\n<p>{x}</p>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::AdvancedRune { rune, .. } if *rune == "$bindable"),
-    );
-}
-
-#[test]
-fn bindable_call_argument_fails_closed() {
-    // `foo($bindable(0))` — official `bindable_invalid_location`.
-    assert_fail_closed(
-        "<script>foo($bindable(0));</script>\n<p>x</p>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::AdvancedRune { rune, .. } if *rune == "$bindable"),
-    );
-}
-
-#[test]
-fn bindable_bare_reference_standalone_fails_closed() {
-    // An UNCALLED bare `$bindable` reference (`const x = $bindable;`) — official
-    // `rune_missing_parentheses`. Locks the reference-position fail-open closed.
-    assert_fail_closed(
-        "<script>const x = $bindable;</script>\n<p>{x}</p>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::AdvancedRune { rune, .. } if *rune == "$bindable"),
-    );
-}
-
-#[test]
-fn bindable_bare_reference_in_effect_body_fails_closed() {
-    // The uncalled-`$bindable` FAIL-OPEN pin: a bare `$bindable` inside a lowered
-    // `$effect` body previously slipped every arm and emitted RAW (a runtime
-    // `ReferenceError`). It must fail closed.
-    assert_fail_closed(
-        "<script>let c = $state(0); $effect(() => { const x = $bindable; console.log(x, c); });</script>\n<p>{c}</p>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::AdvancedRune { rune, .. } if *rune == "$bindable"),
-    );
-}
-
-#[test]
-fn bindable_uncalled_in_default_fails_closed() {
-    // `{ value = $bindable }` (uncalled, in the default position) — official
-    // `rune_missing_parentheses`. Must be refused explicitly, never lowered as a
-    // literal default value.
-    assert_fail_closed(
-        "<script>let { value = $bindable } = $props();</script>\n<p>{value}</p>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::AdvancedRune { rune, .. } if *rune == "$bindable"),
-    );
+fn bindable_rejects_invalid_calls_and_references() {
+    for (label, source) in [
+        // `$bindable(1, 2)` — official `rune_invalid_arguments_length` (zero or one),
+        // even in the valid default position.
+        (
+            "bindable two arguments",
+            "<script>let { value = $bindable(1, 2) } = $props();</script>\n<p>{value}</p>\n",
+        ),
+        // `$bindable(...a)` — official `rune_invalid_spread`.
+        (
+            "bindable spread argument",
+            "<script>let { value = $bindable(...[1]) } = $props();</script>\n<p>{value}</p>\n",
+        ),
+        // A standalone `$bindable(0);` statement — official
+        // `bindable_invalid_location`.
+        ("bindable standalone statement", "<script>$bindable(0);</script>\n<p>x</p>\n"),
+        // A standalone `const x = $bindable(0);` declarator — official
+        // `bindable_invalid_location` (only a `$props()` destructure default).
+        (
+            "bindable standalone declarator",
+            "<script>const x = $bindable(0);</script>\n<p>{x}</p>\n",
+        ),
+        // `foo($bindable(0))` — official `bindable_invalid_location`.
+        ("bindable call argument", "<script>foo($bindable(0));</script>\n<p>x</p>\n"),
+        // An UNCALLED bare `$bindable` reference (`const x = $bindable;`) — official
+        // `rune_missing_parentheses`. Locks the reference-position fail-open closed.
+        (
+            "bindable bare reference standalone",
+            "<script>const x = $bindable;</script>\n<p>{x}</p>\n",
+        ),
+        // The uncalled-`$bindable` FAIL-OPEN pin: a bare `$bindable` inside a lowered
+        // `$effect` body previously slipped every arm and emitted RAW (a runtime
+        // `ReferenceError`). It must fail closed.
+        (
+            "bindable bare reference in effect body",
+            "<script>let c = $state(0); $effect(() => { const x = $bindable; console.log(x, c); });</script>\n<p>{c}</p>\n",
+        ),
+        // `{ value = $bindable }` (uncalled, in the default position) — official
+        // `rune_missing_parentheses`. Must be refused explicitly, never lowered as a
+        // literal default value.
+        (
+            "bindable uncalled in default",
+            "<script>let { value = $bindable } = $props();</script>\n<p>{value}</p>\n",
+        ),
+    ] {
+        assert_fail_closed_labeled(label, source, |s| matches!(s, UnsupportedSvelteRuntimeSurface::AdvancedRune { rune, .. } if *rune == "$bindable"));
+    }
 }
 
 #[test]
@@ -3726,45 +3700,37 @@ fn props_bind_value_to_bindable_prop_stays_fail_closed() {
 // script grammar: plain-script targets fail closed, TypeScript targets lower.
 
 #[test]
-fn props_bindable_ts_nonnull_member_update_fails_closed() {
-    // `v!.a++` on a bindable prop — the TS non-null wrapper sits between the
-    // write target and its prop root. Official parse-rejects the template
-    // expression outright; Verter fails the TS-wrapped reactive write closed.
-    assert_fail_closed(
-        "<script>let { v = $bindable({ a: 0 }) } = $props();</script>\n<button onclick={() => v!.a++}>{v}</button>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::DestructuringWrite { .. }),
-    );
-}
-
-#[test]
-fn props_bindable_ts_nonnull_member_assignment_fails_closed() {
-    // `v!.a = 1` — the ASSIGNMENT form of the same TS-wrapped bindable member
-    // write shares the fail-closed classification.
-    assert_fail_closed(
-        "<script>let { v = $bindable({ a: 0 }) } = $props();</script>\n<button onclick={() => v!.a = 1}>{v}</button>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::DestructuringWrite { .. }),
-    );
-}
-
-#[test]
-fn props_bindable_ts_nonnull_mid_chain_member_update_fails_closed() {
-    // `v.a!.b++` — the TS wrapper sits MID-chain (not on the root identifier);
-    // the chain walk still sees it and fails closed.
-    assert_fail_closed(
-        "<script>let { v = $bindable({ a: { b: 0 } }) } = $props();</script>\n<button onclick={() => v.a!.b++}>{v}</button>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::DestructuringWrite { .. }),
-    );
-}
-
-#[test]
-fn props_bindable_ts_as_cast_member_update_fails_closed() {
-    // `(v as any).a++` — an `as`-cast in the target chain, on the DIRECT
-    // (`$.event`) handler lane (`onfocus` is non-delegated, so the body reaches
-    // the shared rewriter rather than the narrow delegated shape gate).
-    assert_fail_closed(
-        "<script>let { v = $bindable({ a: 0 }) } = $props();</script>\n<button onfocus={() => (v as any).a++}>{v}</button>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::DestructuringWrite { .. }),
-    );
+fn bindable_member_writes_reject_type_assertions_in_plain_script() {
+    for (label, source) in [
+        // `v!.a++` on a bindable prop — the TS non-null wrapper sits between the
+        // write target and its prop root. Official parse-rejects the template
+        // expression outright; Verter fails the TS-wrapped reactive write closed.
+        (
+            "ts nonnull member update",
+            "<script>let { v = $bindable({ a: 0 }) } = $props();</script>\n<button onclick={() => v!.a++}>{v}</button>\n",
+        ),
+        // `v!.a = 1` — the ASSIGNMENT form of the same TS-wrapped bindable member
+        // write shares the fail-closed classification.
+        (
+            "ts nonnull member assignment",
+            "<script>let { v = $bindable({ a: 0 }) } = $props();</script>\n<button onclick={() => v!.a = 1}>{v}</button>\n",
+        ),
+        // `v.a!.b++` — the TS wrapper sits MID-chain (not on the root identifier);
+        // the chain walk still sees it and fails closed.
+        (
+            "ts nonnull mid chain member update",
+            "<script>let { v = $bindable({ a: { b: 0 } }) } = $props();</script>\n<button onclick={() => v.a!.b++}>{v}</button>\n",
+        ),
+        // `(v as any).a++` — an `as`-cast in the target chain, on the DIRECT
+        // (`$.event`) handler lane (`onfocus` is non-delegated, so the body reaches
+        // the shared rewriter rather than the narrow delegated shape gate).
+        (
+            "ts as cast member update",
+            "<script>let { v = $bindable({ a: 0 }) } = $props();</script>\n<button onfocus={() => (v as any).a++}>{v}</button>\n",
+        ),
+    ] {
+        assert_fail_closed_labeled(label, source, |s| matches!(s, UnsupportedSvelteRuntimeSurface::DestructuringWrite { .. }));
+    }
 }
 
 // ── TS-only syntax in a prop-rooted write target's COMPUTED KEY — fail-closed ──
@@ -3779,46 +3745,38 @@ fn props_bindable_ts_as_cast_member_update_fails_closed() {
 // through the same single member-write funnel, never a per-lane check.
 
 #[test]
-fn props_bindable_computed_key_ts_as_update_fails_closed() {
-    // `v[k as any]++` — the `as`-cast rides the OUTERMOST computed KEY of a
-    // bindable-rooted update target (the key is not part of the object spine).
-    assert_fail_closed(
-        "<script>let { v = $bindable({ a: 0 }), k = 'a' } = $props();</script>\n<button onclick={() => v[k as any]++}>{v}</button>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::DestructuringWrite { .. }),
-    );
-}
-
-#[test]
-fn props_bindable_computed_key_ts_as_assignment_fails_closed() {
-    // `v[k as any] = 1` — the ASSIGNMENT form of the same TS-keyed bindable
-    // write shares the fail-closed classification (one funnel, both target
-    // classifiers).
-    assert_fail_closed(
-        "<script>let { v = $bindable({ a: 0 }), k = 'a' } = $props();</script>\n<button onclick={() => v[k as any] = 1}>{v}</button>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::DestructuringWrite { .. }),
-    );
-}
-
-#[test]
-fn props_bindable_computed_key_nested_ts_as_update_fails_closed() {
-    // `v[String(k as any)]++` — the TS node sits DEEP inside the key (a call
-    // argument), not at the key's top level; a shallow top-level-only key check
-    // would leave the same hole one level down.
-    assert_fail_closed(
-        "<script>let { v = $bindable({ a: 0 }), k = 'a' } = $props();</script>\n<button onclick={() => v[String(k as any)]++}>{v}</button>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::DestructuringWrite { .. }),
-    );
-}
-
-#[test]
-fn props_bindable_spine_computed_key_ts_nonnull_update_fails_closed() {
-    // `v[k!].b++` — the TS-keyed computed hop sits on the object SPINE (the
-    // chain walk reaches it while descending to the root), not on the write
-    // target's outermost hop.
-    assert_fail_closed(
-        "<script>let { v = $bindable({ a: { b: 0 } }), k = 'a' } = $props();</script>\n<button onclick={() => v[k!].b++}>{v}</button>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::DestructuringWrite { .. }),
-    );
+fn bindable_computed_writes_reject_type_assertions_in_plain_script() {
+    for (label, source) in [
+        // `v[k as any]++` — the `as`-cast rides the OUTERMOST computed KEY of a
+        // bindable-rooted update target (the key is not part of the object spine).
+        (
+            "computed key ts as update",
+            "<script>let { v = $bindable({ a: 0 }), k = 'a' } = $props();</script>\n<button onclick={() => v[k as any]++}>{v}</button>\n",
+        ),
+        // `v[k as any] = 1` — the ASSIGNMENT form of the same TS-keyed bindable
+        // write shares the fail-closed classification (one funnel, both target
+        // classifiers).
+        (
+            "computed key ts as assignment",
+            "<script>let { v = $bindable({ a: 0 }), k = 'a' } = $props();</script>\n<button onclick={() => v[k as any] = 1}>{v}</button>\n",
+        ),
+        // `v[String(k as any)]++` — the TS node sits DEEP inside the key (a call
+        // argument), not at the key's top level; a shallow top-level-only key check
+        // would leave the same hole one level down.
+        (
+            "computed key nested ts as update",
+            "<script>let { v = $bindable({ a: 0 }), k = 'a' } = $props();</script>\n<button onclick={() => v[String(k as any)]++}>{v}</button>\n",
+        ),
+        // `v[k!].b++` — the TS-keyed computed hop sits on the object SPINE (the
+        // chain walk reaches it while descending to the root), not on the write
+        // target's outermost hop.
+        (
+            "spine computed key ts nonnull update",
+            "<script>let { v = $bindable({ a: { b: 0 } }), k = 'a' } = $props();</script>\n<button onclick={() => v[k!].b++}>{v}</button>\n",
+        ),
+    ] {
+        assert_fail_closed_labeled(label, source, |s| matches!(s, UnsupportedSvelteRuntimeSurface::DestructuringWrite { .. }));
+    }
 }
 
 #[test]

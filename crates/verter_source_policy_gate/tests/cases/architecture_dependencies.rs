@@ -1817,21 +1817,6 @@ mod cosmetic_reprinter_guard {
     /// One cosmetic-reprinter violation: `(rel_path, 1-based-line, token)`.
     type ReprinterViolation = (String, usize, String);
 
-    /// Process-wide cache for the full-tree scan: [`cosmetic_reprinter_violations`] is invoked TWICE
-    /// in this binary (the guard test + the scanner self-test's live-tree non-vacuity assert), and
-    /// the scan walks every `crates/*/src/**/*.rs` plus every manifest. Computing it ONCE here keeps
-    /// the cost paid a single time per process.
-    static COSMETIC_REPRINTER_VIOLATIONS: std::sync::OnceLock<Vec<ReprinterViolation>> =
-        std::sync::OnceLock::new();
-
-    /// The CACHED full-tree scan. Both callers (`.is_empty()` / `.iter()`) read this slice; the
-    /// scan runs at most once per process via the `OnceLock`.
-    pub fn cosmetic_reprinter_violations() -> &'static [ReprinterViolation] {
-        COSMETIC_REPRINTER_VIOLATIONS
-            .get_or_init(collect_cosmetic_reprinter_violations)
-            .as_slice()
-    }
-
     /// Walk `crates/*/src/**/*.rs` (production only) plus every `crates/*/Cargo.toml` AND the
     /// workspace ROOT `Cargo.toml`, collecting `(rel_path, 1-based-line, token)` for each
     /// cosmetic-reprinter violation. Source lines flag path-independent cosmetic-mimicry needles
@@ -1867,13 +1852,10 @@ mod cosmetic_reprinter_guard {
         // (a) The workspace ROOT manifest (its `[workspace.dependencies]` table feeds every crate).
         scan_manifest(root.join("Cargo.toml"), &mut violations);
 
-        let entries = match fs::read_dir(&crates_root) {
-            Ok(it) => it,
-            Err(_) => return violations,
-        };
+        let entries = fs::read_dir(&crates_root).expect("read workspace crates");
         let mut sources: Vec<(String, PathBuf)> = Vec::new();
-        for entry in entries.flatten() {
-            let crate_dir = entry.path();
+        for entry in entries {
+            let crate_dir = entry.expect("read workspace crate entry").path();
             if !crate_dir.is_dir() {
                 continue;
             }
@@ -1890,11 +1872,17 @@ mod cosmetic_reprinter_guard {
             // (c) The crate manifest — a forbidden JS-printer/codegen dependency (structural parse).
             scan_manifest(crate_dir.join("Cargo.toml"), &mut violations);
         }
+        // The fixture test exercises the predicates independently. Only this test
+        // should walk the live tree, even when nextest isolates each test.
+        assert!(
+            sources
+                .iter()
+                .any(|(rel, _)| rel == "crates/verter_compiler/src/lib.rs"),
+            "the reprinter scan must include the compiler"
+        );
         let scanned = super::map_in_parallel(&sources, |(rel, file)| {
             let mut found = Vec::new();
-            let Ok(src) = fs::read_to_string(file) else {
-                return found;
-            };
+            let src = fs::read_to_string(file).unwrap_or_else(|e| panic!("cannot read {rel}: {e}"));
             let in_codegen = path_is_codegen_emit(rel);
             let stripped = strip_comments(&src);
             for (idx, line) in stripped.lines().enumerate() {
@@ -1911,7 +1899,7 @@ mod cosmetic_reprinter_guard {
 
     #[test]
     fn no_compiled_output_cosmetic_reprinter_path() {
-        let violations = cosmetic_reprinter_violations();
+        let violations = collect_cosmetic_reprinter_violations();
         assert!(
             violations.is_empty(),
             "`no_compiled_output_cosmetic_reprinter_path` violations: production source / \
@@ -2287,16 +2275,6 @@ mod cosmetic_reprinter_guard {
             strip_comments(esrap_in_string),
             esrap_in_string,
             "a string-literal payload survives the comment-strip verbatim"
-        );
-
-        // ── NON-VACUITY: the live tree is clean today ──────────────────────────────────────────
-        // The real scan over the LIVE production tree returns empty: the guard passes because the
-        // tree is clean, not because the scanner is inert. (The FLAGGED asserts above prove the
-        // scanner is NOT inert.)
-        assert!(
-            cosmetic_reprinter_violations().is_empty(),
-            "NON-VACUITY: the live production tree must contain no cosmetic-reprinter machinery \
-             today (the guard passes because the tree is clean, not because the scanner is inert)"
         );
     }
 }

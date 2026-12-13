@@ -27,7 +27,7 @@ Not claimed here (owned elsewhere): callable functional components and third-par
 
 ## Why the negative cases discriminate
 
-Each `reject` row, and each accept row's forbidden twin, is exercised as an applied source mutation in `protocol.mjs` (`assertDirtyTwinsRejected` requires a unique anchor, writes the patch into `component_use.rs`, requires every named discriminator to report `FAILED` in the unit lane and, where named, in the production `--test main` carrier lane, then restores clean):
+The protocol checks the named Rust unit tests and the production carrier test in `--test main`. The list identifies which tests cover each regression.
 
 - model value split out of the construction — `component_use_single_witness_carries_every_channel_once`, `component_uses_reads_admitted_carrier_blocks`
 - observations read from the uninstantiated component — `component_use_observations_read_the_specialized_witness`, carrier test

@@ -9,7 +9,7 @@
 // rejected (BWH1-AC2). Missing preconditions NEVER pass.
 //
 // Usage:
-//   node scripts/browser-host-gate.mjs [--root <repo>] [--skip-build]
+//   node scripts/browser-host-gate.mjs [--root <repo>] [--skip-build] [--cold-native-probe]
 
 import { spawnSync } from "node:child_process";
 import { createServer } from "node:http";
@@ -369,6 +369,7 @@ export async function defaultRunBrowsers({ origin, engines = ENGINES, playwright
 export async function runGate({
   repoRoot = defaultRepoRoot,
   skipBuild = false,
+  coldNativeProbe = false,
   spawn = defaultSpawn,
   runBrowsers = defaultRunBrowsers,
   playwrightModule = undefined,
@@ -436,9 +437,22 @@ export async function runGate({
   }
 
   log(`native probe cargo test -p verter_wasm --lib ${NATIVE_PROBE_TEST}`);
+  // The container builds dependencies to run a single native test. Avoid
+  // optimizing them there, but reuse the ordinary test profile locally.
+  const profile = coldNativeProbe ? ["--config", 'profile.test.package."*".opt-level=0'] : [];
   const native = spawn(
     "cargo",
-    ["test", "-p", "verter_wasm", "--lib", NATIVE_PROBE_TEST, "--", "--exact", "--nocapture"],
+    [
+      "test",
+      ...profile,
+      "-p",
+      "verter_wasm",
+      "--lib",
+      NATIVE_PROBE_TEST,
+      "--",
+      "--exact",
+      "--nocapture",
+    ],
     { cwd: repoRoot },
   );
   if ((native.status ?? 1) !== 0) {
@@ -528,16 +542,17 @@ export async function runGate({
 
 async function main() {
   const argv = process.argv.slice(2);
-  const args = { root: defaultRepoRoot, skipBuild: false };
+  const args = {};
   for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === "--root") args.root = path.resolve(argv[++i]);
+    if (argv[i] === "--root") args.repoRoot = path.resolve(argv[++i]);
     else if (argv[i] === "--skip-build") args.skipBuild = true;
+    else if (argv[i] === "--cold-native-probe") args.coldNativeProbe = true;
     else {
       process.stderr.write(`browser-host-gate: unknown argument '${argv[i]}'\n`);
       process.exit(2);
     }
   }
-  const outcome = await runGate({ repoRoot: args.root, skipBuild: args.skipBuild });
+  const outcome = await runGate(args);
   if (outcome.ok) {
     process.stdout.write(`browser-host-gate: PASS ${JSON.stringify(outcome.summary)}\n`);
     return;

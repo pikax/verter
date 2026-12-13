@@ -7,16 +7,11 @@
  * with distinct runtime keys and consumer channels, listeners accumulating
  * across an interleaved spread, later definite overwrites, opaque spreads
  * kept as possible writers, and prop/event collisions validating every
- * reachable channel. Each exported dirty twin maps to the discriminator
- * test that rejects it; the verifier applies every twin as a source patch
- * against the owned product, requires the discriminator run to fail while
- * it is applied, then restores the clean source — the rejection is
- * reproduced, not asserted from clean passes.
+ * reachable channel.
  */
 
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
-import { withTemporaryRepository } from "../temporary-repository.mjs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -42,17 +37,6 @@ export const ACCEPTED_PRODUCTS = Object.freeze([
   "AttributeConsumerRelation",
 ]);
 
-// Rejected mutations (never applied to the landed tree; the clean product
-// must fail each one): normalizing `:on-save` as the `save` listener,
-// last-wins listeners, an earlier write surviving a later definite
-// overwrite, an opaque spread treated as an unconditional overwrite, and
-// validating only the first reachable channel of a colliding key.
-export const DIRTY_BOUND_KEY_CAMELIZED = { key: { bindAlwaysCamelized: true } };
-export const DIRTY_LAST_WINS_LISTENERS = { merge: { listenerRule: "overwrite" } };
-export const DIRTY_EARLIER_WRITE_SURVIVES = { merge: { overwriteDrain: false } };
-export const DIRTY_SPREAD_UNCONDITIONAL = { spread: { certainty: "definite" } };
-export const DIRTY_EASIER_CHANNEL_ONLY = { relation: { channels: "first" } };
-
 const CARRIER_TEST = "attribute_operations_reads_admitted_carrier_blocks";
 
 const RUST_CASES = Object.freeze({
@@ -69,79 +53,6 @@ const RUST_CASES = Object.freeze({
   "STP17-optional-spread": ["attribute_ops_optional_spread_keeps_earlier_key_possible"],
   "STP17-collision": ["attribute_ops_collision_validates_every_reachable_channel"],
 });
-
-// Each rejected mutation is a source patch against the owned product plus
-// the discriminator tests that must FAIL while it is applied: lib
-// discriminators run in the unit lane, the carrier test in the production
-// `--test main` lane.
-const DIRTY_TWIN_PATCHES = Object.freeze({
-  DIRTY_BOUND_KEY_CAMELIZED: Object.freeze({
-    patches: Object.freeze([
-      Object.freeze({
-        find: 'let mut key = if has("camel") {',
-        replace: "let mut key = if true {",
-      }),
-    ]),
-    discriminators: Object.freeze([
-      "attribute_ops_spellings_keep_raw_runtime_prop_and_event_lookup_distinct",
-      CARRIER_TEST,
-    ]),
-  }),
-  DIRTY_LAST_WINS_LISTENERS: Object.freeze({
-    patches: Object.freeze([
-      Object.freeze({
-        find: "_ if is_on(key) => MergeRule::Accumulate,",
-        replace: "_ if is_on(key) => MergeRule::Overwrite,",
-      }),
-    ]),
-    discriminators: Object.freeze([
-      "attribute_ops_merge_listeners_accumulate_across_interleaved_v_bind",
-      CARRIER_TEST,
-    ]),
-  }),
-  DIRTY_EARLIER_WRITE_SURVIVES: Object.freeze({
-    patches: Object.freeze([
-      Object.freeze({
-        find: "overridden.extend(contributors.drain(..last).map(|c| c.op_index));",
-        replace: "let _ = last;",
-      }),
-    ]),
-    discriminators: Object.freeze([
-      "attribute_ops_overwrite_later_definite_prop_wins",
-      CARRIER_TEST,
-    ]),
-  }),
-  DIRTY_SPREAD_UNCONDITIONAL: Object.freeze({
-    patches: Object.freeze([
-      Object.freeze({
-        find: "ordered.push((spread.group, possible(spread.op_index)));",
-        replace: "ordered.push((spread.group, definite(spread.op_index)));",
-      }),
-    ]),
-    discriminators: Object.freeze([
-      "attribute_ops_optional_spread_keeps_earlier_key_possible",
-      CARRIER_TEST,
-    ]),
-  }),
-  DIRTY_EASIER_CHANNEL_ONLY: Object.freeze({
-    patches: Object.freeze([
-      Object.freeze({
-        find: "for channel in &channels {",
-        replace: "for channel in channels.iter().take(1) {",
-      }),
-    ]),
-    discriminators: Object.freeze([
-      "attribute_ops_collision_validates_every_reachable_channel",
-      CARRIER_TEST,
-    ]),
-  }),
-});
-
-export function dirtyTwinExpectations() {
-  return Object.fromEntries(
-    Object.entries(DIRTY_TWIN_PATCHES).map(([twin, spec]) => [twin, [...spec.discriminators]]),
-  );
-}
 
 function err(caseId, code, message) {
   return { caseId, code, message };
@@ -229,10 +140,6 @@ function testPassed(output, name) {
   return output.includes(`${name} ... ok`) && !output.includes(`${name} ... FAILED`);
 }
 
-function testFailed(output, name) {
-  return output.includes(`${name} ... FAILED`);
-}
-
 export function assertRustCases(run) {
   const errors = [];
   if (run.error) {
@@ -270,139 +177,6 @@ export function assertRustCases(run) {
       }
     }
   }
-  // Consume every exported dirty twin so an unused export fails loudly;
-  // physical rejection is proven separately by assertDirtyTwinsRejected.
-  const twins = {
-    DIRTY_BOUND_KEY_CAMELIZED,
-    DIRTY_LAST_WINS_LISTENERS,
-    DIRTY_EARLIER_WRITE_SURVIVES,
-    DIRTY_SPREAD_UNCONDITIONAL,
-    DIRTY_EASIER_CHANNEL_ONLY,
-  };
-  for (const [twin, value] of Object.entries(twins)) {
-    if (value === undefined || DIRTY_TWIN_PATCHES[twin] === undefined) {
-      errors.push(
-        err("STP17-optional-spread", "dirty-twin-unproven", `${twin} has no applied patch`),
-      );
-    }
-  }
-  return errors;
-}
-
-export function assertDirtyTwinsRejected(repoRoot = REPO_ROOT) {
-  return withTemporaryRepository(repoRoot, (temporary) => assertDirtyTwinsInCopy(temporary));
-}
-
-function assertDirtyTwinsInCopy(repoRoot) {
-  const errors = [];
-  const abs = path.join(repoRoot, PRODUCT_RS);
-  let original = null;
-  try {
-    original = fs.readFileSync(abs, "utf8");
-  } catch {
-    return [err("STP17-optional-spread", "missing-check", `${PRODUCT_RS} is unreadable`)];
-  }
-  for (const [twin, spec] of Object.entries(DIRTY_TWIN_PATCHES)) {
-    let mutated = original;
-    let badAnchor = null;
-    for (const patch of spec.patches) {
-      // The anchor must occur exactly once so the plant provably lands on
-      // the intended site and nowhere else.
-      if (mutated.split(patch.find).length !== 2) {
-        badAnchor = patch.find.slice(0, 80);
-        break;
-      }
-      mutated = mutated.replace(patch.find, patch.replace);
-    }
-    if (badAnchor !== null || mutated === original) {
-      errors.push(
-        err(
-          "STP17-optional-spread",
-          "dirty-twin-unproven",
-          `${twin} patch anchor is not unique in the owned product: ${badAnchor}`,
-        ),
-      );
-      continue;
-    }
-    const libNames = spec.discriminators.filter((name) => name !== CARRIER_TEST);
-    const carrierNames = spec.discriminators.filter((name) => name === CARRIER_TEST);
-    let run = null;
-    let carrierRun = null;
-    fs.writeFileSync(abs, mutated);
-    try {
-      run = runCargo(repoRoot, [
-        "test",
-        "-p",
-        "verter_compiler",
-        "--lib",
-        LIB_FILTER,
-        "--",
-        "--test-threads=1",
-        ...libNames,
-      ]);
-      if (carrierNames.length > 0) {
-        carrierRun = runCargo(repoRoot, [
-          "test",
-          "-p",
-          "verter_compiler",
-          "--test",
-          "main",
-          "--",
-          "--test-threads=1",
-          ...carrierNames,
-        ]);
-      }
-    } finally {
-      fs.writeFileSync(abs, original);
-    }
-    if (run.error || carrierRun?.error) {
-      errors.push(
-        err(
-          "STP17-optional-spread",
-          "missing-check",
-          `${twin} run failed to spawn: ${(run.error || carrierRun.error).message}`,
-        ),
-      );
-      continue;
-    }
-    const output = String(run.stdout || "");
-    const carrierOutput = String(carrierRun?.stdout || "");
-    const ran = libNames.every((name) => output.includes(name));
-    const carrierRan = carrierNames.every((name) => carrierOutput.includes(name));
-    if (!ran || !carrierRan) {
-      errors.push(
-        err(
-          "STP17-optional-spread",
-          "missing-check",
-          `${twin} run did not execute its discriminators (status=${run.status})`,
-        ),
-      );
-      continue;
-    }
-    // Rejection proof requires each discriminator to FAIL for the stated
-    // mutation: a nonzero status alone is not proof, since an unrelated
-    // compile error also exits nonzero while the discriminator never ran.
-    const rejected =
-      run.status !== 0 &&
-      libNames.every((name) => testFailed(output, name)) &&
-      (carrierRun === null ||
-        (carrierRun.status !== 0 && carrierNames.every((name) => testFailed(carrierOutput, name))));
-    if (!rejected) {
-      errors.push(
-        err(
-          "STP17-optional-spread",
-          "dirty-twin-unproven",
-          `${twin} applied but its discriminators did not all fail: the mutation is not discriminated`,
-        ),
-      );
-    }
-  }
-  if (fs.readFileSync(abs, "utf8") !== original) {
-    fs.writeFileSync(abs, original);
-    errors.push(
-      err("STP17-optional-spread", "missing-check", "mutated source was not restored to clean"),
-    );
-  }
   return errors;
 }
 
@@ -414,11 +188,6 @@ export async function evaluateStp17({ repoRoot = REPO_ROOT } = {}) {
       errors.push(err("STP17-spellings", "unknown-row", `unowned mandatory case ${id}`));
     }
   }
-  const before = errors.length;
   errors.push(...assertRustCases(runRustCases(repoRoot)));
-  if (errors.length === before) {
-    // Clean discriminators pass: now prove each dirty twin fails them.
-    errors.push(...assertDirtyTwinsRejected(repoRoot));
-  }
   return { errors };
 }

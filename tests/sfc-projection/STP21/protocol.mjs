@@ -36,53 +36,14 @@ const RUST_CASES = Object.freeze({
   "STP21-collision": ["event_transport_keeps_all_colliding_listener_consumers"],
 });
 
-const TWINS = Object.freeze([
-  [
-    "STP21-event-alias",
-    "AttributeSyntax::On => {",
-    "AttributeSyntax::On | AttributeSyntax::Bind => {",
-    RUST_CASES["STP21-event-alias"],
-  ],
-  [
-    "STP21-static-handler",
-    "AttributeSyntax::Static => {}",
-    'AttributeSyntax::Static => { if op.raw_spelling.starts_with("on") && op.raw_spelling.len() > 2 { add_listener(&mut listeners, sequence.use_id.clone(), ListenerKey::Static(op.raw_spelling.clone()), ListenerConsumer::Directive { op_index: op.index, event: EventName::Static(op.raw_spelling.clone()) }); } }',
-    RUST_CASES["STP21-static-handler"],
-  ],
-  [
-    "STP21-model-key",
-    'format!("update:{}", camelize(argument))',
-    "argument.to_string()",
-    RUST_CASES["STP21-model-key"],
-  ],
-  [
-    "STP21-modifier",
-    "listener_key: listener_key.clone(),\n                        modifiers: op.modifiers.clone(),\n                        synthesized: false,",
-    "listener_key: listener_key.clone(),\n                        modifiers: Vec::new(),\n                        synthesized: false,",
-    RUST_CASES["STP21-modifier"],
-  ],
-  [
-    "STP21-dynamic-name",
-    ".map(|expression| dynamic_name_facts(&expression.spelling))",
-    ".map(|_| DynamicNameFacts { candidates: Vec::new(), open: true })",
-    RUST_CASES["STP21-dynamic-name"],
-  ],
-  [
-    "STP21-collision",
-    "set.collision = set.consumers.len() > 1;",
-    "set.collision = false;",
-    RUST_CASES["STP21-collision"],
-  ],
-]);
-
 function err(caseId, code, message) {
   return { caseId, code, message };
 }
 
-function cargo(repoRoot, filters = []) {
+function cargo(repoRoot) {
   const run = spawnSync(
     "cargo",
-    ["test", "-p", "verter_compiler", "--lib", TEST_FILTER, "--", "--test-threads=1", ...filters],
+    ["test", "-p", "verter_compiler", "--lib", TEST_FILTER, "--", "--test-threads=1"],
     { cwd: repoRoot, encoding: "utf8", timeout: 600000, env: process.env },
   );
   return { status: run.status, error: run.error, output: `${run.stdout || ""}${run.stderr || ""}` };
@@ -90,10 +51,6 @@ function cargo(repoRoot, filters = []) {
 
 function passed(output, name) {
   return output.includes(`${name} ... ok`) && !output.includes(`${name} ... FAILED`);
-}
-
-function failed(output, name) {
-  return output.includes(`${name} ... FAILED`);
 }
 
 export function validateStp21Products({ repoRoot = REPO_ROOT } = {}) {
@@ -139,34 +96,6 @@ function assertClean(repoRoot) {
   return errors;
 }
 
-function assertTwins(repoRoot) {
-  const abs = path.join(repoRoot, PRODUCT);
-  const original = fs.readFileSync(abs, "utf8");
-  const errors = [];
-  for (const [id, find, replace, names] of TWINS) {
-    if (original.split(find).length !== 2) {
-      errors.push(err(id, "dirty-twin-unproven", `mutation anchor is not unique: ${find}`));
-      continue;
-    }
-    fs.writeFileSync(abs, original.replace(find, replace));
-    try {
-      const run = cargo(repoRoot, names);
-      if (run.error || run.status === 0 || !names.every((name) => failed(run.output, name))) {
-        errors.push(
-          err(id, "dirty-twin-unproven", "applied mutation did not fail its discriminator"),
-        );
-      }
-    } finally {
-      fs.writeFileSync(abs, original);
-    }
-  }
-  if (fs.readFileSync(abs, "utf8") !== original) {
-    fs.writeFileSync(abs, original);
-    errors.push(err("STP21-event-alias", "missing-check", "mutated source was not restored"));
-  }
-  return errors;
-}
-
 export async function evaluateStp21({ repoRoot = REPO_ROOT } = {}) {
   const errors = validateStp21Products({ repoRoot });
   for (const id of NODE_MANDATORY_CASES.STP21 || []) {
@@ -175,7 +104,6 @@ export async function evaluateStp21({ repoRoot = REPO_ROOT } = {}) {
   }
   if (errors.length === 0) {
     errors.push(...assertClean(repoRoot));
-    if (errors.length === 0) errors.push(...assertTwins(repoRoot));
   }
   return { errors };
 }

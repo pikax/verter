@@ -480,7 +480,7 @@ const STP2_SPECIALIZATION_KINDS = Object.freeze([
   "template-use",
 ]);
 
-export function assertStp2Products(repoRoot, nodeManifest) {
+function assertStp2Products(repoRoot, nodeManifest) {
   const errors = [];
   const declared = new Set(nodeManifest?.products || []);
   for (const product of ["ConstructorCompatibilityEvidence", "InstanceTypeCompatibilityTable"]) {
@@ -568,7 +568,7 @@ const STP3_BINDERS = Object.freeze([
 
 const STP3_INFERENCE_CHANNELS = Object.freeze(["rows", "project", "modelValue"]);
 
-export function assertStp3Products(repoRoot, nodeManifest) {
+function assertStp3Products(repoRoot, nodeManifest) {
   const errors = [];
   const declared = new Set(nodeManifest?.products || []);
   for (const product of ["CoupledInferenceEvidence", "InferenceWitnessSelection"]) {
@@ -829,7 +829,7 @@ const STP6_CONSUMPTION_MODES = Object.freeze([
 
 const STP6_RESOLUTION_MODES = Object.freeze(["bundler", "node16", "nodenext"]);
 
-export function assertStp6Products(repoRoot, nodeManifest) {
+function assertStp6Products(repoRoot, nodeManifest) {
   const errors = [];
   const declared = new Set(nodeManifest?.products || []);
   for (const product of ["PackedConsumerFeasibility", "PublicDependencyClosurePolicy"]) {

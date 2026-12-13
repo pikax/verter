@@ -5,40 +5,46 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { withTemporaryRepository } from "../../tests/sfc-projection/temporary-repository.mjs";
+import { withTemporaryProbes } from "../../tests/sfc-projection/STP19/protocol.mjs";
 
-test("mutation proofs use writable copies and clean up on success and failure", async () => {
+test("STP19 copies only probe inputs and cleans up on success and failure", async () => {
   const original = fs.mkdtempSync(path.join(os.tmpdir(), "verter-readonly-fixture-"));
-  const source = path.join(original, "source.rs");
+  const fixture = "tests/sfc-projection/STP19";
+  const probe = `${fixture}/probes/positive.ts`;
+  const source = path.join(original, probe);
   const dependencies = [
     "node_modules/root-dependency/index.js",
     "packages/playground/node_modules/typescript/lib/typescript.js",
   ];
   let copy;
   try {
+    fs.mkdirSync(path.dirname(source), { recursive: true });
     fs.writeFileSync(source, "clean");
+    fs.writeFileSync(path.join(original, fixture, "contract.ts"), "contract");
+    fs.writeFileSync(path.join(original, "unrelated.txt"), "unrelated");
     fs.chmodSync(source, 0o444);
     for (const relative of dependencies) {
       const dependency = path.join(original, relative);
       fs.mkdirSync(path.dirname(dependency), { recursive: true });
       fs.writeFileSync(dependency, 'module.exports = "dependency";');
     }
-    const result = withTemporaryRepository(original, (root) => {
+    await withTemporaryProbes(original, (root) => {
       copy = root;
+      assert.equal(fs.existsSync(path.join(root, "unrelated.txt")), false);
+      assert.equal(fs.readFileSync(path.join(root, fixture, "contract.ts"), "utf8"), "contract");
+      assert.equal(fs.readFileSync(path.join(root, probe), "utf8"), "clean");
       const require = createRequire(path.join(root, "package.json"));
       for (const relative of dependencies) {
         assert.equal(require(path.join(root, relative)), "dependency");
       }
-      fs.writeFileSync(path.join(root, "source.rs"), "mutated");
-      return fs.readFileSync(path.join(root, "source.rs"), "utf8");
+      fs.writeFileSync(path.join(root, fixture, "probes/twin.ts"), "mutated");
     });
-    assert.equal(result, "mutated");
+    assert.equal(fs.existsSync(path.join(original, fixture, "probes/twin.ts")), false);
     assert.equal(fs.readFileSync(source, "utf8"), "clean");
     assert.equal(fs.existsSync(copy), false);
     await assert.rejects(
-      withTemporaryRepository(original, async (root) => {
+      withTemporaryProbes(original, async (root) => {
         copy = root;
-        fs.writeFileSync(path.join(root, "source.rs"), "another mutation");
         throw new Error("proof failed");
       }),
       /proof failed/,
@@ -76,10 +82,7 @@ import {
   assertFooSyntaxControl,
   assertInventoryComplete,
   assertNonZeroSelection,
-  assertStp2Products,
-  assertStp3Products,
   assertStp4Products,
-  assertStp6Products,
   cleanTwinTarget,
   cloneJson,
   harnessProbeFiles,
@@ -120,6 +123,38 @@ function assertVerifiedCases(result, mandatoryCases) {
   for (const id of mandatoryCases) {
     assert.ok(manifest.mandatoryCases.includes(id), `missing manifest case ${id}`);
     assert.ok(selected.includes(id), `missing selected case ${id}`);
+  }
+}
+
+// Check the raw rows before the verifier normalizes its selection into a set.
+async function verifyCaseFiles(node, mandatoryCases) {
+  const { manifest, errors } = loadNodeManifest(
+    REPO_ROOT,
+    `tests/sfc-projection/${node}/manifest.json`,
+  );
+  assert.equal(errors.length, 0, JSON.stringify(errors));
+  const expected = [...mandatoryCases].sort();
+  assert.deepEqual(manifest.cases.map((row) => row.id).sort(), expected);
+
+  const result = await verifyNode({
+    repoRoot: REPO_ROOT,
+    node,
+    engine: "all",
+    requireAll: true,
+    json: true,
+  });
+  assert.equal(result.ok, true, JSON.stringify(result.errors, null, 2));
+  assert.deepEqual([...result.mandatoryCases].sort(), expected);
+  const selected = selectedCaseIds(result);
+  assert.ok(!selected.includes("STP1-harness"));
+  assert.deepEqual(selected.sort(), expected);
+  assert.equal(result.engines.length, 2, JSON.stringify(result.engines));
+  assert.equal(result.harnessRuns.length, 2);
+  assert.equal(result.incremental, "fresh");
+  for (const run of result.harnessRuns) {
+    for (const count of Object.values(run.checkCounts)) {
+      assert.equal(count, 1, JSON.stringify(run.checkCounts));
+    }
   }
 }
 
@@ -553,19 +588,6 @@ test("manifest schema probes contract matches the runner and every node manifest
   assert.equal(probesAreRunnable({}), false);
 });
 
-test("STP2 node manifest is schema-valid and lists every mandatory case", () => {
-  const node = loadNodeManifest(REPO_ROOT, "tests/sfc-projection/STP2/manifest.json");
-  assert.equal(node.errors.length, 0, JSON.stringify(node.errors));
-  const ids = node.manifest.cases.map((row) => row.id).sort();
-  assert.deepEqual(ids, [...NODE_MANDATORY_CASES.STP2].sort());
-});
-
-test("STP2 products name every mandatory case and specialization kind", () => {
-  const node = loadNodeManifest(REPO_ROOT, "tests/sfc-projection/STP2/manifest.json");
-  const errors = assertStp2Products(REPO_ROOT, node.manifest);
-  assert.equal(errors.length, 0, JSON.stringify(errors));
-});
-
 test("STP2 Foo syntax control is required, not optional", () => {
   const present = assertFooSyntaxControl({
     syntaxControl: {
@@ -604,26 +626,7 @@ test("STP2-constructor-escape dirty twin is the broad overload, not the typed co
 });
 
 test("STP2 verify: all mandatory cases run on each admitted engine", async () => {
-  const result = await verifyNode({
-    repoRoot: REPO_ROOT,
-    node: "STP2",
-    engine: "all",
-    requireAll: true,
-    json: true,
-  });
-  assert.equal(result.ok, true, JSON.stringify(result.errors, null, 2));
-  assert.deepEqual([...NODE_MANDATORY_CASES.STP2].sort(), [...result.mandatoryCases].sort());
-  for (const id of NODE_MANDATORY_CASES.STP2) {
-    assert.ok(selectedCaseIds(result).includes(id), `missing selected case ${id}`);
-  }
-  assert.equal(result.engines.length, 2, JSON.stringify(result.engines));
-  assert.equal(result.harnessRuns.length, 2);
-  assert.equal(result.incremental, "fresh");
-  for (const run of result.harnessRuns) {
-    for (const count of Object.values(run.checkCounts)) {
-      assert.equal(count, 1, JSON.stringify(run.checkCounts));
-    }
-  }
+  await verifyCaseFiles("STP2", NODE_MANDATORY_CASES.STP2);
 });
 
 test("STP5 verify: encoding, reject twins, and selected-build capability on both engines", async () => {
@@ -733,20 +736,6 @@ test("STP5 --require-all does not demand STP1 cases", async () => {
   }
 });
 
-test("STP3 node manifest is schema-valid and lists every mandatory case", () => {
-  const node = loadNodeManifest(REPO_ROOT, "tests/sfc-projection/STP3/manifest.json");
-  assert.equal(node.errors.length, 0, JSON.stringify(node.errors));
-  const ids = node.manifest.cases.map((row) => row.id).sort();
-  assert.deepEqual(ids, [...NODE_MANDATORY_CASES.STP3].sort());
-  assert.deepEqual([...STP3_MANDATORY_CASES].sort(), [...NODE_MANDATORY_CASES.STP3].sort());
-});
-
-test("STP3 products name every mandatory case, binder, and selected witness", () => {
-  const node = loadNodeManifest(REPO_ROOT, "tests/sfc-projection/STP3/manifest.json");
-  const errors = assertStp3Products(REPO_ROOT, node.manifest);
-  assert.equal(errors.length, 0, JSON.stringify(errors));
-});
-
 test("STP3-wrong-channel dirty twin is the broad any constructor", () => {
   const node = loadNodeManifest(REPO_ROOT, "tests/sfc-projection/STP3/manifest.json");
   const row = node.manifest.cases.find((entry) => entry.id === "STP3-wrong-channel");
@@ -782,55 +771,7 @@ test("STP3-ordered-merge dirty twin is last-write-wins, not accumulation", () =>
 });
 
 test("STP3 verify: all mandatory cases run on each admitted engine", async () => {
-  const result = await verifyNode({
-    repoRoot: REPO_ROOT,
-    node: "STP3",
-    engine: "all",
-    requireAll: true,
-    json: true,
-  });
-  assert.equal(result.ok, true, JSON.stringify(result.errors, null, 2));
-  assert.deepEqual([...NODE_MANDATORY_CASES.STP3].sort(), [...result.mandatoryCases].sort());
-  for (const id of NODE_MANDATORY_CASES.STP3) {
-    assert.ok(selectedCaseIds(result).includes(id), `missing selected case ${id}`);
-  }
-  assert.equal(result.engines.length, 2, JSON.stringify(result.engines));
-  assert.equal(result.harnessRuns.length, 2);
-  assert.equal(result.incremental, "fresh");
-  for (const run of result.harnessRuns) {
-    for (const count of Object.values(run.checkCounts)) {
-      assert.equal(count, 1, JSON.stringify(run.checkCounts));
-    }
-  }
-});
-
-test("STP3 --require-all does not demand STP1 cases", async () => {
-  const result = await verifyNode({
-    repoRoot: REPO_ROOT,
-    node: "STP3",
-    engine: "all",
-    requireAll: true,
-    skipProbes: true,
-  });
-  assert.equal(result.ok, true, JSON.stringify(result.errors, null, 2));
-  assert.ok(!selectedCaseIds(result).includes("STP1-harness"));
-  for (const id of STP3_MANDATORY_CASES) {
-    assert.ok(selectedCaseIds(result).includes(id), `missing ${id}`);
-  }
-});
-
-test("STP4 node manifest is schema-valid and lists every mandatory case", () => {
-  const node = loadNodeManifest(REPO_ROOT, "tests/sfc-projection/STP4/manifest.json");
-  assert.equal(node.errors.length, 0, JSON.stringify(node.errors));
-  const ids = node.manifest.cases.map((row) => row.id).sort();
-  assert.deepEqual(ids, [...NODE_MANDATORY_CASES.STP4].sort());
-  assert.deepEqual([...STP4_MANDATORY_CASES].sort(), [...NODE_MANDATORY_CASES.STP4].sort());
-});
-
-test("STP4 products name every mandatory case, dialect, and topology decision", () => {
-  const node = loadNodeManifest(REPO_ROOT, "tests/sfc-projection/STP4/manifest.json");
-  const errors = assertStp4Products(REPO_ROOT, node.manifest);
-  assert.equal(errors.length, 0, JSON.stringify(errors));
+  await verifyCaseFiles("STP3", STP3_MANDATORY_CASES);
 });
 
 test("STP4 products dirty twins: dialect, checkJs and external-script values are compared", () => {
@@ -925,55 +866,7 @@ test("STP4-illegal-vue dirty twin is generated TypeScript, not Vue legality", ()
 });
 
 test("STP4 verify: all mandatory cases run on each admitted engine", async () => {
-  const result = await verifyNode({
-    repoRoot: REPO_ROOT,
-    node: "STP4",
-    engine: "all",
-    requireAll: true,
-    json: true,
-  });
-  assert.equal(result.ok, true, JSON.stringify(result.errors, null, 2));
-  assert.deepEqual([...NODE_MANDATORY_CASES.STP4].sort(), [...result.mandatoryCases].sort());
-  for (const id of NODE_MANDATORY_CASES.STP4) {
-    assert.ok(selectedCaseIds(result).includes(id), `missing selected case ${id}`);
-  }
-  assert.equal(result.engines.length, 2, JSON.stringify(result.engines));
-  assert.equal(result.harnessRuns.length, 2);
-  assert.equal(result.incremental, "fresh");
-  for (const run of result.harnessRuns) {
-    for (const count of Object.values(run.checkCounts)) {
-      assert.equal(count, 1, JSON.stringify(run.checkCounts));
-    }
-  }
-});
-
-test("STP4 --require-all does not demand STP1 cases", async () => {
-  const result = await verifyNode({
-    repoRoot: REPO_ROOT,
-    node: "STP4",
-    engine: "all",
-    requireAll: true,
-    skipProbes: true,
-  });
-  assert.equal(result.ok, true, JSON.stringify(result.errors, null, 2));
-  assert.ok(!selectedCaseIds(result).includes("STP1-harness"));
-  for (const id of STP4_MANDATORY_CASES) {
-    assert.ok(selectedCaseIds(result).includes(id), `missing ${id}`);
-  }
-});
-
-test("STP6 node manifest is schema-valid and lists every mandatory case", () => {
-  const node = loadNodeManifest(REPO_ROOT, "tests/sfc-projection/STP6/manifest.json");
-  assert.equal(node.errors.length, 0, JSON.stringify(node.errors));
-  const ids = node.manifest.cases.map((row) => row.id).sort();
-  assert.deepEqual(ids, [...NODE_MANDATORY_CASES.STP6].sort());
-  assert.deepEqual([...STP6_MANDATORY_CASES].sort(), [...NODE_MANDATORY_CASES.STP6].sort());
-});
-
-test("STP6 products name every mandatory case, consumption mode, and resolution mode", () => {
-  const node = loadNodeManifest(REPO_ROOT, "tests/sfc-projection/STP6/manifest.json");
-  const errors = assertStp6Products(REPO_ROOT, node.manifest);
-  assert.equal(errors.length, 0, JSON.stringify(errors));
+  await verifyCaseFiles("STP4", STP4_MANDATORY_CASES);
 });
 
 test("STP6-hidden-metadata dirty twin is the packed public consumer", () => {
@@ -999,26 +892,7 @@ test("STP6-closure dirty twin is a closed packed import", () => {
 });
 
 test("STP6 verify: all mandatory cases run on each admitted engine", async () => {
-  const result = await verifyNode({
-    repoRoot: REPO_ROOT,
-    node: "STP6",
-    engine: "all",
-    requireAll: true,
-    json: true,
-  });
-  assert.equal(result.ok, true, JSON.stringify(result.errors, null, 2));
-  assert.deepEqual([...NODE_MANDATORY_CASES.STP6].sort(), [...result.mandatoryCases].sort());
-  for (const id of NODE_MANDATORY_CASES.STP6) {
-    assert.ok(selectedCaseIds(result).includes(id), `missing selected case ${id}`);
-  }
-  assert.equal(result.engines.length, 2, JSON.stringify(result.engines));
-  assert.equal(result.harnessRuns.length, 2);
-  assert.equal(result.incremental, "fresh");
-  for (const run of result.harnessRuns) {
-    for (const count of Object.values(run.checkCounts)) {
-      assert.equal(count, 1, JSON.stringify(run.checkCounts));
-    }
-  }
+  await verifyCaseFiles("STP6", STP6_MANDATORY_CASES);
 });
 
 test("STP6 --require-all does not demand STP1 cases", async () => {

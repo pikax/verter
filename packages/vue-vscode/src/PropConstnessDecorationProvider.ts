@@ -209,11 +209,10 @@ export class PropConstnessDecorationProvider implements Disposable {
     }
   }
 
-  /** Returns the last-applied decoration ranges by category (for E2E testing). */
-  getState(): Record<
-    string,
-    Array<{ startLine: number; startChar: number; endLine: number; endChar: number }>
-  > {
+  /** Refresh the active editor for E2E without retaining a previous document's ranges. */
+  async refreshState() {
+    this._lastState.clear();
+    await this.updateActiveEditor();
     const result: Record<
       string,
       Array<{ startLine: number; startChar: number; endLine: number; endChar: number }>

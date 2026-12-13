@@ -2720,11 +2720,16 @@ function addVerterAnalysis(getClient: GetClient, lifetime: Lifetime) {
           throw error;
         }
       }),
-      commands.registerCommand("verter._getDecorationState", () => ({
-        bindingColors: bindingColorProvider.getState(),
-        vueApiCalls: decorationProvider.getState(),
-        propConstness: propConstnessProvider.getState(),
-      })),
+      commands.registerCommand("verter._getDecorationState", async () => {
+        // Empty categories are a valid result. Await each provider's work so
+        // the test can distinguish an empty result from a pending refresh.
+        const [bindingColors, vueApiCalls, propConstness] = await Promise.all([
+          bindingColorProvider.refreshState(),
+          decorationProvider.refreshState(),
+          propConstnessProvider.refreshState(),
+        ]);
+        return { bindingColors, vueApiCalls, propConstness };
+      }),
       // Expose the full metadata request to the editor integration tests.
       commands.registerCommand("verter._getComponentMeta", (params: { uri: string }) =>
         getClient().sendRequest(RequestType.GetComponentMeta, params),

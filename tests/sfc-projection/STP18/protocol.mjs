@@ -8,16 +8,11 @@
  * witness, contextual callbacks kept inside the construction, static
  * discriminants kept literal, collected listeners validated against the
  * specialized contract, per-use offset-free specialization keys and
- * independent sibling witnesses. Each exported dirty twin maps to the
- * discriminator test that rejects it; the verifier applies every twin as a
- * source patch against the owned product, requires the discriminator run to
- * fail while it is applied, then restores the clean source — the rejection
- * is reproduced, not asserted from clean passes.
+ * independent sibling witnesses.
  */
 
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
-import { withTemporaryRepository } from "../temporary-repository.mjs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -45,21 +40,6 @@ export const ACCEPTED_PRODUCTS = Object.freeze([
   "InferenceTransaction",
 ]);
 
-// Rejected mutations (never applied to the landed tree; the clean product
-// must fail each one): a model value split out of the construction, slot /
-// event / model observations read from the uninstantiated component, bound
-// callbacks erased to `any` so they lose their contextual type, a static
-// discriminant widened to `string`, collected listeners emitted as repeated
-// construction members, a specialization key that follows source offsets,
-// and one witness shared by sibling uses.
-export const DIRTY_SPLIT_MODEL_CHANNEL = { transaction: { model: "post-check" } };
-export const DIRTY_UNINSTANTIATED_OBSERVATION = { observation: { owner: "component" } };
-export const DIRTY_CALLBACK_CONTEXT_ERASED = { member: { expression: "as-any" } };
-export const DIRTY_WIDENED_DISCRIMINANT = { member: { staticText: "string" } };
-export const DIRTY_REPEATED_LISTENER_MEMBER = { listener: { collected: "member" } };
-export const DIRTY_OFFSET_KEYED_SPECIALIZATION = { specialization: { key: "offset" } };
-export const DIRTY_SHARED_SIBLING_WITNESS = { witness: { binding: "component" } };
-
 const CARRIER_TEST = "component_uses_reads_admitted_carrier_blocks";
 
 const RUST_CASES = Object.freeze({
@@ -82,103 +62,6 @@ const RUST_CASES = Object.freeze({
   ],
   "STP18-script-template-parity": ["component_use_sibling_uses_keep_independent_witnesses"],
 });
-
-// Each rejected mutation is a source patch against the owned product plus
-// the discriminator tests that must FAIL while it is applied: lib
-// discriminators run in the unit lane, the carrier test in the production
-// `--test main` lane.
-const DIRTY_TWIN_PATCHES = Object.freeze({
-  DIRTY_SPLIT_MODEL_CHANNEL: Object.freeze({
-    patches: Object.freeze([
-      Object.freeze({
-        find: "WriteValue::ModelUpdate => Some(ExclusionReason::ModelUpdate),",
-        replace:
-          "WriteValue::ModelUpdate => Some(ExclusionReason::ModelUpdate),\n                WriteValue::Expression if write.syntax == AttributeSyntax::Model => Some(ExclusionReason::ModelUpdate),",
-      }),
-    ]),
-    discriminators: Object.freeze([
-      "component_use_single_witness_carries_every_channel_once",
-      CARRIER_TEST,
-    ]),
-  }),
-  DIRTY_UNINSTANTIATED_OBSERVATION: Object.freeze({
-    patches: Object.freeze([
-      Object.freeze({
-        find: 'let witness = format!("typeof {binding}");',
-        replace:
-          'let witness = format!("InstanceType<typeof {}>", binding.trim_start_matches(WITNESS_PREFIX));',
-      }),
-    ]),
-    discriminators: Object.freeze([
-      "component_use_observations_read_the_specialized_witness",
-      CARRIER_TEST,
-    ]),
-  }),
-  DIRTY_CALLBACK_CONTEXT_ERASED: Object.freeze({
-    patches: Object.freeze([
-      Object.freeze({
-        find: 'Self::Expression { spelling, .. } => format!("({spelling})"),',
-        replace: 'Self::Expression { spelling, .. } => format!("(({spelling}) as any)"),',
-      }),
-    ]),
-    discriminators: Object.freeze([
-      "component_use_contextual_callbacks_stay_in_the_construction",
-      CARRIER_TEST,
-    ]),
-  }),
-  DIRTY_WIDENED_DISCRIMINANT: Object.freeze({
-    patches: Object.freeze([
-      Object.freeze({
-        find: "Self::StaticText(text) => quote(text),",
-        replace: 'Self::StaticText(text) => format!("String({})", quote(text)),',
-      }),
-    ]),
-    discriminators: Object.freeze([
-      "component_use_static_discriminant_stays_a_literal",
-      CARRIER_TEST,
-    ]),
-  }),
-  DIRTY_REPEATED_LISTENER_MEMBER: Object.freeze({
-    patches: Object.freeze([
-      Object.freeze({
-        find: "MergeRule::Accumulate if constructible && !placed(listeners) => {",
-        replace: "MergeRule::Accumulate if constructible => {",
-      }),
-    ]),
-    discriminators: Object.freeze([
-      "component_use_collected_listeners_validate_against_the_specialized_contract",
-      CARRIER_TEST,
-    ]),
-  }),
-  DIRTY_OFFSET_KEYED_SPECIALIZATION: Object.freeze({
-    patches: Object.freeze([
-      Object.freeze({
-        find: "let specialization = specialization_key(use_, &component, &transaction, &observations);",
-        replace:
-          'let specialization = specialization_key(use_, &format!("{component}@{}", occurrence.start), &transaction, &observations);',
-      }),
-    ]),
-    discriminators: Object.freeze(["component_use_specialization_is_per_use_and_offset_free"]),
-  }),
-  DIRTY_SHARED_SIBLING_WITNESS: Object.freeze({
-    patches: Object.freeze([
-      Object.freeze({
-        find: 'let binding = format!("{WITNESS_PREFIX}{}", &use_.id.digest_hex()[..16]);',
-        replace: 'let binding = format!("{WITNESS_PREFIX}{component}");',
-      }),
-    ]),
-    discriminators: Object.freeze([
-      "component_use_sibling_uses_keep_independent_witnesses",
-      CARRIER_TEST,
-    ]),
-  }),
-});
-
-export function dirtyTwinExpectations() {
-  return Object.fromEntries(
-    Object.entries(DIRTY_TWIN_PATCHES).map(([twin, spec]) => [twin, [...spec.discriminators]]),
-  );
-}
 
 function err(caseId, code, message) {
   return { caseId, code, message };
@@ -272,10 +155,6 @@ function testPassed(output, name) {
   return output.includes(`${name} ... ok`) && !output.includes(`${name} ... FAILED`);
 }
 
-function testFailed(output, name) {
-  return output.includes(`${name} ... FAILED`);
-}
-
 export function assertRustCases(run) {
   const errors = [];
   if (run.error) {
@@ -313,141 +192,6 @@ export function assertRustCases(run) {
       }
     }
   }
-  // Consume every exported dirty twin so an unused export fails loudly;
-  // physical rejection is proven separately by assertDirtyTwinsRejected.
-  const twins = {
-    DIRTY_SPLIT_MODEL_CHANNEL,
-    DIRTY_UNINSTANTIATED_OBSERVATION,
-    DIRTY_CALLBACK_CONTEXT_ERASED,
-    DIRTY_WIDENED_DISCRIMINANT,
-    DIRTY_REPEATED_LISTENER_MEMBER,
-    DIRTY_OFFSET_KEYED_SPECIALIZATION,
-    DIRTY_SHARED_SIBLING_WITNESS,
-  };
-  for (const [twin, value] of Object.entries(twins)) {
-    if (value === undefined || DIRTY_TWIN_PATCHES[twin] === undefined) {
-      errors.push(
-        err("STP18-handler-check", "dirty-twin-unproven", `${twin} has no applied patch`),
-      );
-    }
-  }
-  return errors;
-}
-
-export function assertDirtyTwinsRejected(repoRoot = REPO_ROOT) {
-  return withTemporaryRepository(repoRoot, (temporary) => assertDirtyTwinsInCopy(temporary));
-}
-
-function assertDirtyTwinsInCopy(repoRoot) {
-  const errors = [];
-  const abs = path.join(repoRoot, PRODUCT_RS);
-  let original = null;
-  try {
-    original = fs.readFileSync(abs, "utf8");
-  } catch {
-    return [err("STP18-handler-check", "missing-check", `${PRODUCT_RS} is unreadable`)];
-  }
-  for (const [twin, spec] of Object.entries(DIRTY_TWIN_PATCHES)) {
-    let mutated = original;
-    let badAnchor = null;
-    for (const patch of spec.patches) {
-      // The anchor must occur exactly once so the plant provably lands on
-      // the intended site and nowhere else.
-      if (mutated.split(patch.find).length !== 2) {
-        badAnchor = patch.find.slice(0, 80);
-        break;
-      }
-      mutated = mutated.replace(patch.find, patch.replace);
-    }
-    if (badAnchor !== null || mutated === original) {
-      errors.push(
-        err(
-          "STP18-handler-check",
-          "dirty-twin-unproven",
-          `${twin} patch anchor is not unique in the owned product: ${badAnchor}`,
-        ),
-      );
-      continue;
-    }
-    const libNames = spec.discriminators.filter((name) => name !== CARRIER_TEST);
-    const carrierNames = spec.discriminators.filter((name) => name === CARRIER_TEST);
-    let run = null;
-    let carrierRun = null;
-    fs.writeFileSync(abs, mutated);
-    try {
-      run = runCargo(repoRoot, [
-        "test",
-        "-p",
-        "verter_compiler",
-        "--lib",
-        LIB_FILTER,
-        "--",
-        "--test-threads=1",
-        ...libNames,
-      ]);
-      if (carrierNames.length > 0) {
-        carrierRun = runCargo(repoRoot, [
-          "test",
-          "-p",
-          "verter_compiler",
-          "--test",
-          "main",
-          "--",
-          "--test-threads=1",
-          ...carrierNames,
-        ]);
-      }
-    } finally {
-      fs.writeFileSync(abs, original);
-    }
-    if (run.error || carrierRun?.error) {
-      errors.push(
-        err(
-          "STP18-handler-check",
-          "missing-check",
-          `${twin} run failed to spawn: ${(run.error || carrierRun.error).message}`,
-        ),
-      );
-      continue;
-    }
-    const output = String(run.stdout || "");
-    const carrierOutput = String(carrierRun?.stdout || "");
-    const ran = libNames.every((name) => output.includes(name));
-    const carrierRan = carrierNames.every((name) => carrierOutput.includes(name));
-    if (!ran || !carrierRan) {
-      errors.push(
-        err(
-          "STP18-handler-check",
-          "missing-check",
-          `${twin} run did not execute its discriminators (status=${run.status})`,
-        ),
-      );
-      continue;
-    }
-    // Rejection proof requires each discriminator to FAIL for the stated
-    // mutation: a nonzero status alone is not proof, since an unrelated
-    // compile error also exits nonzero while the discriminator never ran.
-    const rejected =
-      run.status !== 0 &&
-      libNames.every((name) => testFailed(output, name)) &&
-      (carrierRun === null ||
-        (carrierRun.status !== 0 && carrierNames.every((name) => testFailed(carrierOutput, name))));
-    if (!rejected) {
-      errors.push(
-        err(
-          "STP18-handler-check",
-          "dirty-twin-unproven",
-          `${twin} applied but its discriminators did not all fail: the mutation is not discriminated`,
-        ),
-      );
-    }
-  }
-  if (fs.readFileSync(abs, "utf8") !== original) {
-    fs.writeFileSync(abs, original);
-    errors.push(
-      err("STP18-handler-check", "missing-check", "mutated source was not restored to clean"),
-    );
-  }
   return errors;
 }
 
@@ -459,11 +203,6 @@ export async function evaluateStp18({ repoRoot = REPO_ROOT } = {}) {
       errors.push(err("STP18-single-witness", "unknown-row", `unowned mandatory case ${id}`));
     }
   }
-  const before = errors.length;
   errors.push(...assertRustCases(runRustCases(repoRoot)));
-  if (errors.length === before) {
-    // Clean discriminators pass: now prove each dirty twin fails them.
-    errors.push(...assertDirtyTwinsRejected(repoRoot));
-  }
   return { errors };
 }

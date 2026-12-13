@@ -17,7 +17,7 @@ function usage() {
   return (
     "Usage:\n" +
     "  node scripts/provider-ci.mjs filter <core|tsserver|tsgo>\n" +
-    "  node scripts/provider-ci.mjs run <tsserver|tsgo>\n" +
+    "  node scripts/provider-ci.mjs run <tsserver|tsgo> [--pr]\n" +
     "  node scripts/provider-ci.mjs verify --archive-file <path>\n"
   );
 }
@@ -233,8 +233,15 @@ export async function verifyArchive(
   return 0;
 }
 
-function selectorCargoInvocation(selector) {
+function selectorCargoArgs(selector) {
   const args = ["test", "--locked", "--no-fail-fast", "-p", selector.package];
+  if (selector.testTarget === "lib") args.push("--lib");
+  else if (selector.testTarget) args.push("--test", selector.testTarget);
+  return args;
+}
+
+function selectorCargoInvocation(selector, pullRequest) {
+  const args = selectorCargoArgs(selector);
   const libtestArgs = ["--test-threads=1"];
   switch (selector.kind) {
     case "package":
@@ -245,6 +252,9 @@ function selectorCargoInvocation(selector) {
     case "regex":
       args.push("real_provider_tests::");
       libtestArgs.push("--skip", selector.lane === "tsserver" ? "_tsgo" : "_tsserver");
+      // Live LSP tests run under libtest, which has no nextest profile filter.
+      // Keep local, push and nightly invocations exhaustive by default.
+      if (pullRequest) libtestArgs.push("--skip", "::nightly_scale::");
       break;
     case "exact":
       throw new Error("exact selectors expand to one cargo invocation per test");
@@ -254,25 +264,15 @@ function selectorCargoInvocation(selector) {
   return { args: [...args, "--", ...libtestArgs], label: selector.label };
 }
 
-export function providerCargoInvocations(lane) {
+export function providerCargoInvocations(lane, { pullRequest = false } = {}) {
   if (!PROVIDER_CI_LANES.includes(lane) || lane === "core") {
     throw new Error(`provider runner requires a live lane, got '${lane}'`);
   }
   return PROVIDER_LIVE_SELECTORS.filter((selector) => selector.lane === lane).flatMap(
     (selector) => {
-      if (selector.kind !== "exact") return [selectorCargoInvocation(selector)];
+      if (selector.kind !== "exact") return [selectorCargoInvocation(selector, pullRequest)];
       return selector.values.map((testName) => ({
-        args: [
-          "test",
-          "--locked",
-          "--no-fail-fast",
-          "-p",
-          selector.package,
-          testName,
-          "--",
-          "--exact",
-          "--test-threads=1",
-        ],
+        args: [...selectorCargoArgs(selector), testName, "--", "--exact", "--test-threads=1"],
         label: `${selector.label}: ${testName}`,
       }));
     },
@@ -327,6 +327,7 @@ export function providerTestTimer(record, now = () => performance.now()) {
 export async function runProviderLane(
   lane,
   {
+    pullRequest = false,
     spawnCargo = spawn,
     stopChild = (child) => {
       killListingTree(child);
@@ -344,7 +345,7 @@ export async function runProviderLane(
   let failed = false;
   let interrupted = false;
   const timings = [];
-  for (const invocation of providerCargoInvocations(lane)) {
+  for (const invocation of providerCargoInvocations(lane, { pullRequest })) {
     writeStderr(`\nPROVIDER CI (${lane}): ${invocation.label}\n`);
     const timer = providerTestTimer((row) => {
       timings.push({ invocation: invocation.label, ...row });
@@ -410,9 +411,11 @@ export function main(args = process.argv.slice(2)) {
     process.stdout.write(buildProviderLaneFilterExpr(args[1]));
     return 0;
   }
-  if (args[0] === "run" && args.length === 2) {
+  if (args[0] === "run" && (args.length === 2 || (args.length === 3 && args[2] === "--pr"))) {
     try {
-      return runProviderLane(args[1]).catch((error) => fail(`${error.message}\n${usage()}`));
+      return runProviderLane(args[1], { pullRequest: args[2] === "--pr" }).catch((error) =>
+        fail(`${error.message}\n${usage()}`),
+      );
     } catch (error) {
       return fail(`${error.message}\n${usage()}`);
     }

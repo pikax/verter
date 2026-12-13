@@ -23,7 +23,7 @@ Deletion population this node: empty. The dormant product publishes ordered oper
 
 ## Why the negative cases discriminate
 
-Each `reject` row, and each accept row's forbidden twin, is exercised as an applied source mutation in `protocol.mjs` (`assertDirtyTwinsRejected` requires a unique anchor, writes the patch into `attribute_operations.rs`, requires every named discriminator to report `FAILED` in both the unit lane and the production `--test main` carrier lane, then restores clean):
+The protocol requires the Rust unit tests and the production carrier test in `--test main` to pass. They check the following regressions.
 
 - `:on-save` normalized like `@save` (bound keys always camelized) — `attribute_ops_spellings_keep_raw_runtime_prop_and_event_lookup_distinct`, `attribute_operations_reads_admitted_carrier_blocks`
 - last-wins listeners (listener keys overwrite) — `attribute_ops_merge_listeners_accumulate_across_interleaved_v_bind`, carrier test

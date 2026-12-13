@@ -902,26 +902,30 @@ fn bare_state_in_default_param_fails_closed() {
 }
 
 #[test]
-fn bare_derived_in_call_arg_fails_closed() {
-    // A bare `$derived(...)` as a CALL ARGUMENT (`foo($derived(c))`) is not the
-    // supported top-level identifier-declarator-init position — fail closed.
-    // RED against the pre-fix scan.
-    assert_fail_closed(
-        "<script>let c=$state(0); foo($derived(c));</script>\n<p>hi</p>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::AdvancedRune { rune, .. } if *rune == "$derived"),
-    );
-}
-
-#[test]
-fn bare_derived_in_nested_block_fails_closed() {
-    // A `$derived(...)` declarator nested in a BLOCK statement (`{ let d =
-    // $derived(c); }`) is not a TOP-LEVEL declarator — fail closed. Official
-    // lowers it; our supported subset is narrower (deferral ledger). RED against
-    // the pre-fix scan.
-    assert_fail_closed(
-        "<script>let c=$state(0); { let d = $derived(c); }</script>\n<p>hi</p>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::AdvancedRune { rune, .. } if *rune == "$derived"),
-    );
+fn bare_derived_references_fail_closed() {
+    for (label, source) in [
+        // A bare `$derived(...)` as a CALL ARGUMENT (`foo($derived(c))`) is not the
+        // supported top-level identifier-declarator-init position — fail closed.
+        // RED against the pre-fix scan.
+        (
+            "bare derived in call arg",
+            "<script>let c=$state(0); foo($derived(c));</script>\n<p>hi</p>\n",
+        ),
+        // A `$derived(...)` declarator nested in a BLOCK statement (`{ let d =
+        // $derived(c); }`) is not a TOP-LEVEL declarator — fail closed. Official
+        // lowers it; our supported subset is narrower (deferral ledger). RED against
+        // the pre-fix scan.
+        (
+            "bare derived in nested block",
+            "<script>let c=$state(0); { let d = $derived(c); }</script>\n<p>hi</p>\n",
+        ),
+    ] {
+        assert_fail_closed_labeled(
+            label,
+            source,
+            |s| matches!(s, UnsupportedSvelteRuntimeSurface::AdvancedRune { rune, .. } if *rune == "$derived"),
+        );
+    }
 }
 
 #[test]
@@ -996,14 +1000,26 @@ fn module_script_statements_emit_while_module_runes_fail_closed() {
 }
 
 #[test]
-fn var_state_declarator_fails_closed() {
-    // A `var` `$state` declarator is a distinct official surface — a `var` rune read
-    // is `$.safe_get(c)` (var hoisting), not `$.get(c)`. Verter does not emit the
-    // `$.safe_get` form, so it fails closed rather than emitting `$.get`. RED
-    // against the pre-fix classifier (which accepted `var`/`const` rune declarators).
-    assert_fail_closed(
-        "<script>var c = $state(0);</script>\n<button onclick={() => c++}>{c}</button>\n",
-        |s| {
+fn state_requires_a_let_declarator() {
+    for (label, source) in [
+        // A `var` `$state` declarator is a distinct official surface — a `var` rune read
+        // is `$.safe_get(c)` (var hoisting), not `$.get(c)`. Verter does not emit the
+        // `$.safe_get` form, so it fails closed rather than emitting `$.get`. RED
+        // against the pre-fix classifier (which accepted `var`/`const` rune declarators).
+        (
+            "var state declarator",
+            "<script>var c = $state(0);</script>\n<button onclick={() => c++}>{c}</button>\n",
+        ),
+        // A read-only `const` `$state` compiles to an EMPTY reactive topology in
+        // official (the value is constant-folded), a divergent surface — fail closed at
+        // the decl-kind gate, NOT as a static-interpolation fold. RED against
+        // the pre-fix flow (which reached the static-interpolation fold check for the `{c}` read).
+        (
+            "const state declarator",
+            "<script>let w = $state(0); const c = $state(0);</script>\n<button onclick={() => w++}>{c}{w}</button>\n",
+        ),
+    ] {
+        assert_fail_closed_labeled(label, source, |s| {
             matches!(
                 s,
                 UnsupportedSvelteRuntimeSurface::AdvancedRune {
@@ -1011,37 +1027,28 @@ fn var_state_declarator_fails_closed() {
                     ..
                 }
             )
-        },
-    );
+        });
+    }
 }
 
 #[test]
-fn const_state_declarator_fails_closed_not_static_fold() {
-    // A read-only `const` `$state` compiles to an EMPTY reactive topology in
-    // official (the value is constant-folded), a divergent surface — fail closed at
-    // the decl-kind gate, NOT as a static-interpolation fold. RED against
-    // the pre-fix flow (which reached the static-interpolation fold check for the `{c}` read).
-    assert_fail_closed(
-        "<script>let w = $state(0); const c = $state(0);</script>\n<button onclick={() => w++}>{c}{w}</button>\n",
-        |s| {
-            matches!(
-                s,
-                UnsupportedSvelteRuntimeSurface::AdvancedRune {
-                    rune: "non-let $state declarator",
-                    ..
-                }
-            )
-        },
-    );
-}
-
-#[test]
-fn var_derived_declarator_fails_closed() {
-    // A `var` `$derived` declarator reads with `$.safe_get` in official — fail closed
-    // rather than emit the `$.get` form Verter produces.
-    assert_fail_closed(
-        "<script>let c = $state(0); var d = $derived(c * 2);</script>\n<button onclick={() => c++}>{d}</button>\n",
-        |s| {
+fn derived_requires_a_let_declarator() {
+    for (label, source) in [
+        // A `var` `$derived` declarator reads with `$.safe_get` in official — fail closed
+        // rather than emit the `$.get` form Verter produces.
+        (
+            "var derived declarator",
+            "<script>let c = $state(0); var d = $derived(c * 2);</script>\n<button onclick={() => c++}>{d}</button>\n",
+        ),
+        // A `const` `$derived` declarator — even though official reads it with `$.get`,
+        // the supported client surface accepts ONLY `let` rune declarators, so it fails
+        // closed until the const/var rune-declarator forms are lowered faithfully.
+        (
+            "const derived declarator",
+            "<script>let c = $state(0); const d = $derived(c * 2);</script>\n<button onclick={() => c++}>{d}</button>\n",
+        ),
+    ] {
+        assert_fail_closed_labeled(label, source, |s| {
             matches!(
                 s,
                 UnsupportedSvelteRuntimeSurface::AdvancedRune {
@@ -1049,27 +1056,8 @@ fn var_derived_declarator_fails_closed() {
                     ..
                 }
             )
-        },
-    );
-}
-
-#[test]
-fn const_derived_declarator_fails_closed() {
-    // A `const` `$derived` declarator — even though official reads it with `$.get`,
-    // the supported client surface accepts ONLY `let` rune declarators, so it fails
-    // closed until the const/var rune-declarator forms are lowered faithfully.
-    assert_fail_closed(
-        "<script>let c = $state(0); const d = $derived(c * 2);</script>\n<button onclick={() => c++}>{d}</button>\n",
-        |s| {
-            matches!(
-                s,
-                UnsupportedSvelteRuntimeSurface::AdvancedRune {
-                    rune: "non-let $derived declarator",
-                    ..
-                }
-            )
-        },
-    );
+        });
+    }
 }
 
 #[test]
@@ -1086,24 +1074,26 @@ fn options_runes_with_static_text_root_fails_closed() {
 // ── Additional surface gates (R1, R4, R5, R7, R8) ──────────────────────────────
 
 #[test]
-fn destructured_state_object_fails_closed_not_panic() {
-    // R1: `let { a } = $state({a:1})` MUST fail closed, NEVER reach a panic.
-    // Official 5.56.10 supports it (temp + proxy); Verter does not lower
-    // destructured state yet, so a clean fail-closed is correct. RED against
-    // the prior `unreachable!()` (which PANICKED on this valid input).
-    assert_fail_closed(
-        "<script>let { a } = $state({ a: 1 });</script>\n<p>{a}</p>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::AdvancedRune { .. }),
-    );
-}
-
-#[test]
-fn destructured_state_array_fails_closed_not_panic() {
-    // R1: `let [x] = $state([1])` — the array-destructure form also fails closed.
-    assert_fail_closed(
-        "<script>let [x] = $state([1]);</script>\n<p>{x}</p>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::AdvancedRune { .. }),
-    );
+fn destructured_state_fails_closed() {
+    for (label, source) in [
+        // R1: `let { a } = $state({a:1})` MUST fail closed, NEVER reach a panic.
+        // Official 5.56.10 supports it (temp + proxy); Verter does not lower
+        // destructured state yet, so a clean fail-closed is correct. RED against
+        // the prior `unreachable!()` (which PANICKED on this valid input).
+        (
+            "destructured state object",
+            "<script>let { a } = $state({ a: 1 });</script>\n<p>{a}</p>\n",
+        ),
+        // R1: `let [x] = $state([1])` — the array-destructure form also fails closed.
+        (
+            "destructured state array",
+            "<script>let [x] = $state([1]);</script>\n<p>{x}</p>\n",
+        ),
+    ] {
+        assert_fail_closed_labeled(label, source, |s| {
+            matches!(s, UnsupportedSvelteRuntimeSurface::AdvancedRune { .. })
+        });
+    }
 }
 
 #[test]
@@ -1603,52 +1593,42 @@ fn called_state_snapshot_still_rewrites_after_uncalled_gate() {
 }
 
 #[test]
-fn state_snapshot_zero_args_fails_closed_as_rune() {
-    // G1 (fail-open fix): `$state.snapshot()` with ZERO arguments is the official
-    // `rune_invalid_arguments_length` compile error ("`$state.snapshot` must be called
-    // with exactly one argument" — oracle-verified against `svelte@5.56.10`). Only the
-    // WELL-FORMED single-non-spread-arg form rewrites to `$.snapshot(<expr>)`. Before G1
-    // the rune scan exempted EVERY called `$state.snapshot(...)` form and the rewriter
-    // rewrote the callee unconditionally, so this emitted a raw `$.snapshot()`
-    // (a fail-open miscompile). It MUST fail closed as an advanced rune.
-    assert_fail_closed(
-        "<script>let o = $state({ a: 1 });\nlet snap = $state(null);</script>\n<button onclick={() => snap = $state.snapshot()}>x</button>\n",
-        |s| matches!(
-            s,
-            UnsupportedSvelteRuntimeSurface::AdvancedRune { rune, .. } if *rune == "$state.snapshot"
+fn state_snapshot_requires_one_non_spread_argument() {
+    for (label, source) in [
+        // G1 (fail-open fix): `$state.snapshot()` with ZERO arguments is the official
+        // `rune_invalid_arguments_length` compile error ("`$state.snapshot` must be called
+        // with exactly one argument" — oracle-verified against `svelte@5.56.10`). Only the
+        // WELL-FORMED single-non-spread-arg form rewrites to `$.snapshot(<expr>)`. Before G1
+        // the rune scan exempted EVERY called `$state.snapshot(...)` form and the rewriter
+        // rewrote the callee unconditionally, so this emitted a raw `$.snapshot()`
+        // (a fail-open miscompile). It MUST fail closed as an advanced rune.
+        (
+            "state snapshot zero args",
+            "<script>let o = $state({ a: 1 });\nlet snap = $state(null);</script>\n<button onclick={() => snap = $state.snapshot()}>x</button>\n",
         ),
-    );
-}
-
-#[test]
-fn state_snapshot_two_args_fails_closed_as_rune() {
-    // G1 (fail-open fix): `$state.snapshot(a, b)` with TWO arguments is the official
-    // `rune_invalid_arguments_length` compile error (oracle-verified). Before G1 this
-    // emitted a raw `$.snapshot(a, b)` (a fail-open miscompile). It MUST fail closed as
-    // an advanced rune.
-    assert_fail_closed(
-        "<script>let o = $state({ a: 1 });\nlet snap = $state(null);</script>\n<button onclick={() => snap = $state.snapshot(o, o)}>x</button>\n",
-        |s| matches!(
-            s,
-            UnsupportedSvelteRuntimeSurface::AdvancedRune { rune, .. } if *rune == "$state.snapshot"
+        // G1 (fail-open fix): `$state.snapshot(a, b)` with TWO arguments is the official
+        // `rune_invalid_arguments_length` compile error (oracle-verified). Before G1 this
+        // emitted a raw `$.snapshot(a, b)` (a fail-open miscompile). It MUST fail closed as
+        // an advanced rune.
+        (
+            "state snapshot two args",
+            "<script>let o = $state({ a: 1 });\nlet snap = $state(null);</script>\n<button onclick={() => snap = $state.snapshot(o, o)}>x</button>\n",
         ),
-    );
-}
-
-#[test]
-fn state_snapshot_spread_arg_fails_closed_as_rune() {
-    // G1 (fail-open fix): `$state.snapshot(...o)` with a SPREAD argument is the official
-    // `rune_invalid_spread` compile error ("`$state.snapshot` cannot be called with a
-    // spread argument" — oracle-verified against `svelte@5.56.10`). Before G1 this emitted
-    // a raw `$.snapshot(...o)` (a fail-open miscompile). It MUST fail closed as an
-    // advanced rune.
-    assert_fail_closed(
-        "<script>let arr = $state([1]);\nlet snap = $state(null);</script>\n<button onclick={() => snap = $state.snapshot(...arr)}>x</button>\n",
-        |s| matches!(
-            s,
-            UnsupportedSvelteRuntimeSurface::AdvancedRune { rune, .. } if *rune == "$state.snapshot"
+        // G1 (fail-open fix): `$state.snapshot(...o)` with a SPREAD argument is the official
+        // `rune_invalid_spread` compile error ("`$state.snapshot` cannot be called with a
+        // spread argument" — oracle-verified against `svelte@5.56.10`). Before G1 this emitted
+        // a raw `$.snapshot(...o)` (a fail-open miscompile). It MUST fail closed as an
+        // advanced rune.
+        (
+            "state snapshot spread arg",
+            "<script>let arr = $state([1]);\nlet snap = $state(null);</script>\n<button onclick={() => snap = $state.snapshot(...arr)}>x</button>\n",
         ),
-    );
+    ] {
+        assert_fail_closed_labeled(label, source, |s| matches!(
+                s,
+                UnsupportedSvelteRuntimeSurface::AdvancedRune { rune, .. } if *rune == "$state.snapshot"
+            ));
+    }
 }
 
 #[test]

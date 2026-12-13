@@ -26,10 +26,13 @@ test("compile-contract cache belongs to the required standalone runner job", () 
   const compilerJob = yamlJob(workflow, "compiler-contracts");
   const successJob = yamlJob(workflow, "ci-success");
 
-  assert.match(compilerJob, /needs:\s*detect-changes/);
-  // Gated on the compile-contract owners' dependency closure, not on any
-  // Rust change: an LSP-only or tooling-crate change does not re-run them.
-  assert.match(compilerJob, /needs\.detect-changes\.outputs\.compiler_contracts\s*==\s*'true'/);
+  // The short jobs only order the queue. A skipped or failed setup must
+  // still let the compile-contract owners' selection take effect.
+  assert.match(compilerJob, /needs:\s*\[detect-changes, js-checks, build-vscode-e2e\]/);
+  assert.match(
+    compilerJob,
+    /if: >-\s+!cancelled\(\) && needs\.detect-changes\.result == 'success' &&\s+needs\.detect-changes\.outputs\.compiler_contracts == 'true'\s*$/m,
+  );
   assert.match(compilerJob, /target\/compiler-contracts/);
   assert.match(compilerJob, /node scripts\/compile-contracts\.mjs --group/);
   assert.match(compilerJob, /generated_svelte_artifacts_match_their_authoritative_inputs/);

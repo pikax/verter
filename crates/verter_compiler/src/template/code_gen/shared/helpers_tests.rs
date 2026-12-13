@@ -6,31 +6,25 @@ use crate::template::vue_syntax::needs_js_escaping;
 // ==================== parse_v_for_expression ====================
 
 #[test]
-fn shared_parse_v_for_simple() {
-    let (params, iterable) = parse_v_for_expression("item in items");
-    assert_eq!(params, "item");
-    assert_eq!(iterable, "items");
-}
-
-#[test]
-fn shared_parse_v_for_destructured() {
-    let (params, iterable) = parse_v_for_expression("(item, index) in items");
-    assert_eq!(params, "item, index");
-    assert_eq!(iterable, "items");
-}
-
-#[test]
-fn shared_parse_v_for_of() {
-    let (params, iterable) = parse_v_for_expression("item of items");
-    assert_eq!(params, "item");
-    assert_eq!(iterable, "items");
-}
-
-#[test]
-fn shared_parse_v_for_complex_iterable() {
-    let (params, iterable) = parse_v_for_expression("item in items.filter(x => x.active)");
-    assert_eq!(params, "item");
-    assert_eq!(iterable, "items.filter(x => x.active)");
+fn parses_v_for_parameters_and_iterables() {
+    for (expression, parameters, iterable) in [
+        ("item in items", "item", "items"),
+        ("(item, index) in items", "item, index", "items"),
+        ("(val, key, idx) in obj", "val, key, idx", "obj"),
+        ("item of items", "item", "items"),
+        (
+            "item in items.filter(x => x.active)",
+            "item",
+            "items.filter(x => x.active)",
+        ),
+        ("(a, b) in fn(x, y)", "a, b", "fn(x, y)"),
+    ] {
+        assert_eq!(
+            parse_v_for_expression(expression),
+            (parameters, iterable),
+            "{expression}"
+        );
+    }
 }
 
 // split_v_for_params
@@ -239,33 +233,6 @@ fn format_template_declaration_escapes_quotes() {
         result,
         r#"const t0 = _template("<div class=\"foo\">text</div>", 3)"#
     );
-}
-
-#[test]
-fn format_render_effect_single() {
-    let result = format_render_effect(&["_setClass(n0, _ctx.cls)".to_string()]);
-    assert_eq!(
-        result,
-        "_renderEffect(() => {\n  _setClass(n0, _ctx.cls)\n})"
-    );
-}
-
-#[test]
-fn format_render_effect_multiple() {
-    let result = format_render_effect(&[
-        "_setText(x0, _toDisplayString(_ctx.msg))".to_string(),
-        "_setClass(n0, _ctx.cls)".to_string(),
-    ]);
-    assert_eq!(
-        result,
-        "_renderEffect(() => {\n  _setText(x0, _toDisplayString(_ctx.msg))\n  _setClass(n0, _ctx.cls)\n})"
-    );
-}
-
-#[test]
-fn format_render_effect_empty() {
-    let result = format_render_effect(&[]);
-    assert_eq!(result, "");
 }
 
 // ==================== VdomHelperFlags ====================

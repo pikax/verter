@@ -1399,143 +1399,107 @@ fn bind_open_inline_function_pair_passes_property_set_then_get() {
 }
 
 #[test]
-fn bind_value_function_pair_with_ts_as_on_getter_fails_closed() {
-    // A function-pair element carrying a TS `as` operator (`{get as any, set}`) is a
-    // plain-`.svelte` PARSE ERROR in official svelte@5.56.10 (`Expected token }`) — the
-    // template expression is parsed as plain JS, so a TS operator anywhere in either
-    // element fails. Verter parses the element with TSX leniency and would silently
-    // STRIP the `as any`, accepting a form official rejects; the function-pair TS gate
-    // refuses it closed instead. RED before the gate (the TS was stripped + accepted).
-    assert_fail_closed(
-        "<script>let value = $state(0); function set(next){ value = next; }</script>\n<input bind:value={get as any, set} />\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::Binding { target, .. } if target == "value"),
-    );
-}
-
-#[test]
-fn bind_value_function_pair_with_ts_as_on_setter_fails_closed() {
-    // SYMMETRY: the TS operator on the SECOND element (`{get, set as any}`) is equally a
-    // plain-`.svelte` PARSE ERROR (`Expected token }`). The gate checks BOTH elements,
-    // not only the first. RED before the gate.
-    assert_fail_closed(
-        "<script>let value = $state(0); function get(){ return value; }</script>\n<input bind:value={get, set as any} />\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::Binding { target, .. } if target == "value"),
-    );
-}
-
-#[test]
-fn bind_value_function_pair_with_non_null_assertion_fails_closed() {
-    // A function-pair element carrying a TS non-null assertion (`{get!, set}`) is a
-    // plain-`.svelte` PARSE ERROR (`Expected token }`). The non-null operator carries no
-    // type operand, so the gate must catch it via the TS-expression node directly. RED
-    // before the gate.
-    assert_fail_closed(
-        "<script>let value = $state(0); function set(next){ value = next; }</script>\n<input bind:value={get!, set} />\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::Binding { target, .. } if target == "value"),
-    );
-}
-
-#[test]
-fn bind_value_function_pair_with_typed_setter_param_fails_closed() {
-    // A function-pair whose setter arrow has a TYPED parameter (`(x: number) => …`) is a
-    // plain-`.svelte` PARSE ERROR (`Unexpected token`) — a param type annotation is TS
-    // syntax. The gate flags the typed param structurally (its `type_annotation`), not by
-    // a text scan. RED before the gate (the annotation was stripped + accepted).
-    assert_fail_closed(
-        "<script>let value = $state(0);</script>\n<input bind:value={() => value, (x: number) => value = x} />\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::Binding { target, .. } if target == "value"),
-    );
-}
-
-#[test]
-fn bind_value_function_pair_with_typed_getter_param_fails_closed() {
-    // SYMMETRY: a typed parameter on the GETTER-side arrow (`(x: number) => value`) is
-    // equally a plain-`.svelte` PARSE ERROR (`Unexpected token`). The gate scans both
-    // elements' arrow params. RED before the gate.
-    assert_fail_closed(
-        "<script>let value = $state(0);</script>\n<input bind:value={(x: number) => value, (y) => value = y} />\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::Binding { target, .. } if target == "value"),
-    );
-}
-
-#[test]
-fn bind_value_function_pair_with_nested_ts_in_arrow_body_fails_closed() {
-    // DEEP: a TS operator NESTED inside an arrow body (`(x) => value = (x as any)`) is
-    // STILL a plain-`.svelte` PARSE ERROR (`Unexpected token`) — official parses the
-    // whole template expression as plain JS, so a TS construct ANYWHERE in the element
-    // fails, not only on the lvalue/param spine. The gate visits the full element
-    // subtree, not just the top level. RED before the gate (the nested TS was stripped).
-    assert_fail_closed(
-        "<script>let value = $state(0);</script>\n<input bind:value={() => value, (x) => value = (x as any)} />\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::Binding { target, .. } if target == "value"),
-    );
-}
-
-#[test]
-fn bind_value_function_pair_with_generic_arrow_param_fails_closed() {
-    // A function-pair whose SETTER arrow carries a GENERIC type-parameter list with a
-    // TRAILING comma (`<T,>(x) => …`) is a plain-`.svelte` PARSE ERROR in official
-    // svelte@5.56.10 (`Unexpected token`) — a type-parameter declaration is TS syntax.
-    // A CONSTRAINT-LESS `<T,>` carries NO `TSType` inside it (the param has no
-    // `constraint`/`default`), so the type-`TSType` hook alone misses it; the gate must
-    // flag the `TSTypeParameterDeclaration` node directly. RED before the
-    // type-param-declaration override (today the empty type-param list is silently
-    // stripped at TSX-lenient parse + the pair is ACCEPTED as a module).
-    assert_fail_closed(
-        "<script>let value = $state(0);</script>\n<input bind:value={() => value, <T,>(x) => value = x} />\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::Binding { target, .. } if target == "value"),
-    );
-}
-
-#[test]
-fn bind_value_function_pair_with_generic_arrow_param_on_getter_fails_closed() {
-    // SYMMETRY: a generic type-parameter list on the GETTER-side arrow
-    // (`<T,>() => value`) is equally a plain-`.svelte` PARSE ERROR (`Unexpected
-    // token`). The gate scans BOTH elements' type-parameter declarations. RED before
-    // the override.
-    assert_fail_closed(
-        "<script>let value = $state(0);</script>\n<input bind:value={<T,>() => value, (x) => value = x} />\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::Binding { target, .. } if target == "value"),
-    );
-}
-
-#[test]
-fn bind_value_function_pair_with_multi_generic_arrow_param_fails_closed() {
-    // A MULTI-parameter generic list (`<T, U>(x) => …`) is a plain-`.svelte` PARSE
-    // ERROR (`Unexpected token`) just like the single trailing-comma form. The
-    // type-parameter-declaration node is flagged regardless of arity / constraints.
-    // RED before the override.
-    assert_fail_closed(
-        "<script>let value = $state(0);</script>\n<input bind:value={() => value, <T, U>(x) => value = x} />\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::Binding { target, .. } if target == "value"),
-    );
-}
-
-#[test]
-fn bind_value_function_pair_with_optional_setter_param_fails_closed() {
-    // A function-pair whose SETTER arrow has an OPTIONAL parameter (`(x?) => …`) is a
-    // plain-`.svelte` PARSE ERROR in official svelte@5.56.10 (`Unexpected token`) — the
-    // `?` optional marker is TS-only param syntax. OXC parses it CLEANLY under TSX
-    // leniency (`optional = true`, NO recovery diagnostic), so the element reaches the
-    // function-pair TS scan and would otherwise be silently accepted with the `?`
-    // stripped. The scan flags the param's `optional` field structurally. RED before
-    // the `visit_formal_parameter` override (today the optional marker is stripped +
-    // the pair ACCEPTED).
-    assert_fail_closed(
-        "<script>let value = $state(0);</script>\n<input bind:value={() => value, (x?) => value = x} />\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::Binding { target, .. } if target == "value"),
-    );
-}
-
-#[test]
-fn bind_value_function_pair_with_optional_getter_param_fails_closed() {
-    // SYMMETRY: an OPTIONAL parameter on the GETTER-side arrow (`(x?) => value`) is
-    // equally a plain-`.svelte` PARSE ERROR (`Unexpected token`). The scan checks both
-    // elements' arrow params. RED before the override.
-    assert_fail_closed(
-        "<script>let value = $state(0);</script>\n<input bind:value={(x?) => value, (x) => value = x} />\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::Binding { target, .. } if target == "value"),
-    );
+fn bind_value_function_pair_rejects_typescript_in_plain_script() {
+    for (label, source) in [
+        // A function-pair element carrying a TS `as` operator (`{get as any, set}`) is a
+        // plain-`.svelte` PARSE ERROR in official svelte@5.56.10 (`Expected token }`) — the
+        // template expression is parsed as plain JS, so a TS operator anywhere in either
+        // element fails. Verter parses the element with TSX leniency and would silently
+        // STRIP the `as any`, accepting a form official rejects; the function-pair TS gate
+        // refuses it closed instead. RED before the gate (the TS was stripped + accepted).
+        (
+            "ts as on getter",
+            "<script>let value = $state(0); function set(next){ value = next; }</script>\n<input bind:value={get as any, set} />\n",
+        ),
+        // SYMMETRY: the TS operator on the SECOND element (`{get, set as any}`) is equally a
+        // plain-`.svelte` PARSE ERROR (`Expected token }`). The gate checks BOTH elements,
+        // not only the first. RED before the gate.
+        (
+            "ts as on setter",
+            "<script>let value = $state(0); function get(){ return value; }</script>\n<input bind:value={get, set as any} />\n",
+        ),
+        // A function-pair element carrying a TS non-null assertion (`{get!, set}`) is a
+        // plain-`.svelte` PARSE ERROR (`Expected token }`). The non-null operator carries no
+        // type operand, so the gate must catch it via the TS-expression node directly. RED
+        // before the gate.
+        (
+            "non null assertion",
+            "<script>let value = $state(0); function set(next){ value = next; }</script>\n<input bind:value={get!, set} />\n",
+        ),
+        // A function-pair whose setter arrow has a TYPED parameter (`(x: number) => …`) is a
+        // plain-`.svelte` PARSE ERROR (`Unexpected token`) — a param type annotation is TS
+        // syntax. The gate flags the typed param structurally (its `type_annotation`), not by
+        // a text scan. RED before the gate (the annotation was stripped + accepted).
+        (
+            "typed setter param",
+            "<script>let value = $state(0);</script>\n<input bind:value={() => value, (x: number) => value = x} />\n",
+        ),
+        // SYMMETRY: a typed parameter on the GETTER-side arrow (`(x: number) => value`) is
+        // equally a plain-`.svelte` PARSE ERROR (`Unexpected token`). The gate scans both
+        // elements' arrow params. RED before the gate.
+        (
+            "typed getter param",
+            "<script>let value = $state(0);</script>\n<input bind:value={(x: number) => value, (y) => value = y} />\n",
+        ),
+        // DEEP: a TS operator NESTED inside an arrow body (`(x) => value = (x as any)`) is
+        // STILL a plain-`.svelte` PARSE ERROR (`Unexpected token`) — official parses the
+        // whole template expression as plain JS, so a TS construct ANYWHERE in the element
+        // fails, not only on the lvalue/param spine. The gate visits the full element
+        // subtree, not just the top level. RED before the gate (the nested TS was stripped).
+        (
+            "nested ts in arrow body",
+            "<script>let value = $state(0);</script>\n<input bind:value={() => value, (x) => value = (x as any)} />\n",
+        ),
+        // A function-pair whose SETTER arrow carries a GENERIC type-parameter list with a
+        // TRAILING comma (`<T,>(x) => …`) is a plain-`.svelte` PARSE ERROR in official
+        // svelte@5.56.10 (`Unexpected token`) — a type-parameter declaration is TS syntax.
+        // A CONSTRAINT-LESS `<T,>` carries NO `TSType` inside it (the param has no
+        // `constraint`/`default`), so the type-`TSType` hook alone misses it; the gate must
+        // flag the `TSTypeParameterDeclaration` node directly. RED before the
+        // type-param-declaration override (today the empty type-param list is silently
+        // stripped at TSX-lenient parse + the pair is ACCEPTED as a module).
+        (
+            "generic arrow param",
+            "<script>let value = $state(0);</script>\n<input bind:value={() => value, <T,>(x) => value = x} />\n",
+        ),
+        // SYMMETRY: a generic type-parameter list on the GETTER-side arrow
+        // (`<T,>() => value`) is equally a plain-`.svelte` PARSE ERROR (`Unexpected
+        // token`). The gate scans BOTH elements' type-parameter declarations. RED before
+        // the override.
+        (
+            "generic arrow param on getter",
+            "<script>let value = $state(0);</script>\n<input bind:value={<T,>() => value, (x) => value = x} />\n",
+        ),
+        // A MULTI-parameter generic list (`<T, U>(x) => …`) is a plain-`.svelte` PARSE
+        // ERROR (`Unexpected token`) just like the single trailing-comma form. The
+        // type-parameter-declaration node is flagged regardless of arity / constraints.
+        // RED before the override.
+        (
+            "multi generic arrow param",
+            "<script>let value = $state(0);</script>\n<input bind:value={() => value, <T, U>(x) => value = x} />\n",
+        ),
+        // A function-pair whose SETTER arrow has an OPTIONAL parameter (`(x?) => …`) is a
+        // plain-`.svelte` PARSE ERROR in official svelte@5.56.10 (`Unexpected token`) — the
+        // `?` optional marker is TS-only param syntax. OXC parses it CLEANLY under TSX
+        // leniency (`optional = true`, NO recovery diagnostic), so the element reaches the
+        // function-pair TS scan and would otherwise be silently accepted with the `?`
+        // stripped. The scan flags the param's `optional` field structurally. RED before
+        // the `visit_formal_parameter` override (today the optional marker is stripped +
+        // the pair ACCEPTED).
+        (
+            "optional setter param",
+            "<script>let value = $state(0);</script>\n<input bind:value={() => value, (x?) => value = x} />\n",
+        ),
+        // SYMMETRY: an OPTIONAL parameter on the GETTER-side arrow (`(x?) => value`) is
+        // equally a plain-`.svelte` PARSE ERROR (`Unexpected token`). The scan checks both
+        // elements' arrow params. RED before the override.
+        (
+            "optional getter param",
+            "<script>let value = $state(0);</script>\n<input bind:value={(x?) => value, (x) => value = x} />\n",
+        ),
+    ] {
+        assert_fail_closed_labeled(label, source, |s| matches!(s, UnsupportedSvelteRuntimeSurface::Binding { target, .. } if target == "value"));
+    }
 }
 
 #[test]
@@ -4972,36 +4936,31 @@ fn valueless_slot_on_toplevel_component_class_b_still_accepts() {
 }
 
 #[test]
-fn static_slot_on_svelte_fragment_snippet_child_stays_fail_closed() {
-    // `<svelte:fragment slot="x">` as a direct snippet child — official rejects
-    // (`svelte_fragment_invalid_placement`); Verter fails closed on the slot gate.
-    // `SpecialKind::Fragment` is NOT a filler host — the kind gate is exactly what
-    // keeps the snippet-static acceptance off the non-host specials.
-    assert_fail_closed(
-        "<script>let { x } = $props();</script>\n{#snippet foo()}<svelte:fragment slot=\"x\">hi</svelte:fragment>{/snippet}\n{@render foo()}\n",
-        |s| {
+fn static_slot_on_snippet_children_fails_closed() {
+    for (label, source) in [
+        // `<svelte:fragment slot="x">` as a direct snippet child — official rejects
+        // (`svelte_fragment_invalid_placement`); Verter fails closed on the slot gate.
+        // `SpecialKind::Fragment` is NOT a filler host — the kind gate is exactly what
+        // keeps the snippet-static acceptance off the non-host specials.
+        (
+            "static slot on svelte fragment snippet child",
+            "<script>let { x } = $props();</script>\n{#snippet foo()}<svelte:fragment slot=\"x\">hi</svelte:fragment>{/snippet}\n{@render foo()}\n",
+        ),
+        // `<svelte:boundary slot="x">` as a direct snippet child — official rejects
+        // (`svelte_boundary_invalid_attribute`); Verter fails closed on the slot gate
+        // (`SpecialKind::Boundary` is NOT a filler host).
+        (
+            "static slot on svelte boundary snippet child",
+            "<script>let { x } = $props();</script>\n{#snippet foo()}<svelte:boundary slot=\"x\"><p>hi</p></svelte:boundary>{/snippet}\n{@render foo()}\n",
+        ),
+    ] {
+        assert_fail_closed_labeled(label, source, |s| {
             matches!(
                 s,
                 UnsupportedSvelteRuntimeSurface::DynamicAttribute { name, .. } if name == "slot"
             )
-        },
-    );
-}
-
-#[test]
-fn static_slot_on_svelte_boundary_snippet_child_stays_fail_closed() {
-    // `<svelte:boundary slot="x">` as a direct snippet child — official rejects
-    // (`svelte_boundary_invalid_attribute`); Verter fails closed on the slot gate
-    // (`SpecialKind::Boundary` is NOT a filler host).
-    assert_fail_closed(
-        "<script>let { x } = $props();</script>\n{#snippet foo()}<svelte:boundary slot=\"x\"><p>hi</p></svelte:boundary>{/snippet}\n{@render foo()}\n",
-        |s| {
-            matches!(
-                s,
-                UnsupportedSvelteRuntimeSurface::DynamicAttribute { name, .. } if name == "slot"
-            )
-        },
-    );
+        });
+    }
 }
 
 #[test]
@@ -6144,52 +6103,44 @@ fn effect_tracking_in_delegated_handler_lowers_without_frame() {
 }
 
 #[test]
-fn props_id_value_position_fails_closed() {
-    // Template value placement (`{$props.id()}`) — official
-    // `props_id_invalid_placement`.
-    assert_fail_closed(
-        "<script>let c = $state(0);</script>\n<p>{$props.id()}{c}</p>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::AdvancedRune { rune, .. } if *rune == "$props.id"),
-    );
-}
-
-#[test]
-fn props_id_statement_position_fails_closed() {
-    // Statement placement (`$props.id();`) — official `props_id_invalid_placement`.
-    assert_fail_closed(
-        "<script>$props.id();</script>\n<p>x</p>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::AdvancedRune { rune, .. } if *rune == "$props.id"),
-    );
-}
-
-#[test]
-fn props_id_call_arg_position_fails_closed() {
-    // Call-argument placement (`foo($props.id())`) — the init is a `foo(...)`
-    // call, not a `$props.id()` declarator init.
-    assert_fail_closed(
-        "<script>const x = foo($props.id());</script>\n<p>{x}</p>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::AdvancedRune { rune, .. } if *rune == "$props.id"),
-    );
-}
-
-#[test]
-fn props_id_nested_value_position_fails_closed() {
-    // A nested value position (`const x = [$props.id()];`) is not a declarator
-    // INIT — official `props_id_invalid_placement`.
-    assert_fail_closed(
-        "<script>const x = [$props.id()];</script>\n<p>{x}</p>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::AdvancedRune { rune, .. } if *rune == "$props.id"),
-    );
-}
-
-#[test]
-fn props_id_function_body_position_fails_closed() {
-    // Function-body placement — official `props_id_invalid_placement` (only the
-    // component top level is legal).
-    assert_fail_closed(
-        "<script>function f(){ return $props.id(); }</script>\n<p>x</p>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::AdvancedRune { rune, .. } if *rune == "$props.id"),
-    );
+fn props_id_requires_a_top_level_declarator() {
+    for (label, source) in [
+        // Template value placement (`{$props.id()}`) — official
+        // `props_id_invalid_placement`.
+        (
+            "props id value position",
+            "<script>let c = $state(0);</script>\n<p>{$props.id()}{c}</p>\n",
+        ),
+        // Statement placement (`$props.id();`) — official `props_id_invalid_placement`.
+        (
+            "props id statement position",
+            "<script>$props.id();</script>\n<p>x</p>\n",
+        ),
+        // Call-argument placement (`foo($props.id())`) — the init is a `foo(...)`
+        // call, not a `$props.id()` declarator init.
+        (
+            "props id call arg position",
+            "<script>const x = foo($props.id());</script>\n<p>{x}</p>\n",
+        ),
+        // A nested value position (`const x = [$props.id()];`) is not a declarator
+        // INIT — official `props_id_invalid_placement`.
+        (
+            "props id nested value position",
+            "<script>const x = [$props.id()];</script>\n<p>{x}</p>\n",
+        ),
+        // Function-body placement — official `props_id_invalid_placement` (only the
+        // component top level is legal).
+        (
+            "props id function body position",
+            "<script>function f(){ return $props.id(); }</script>\n<p>x</p>\n",
+        ),
+    ] {
+        assert_fail_closed_labeled(
+            label,
+            source,
+            |s| matches!(s, UnsupportedSvelteRuntimeSurface::AdvancedRune { rune, .. } if *rune == "$props.id"),
+        );
+    }
 }
 
 #[test]
@@ -6227,43 +6178,35 @@ fn props_bindable_lazy_object_default_mutated_lowers_flag_31_mutation_call() {
 }
 
 #[test]
-fn bindable_bare_reference_in_handler_fails_closed() {
-    // The same fail-open pin for a TEMPLATE expression: a bare `$bindable` in a
-    // handler must fail closed, never emit raw.
-    assert_fail_closed(
-        "<script>let c = $state(0);</script>\n<button onclick={() => console.log($bindable, c)}>x</button>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::AdvancedRune { rune, .. } if *rune == "$bindable"),
-    );
-}
-
-#[test]
-fn bindable_non_props_destructure_default_fails_closed() {
-    // A `$bindable()` default in a destructure of a NON-`$props()` init —
-    // official `bindable_invalid_location`.
-    assert_fail_closed(
-        "<script>let c = $state(0); let { v = $bindable(0) } = foo;</script>\n<p>{c}</p>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::AdvancedRune { rune, .. } if *rune == "$bindable"),
-    );
-}
-
-#[test]
-fn bindable_function_param_default_fails_closed() {
-    // A `$bindable()` default in a FUNCTION-parameter destructure — official
-    // `bindable_invalid_location`.
-    assert_fail_closed(
-        "<script>let c = $state(0);\nfunction f({ v = $bindable(0) }){ return v; }</script>\n<p>{c}</p>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::AdvancedRune { rune, .. } if *rune == "$bindable"),
-    );
-}
-
-#[test]
-fn bindable_template_value_position_fails_closed() {
-    // `{$bindable(0)}` in a template value position — official
-    // `bindable_invalid_location`.
-    assert_fail_closed(
-        "<script>let c = $state(0);</script>\n<p>{$bindable(0)}{c}</p>\n",
-        |s| matches!(s, UnsupportedSvelteRuntimeSurface::AdvancedRune { rune, .. } if *rune == "$bindable"),
-    );
+fn bindable_requires_a_props_default() {
+    for (label, source) in [
+        // The same fail-open pin for a TEMPLATE expression: a bare `$bindable` in a
+        // handler must fail closed, never emit raw.
+        (
+            "bindable bare reference in handler",
+            "<script>let c = $state(0);</script>\n<button onclick={() => console.log($bindable, c)}>x</button>\n",
+        ),
+        // A `$bindable()` default in a destructure of a NON-`$props()` init —
+        // official `bindable_invalid_location`.
+        (
+            "bindable non props destructure default",
+            "<script>let c = $state(0); let { v = $bindable(0) } = foo;</script>\n<p>{c}</p>\n",
+        ),
+        // A `$bindable()` default in a FUNCTION-parameter destructure — official
+        // `bindable_invalid_location`.
+        (
+            "bindable function param default",
+            "<script>let c = $state(0);\nfunction f({ v = $bindable(0) }){ return v; }</script>\n<p>{c}</p>\n",
+        ),
+        // `{$bindable(0)}` in a template value position — official
+        // `bindable_invalid_location`.
+        (
+            "bindable template value position",
+            "<script>let c = $state(0);</script>\n<p>{$bindable(0)}{c}</p>\n",
+        ),
+    ] {
+        assert_fail_closed_labeled(label, source, |s| matches!(s, UnsupportedSvelteRuntimeSurface::AdvancedRune { rune, .. } if *rune == "$bindable"));
+    }
 }
 
 #[test]

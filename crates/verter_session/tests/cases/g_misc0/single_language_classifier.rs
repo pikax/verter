@@ -1,5 +1,4 @@
-//! LEGACY_GATE_SELF — `single_language_classifier` + `ffi_no_silent_vue_default`
-//! static architecture guards.
+//! LEGACY_GATE_SELF — language classification and FFI checks for the shared source scan.
 //!
 //! `single_language_classifier` pins the file-language routing authority:
 //!
@@ -15,7 +14,7 @@
 //!    from a file means deleting its entry; ADDING a file to the list is
 //!    an architecture decision, not a convenience.
 //!
-//! `ffi_no_silent_vue_default` pins the FFI classification semantics: no
+//! The FFI classification check requires that no
 //! silent `"vue"` default exists in `verter_ffi` — an absent kind
 //! classifies through `LanguageRegistry::classify_static(path)` and a
 //! missing path is a typed error (behavior halves live in
@@ -25,10 +24,7 @@
 //! `crates/*/src/**/*.rs` only, comments + inline `#[cfg(test)]` modules
 //! stripped, `LEGACY_GATE_SELF`-marked files skipped.
 
-use std::path::{Path, PathBuf};
-
-/// Files whose first lines carry `LEGACY_GATE_SELF` are scanner code.
-const SELF_MARKER: &str = "LEGACY_GATE_SELF";
+use super::production_source::{line_contains_identifier, preprocess, Source};
 
 /// The ONE crate allowed to define the language descriptor and to name
 /// carrier extensions as data rows.
@@ -83,402 +79,84 @@ const CARRIER_LITERAL_ALLOWLIST: &[&str] = &[
     "crates/verter_svelte_conformance/src/generate.rs",
 ];
 
-#[test]
-fn single_language_classifier() {
-    let files = collect_production_sources();
-    let root = workspace_root();
+#[derive(Default)]
+pub(super) struct Checks {
+    definitions: Vec<String>,
+    live_allowlist: Vec<String>,
+    saw_ffi: bool,
+}
 
-    let mut file_kind_hits: Vec<String> = Vec::new();
-    let mut file_language_defs: Vec<String> = Vec::new();
-    let mut literal_violations: Vec<String> = Vec::new();
+impl Checks {
+    pub fn check(&mut self, src: &Source<'_>, scanner: bool, violations: &mut Vec<String>) {
+        let rel = src.rel;
+        let allowed = CARRIER_LITERAL_ALLOWLIST.contains(&rel);
+        let ffi = !scanner && rel.starts_with("crates/verter_ffi/src/");
+        self.saw_ffi |= ffi;
 
-    for file in &files {
-        let Ok(text) = std::fs::read_to_string(file) else {
-            continue;
-        };
-        let processed = preprocess(&text);
-        let rel = file
-            .strip_prefix(&root)
-            .unwrap_or(file)
-            .to_string_lossy()
-            .replace('\\', "/");
+        // The allowlist is checked even for marked sources. FileKind also
+        // covers ExportGraphFileKind. Stripping never creates these tokens.
+        if (scanner && !allowed)
+            || !(ffi
+                || src.raw.contains("FileKind")
+                || src.raw.contains("FileLanguage")
+                || line_has_carrier_extension_check(src.raw).is_some())
+        {
+            return;
+        }
 
-        for (idx, line) in processed.lines().enumerate() {
-            // (a) No second language-kind enum: the retired `FileKind` /
-            // `ExportGraphFileKind` identifiers must not reappear.
+        let mut has_literal = false;
+        for (idx, line) in src.processed().lines().enumerate() {
+            if let Some(ext) = line_has_carrier_extension_check(line) {
+                has_literal = true;
+                if !scanner && !allowed && !rel.starts_with(LANGUAGE_AUTHORITY_SEGMENT) {
+                    violations.push(format!(
+                        "{rel}:{} carrier literal `{ext}` outside the registry and allowlist",
+                        idx + 1
+                    ));
+                }
+            }
+            if scanner {
+                continue;
+            }
             if line_contains_identifier(line, "FileKind")
                 || line_contains_identifier(line, "ExportGraphFileKind")
             {
-                file_kind_hits.push(format!("{rel}:{}", idx + 1));
+                violations.push(format!("{rel}:{} retired language-kind enum", idx + 1));
             }
-            // (a) The open descriptor is DEFINED once, in verter_language.
             if line.contains("enum FileLanguage") {
-                file_language_defs.push(rel.clone());
+                self.definitions.push(rel.to_owned());
             }
-            // (b) Carrier extension-CHECK literals confined to the
-            // authority + the frozen allowlist. Two pattern families
-            // (fixture paths like "/src/App.vue" are NOT extension
-            // checks and are deliberately out of scope here):
-            //  - `ends_with(".vue")`-style suffix classification;
-            //  - the bare extension string literal (`".vue"` /
-            //    `".svelte"` / `".astro"`) — suffix strips, extension
-            //    tables, equality matches.
-            if rel.starts_with(LANGUAGE_AUTHORITY_SEGMENT) {
-                continue;
-            }
-            if CARRIER_LITERAL_ALLOWLIST.contains(&rel.as_str()) {
-                continue;
-            }
-            if let Some(ext) = line_has_carrier_extension_check(line) {
-                literal_violations.push(format!("{rel}:{} `{ext}`", idx + 1));
-            }
-        }
-    }
-
-    assert!(
-        file_kind_hits.is_empty(),
-        "retired language-kind enums reintroduced in production source — \
-         `verter_language::FileLanguage` is the single language-kind \
-         definition.\nHits:\n{file_kind_hits:#?}"
-    );
-    assert_eq!(
-        file_language_defs,
-        vec!["crates/verter_language/src/language.rs".to_string()],
-        "`FileLanguage` must be defined exactly once, in verter_language"
-    );
-    assert!(
-        literal_violations.is_empty(),
-        "carrier path-extension literals outside verter_language + the \
-         frozen Vue allowlist. Route through \
-         `LanguageRegistry::classify_static` / `carrier_extensions()` \
-         instead of matching extensions by hand.\nHits:\n{literal_violations:#?}"
-    );
-}
-
-/// The frozen allowlist is shrink-only AND must stay accurate: every
-/// listed file still exists and still contains at least one carrier
-/// literal (stale rows must be deleted, keeping the list honest).
-#[test]
-fn carrier_literal_allowlist_is_live() {
-    let root = workspace_root();
-    let mut stale: Vec<String> = Vec::new();
-    for rel in CARRIER_LITERAL_ALLOWLIST {
-        let path = root.join(rel);
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            stale.push(format!("{rel} (missing file)"));
-            continue;
-        };
-        let processed = preprocess(&text);
-        let has_literal = processed
-            .lines()
-            .any(|line| line_has_carrier_extension_check(line).is_some());
-        if !has_literal {
-            stale.push(format!("{rel} (no carrier literal left — delete row)"));
-        }
-    }
-    assert!(
-        stale.is_empty(),
-        "CARRIER_LITERAL_ALLOWLIST has stale rows (shrink-only list):\n{stale:#?}"
-    );
-}
-
-#[test]
-fn ffi_no_silent_vue_default() {
-    let root = workspace_root();
-    let ffi_src = root.join("crates/verter_ffi/src");
-    let mut files = Vec::new();
-    collect_production_rs(&ffi_src, &mut files);
-    assert!(
-        !files.is_empty(),
-        "verter_ffi production sources must be scannable"
-    );
-
-    let mut violations: Vec<String> = Vec::new();
-    for file in &files {
-        let Ok(text) = std::fs::read_to_string(file) else {
-            continue;
-        };
-        let processed = preprocess(&text);
-        let rel = file
-            .strip_prefix(&root)
-            .unwrap_or(file)
-            .to_string_lossy()
-            .replace('\\', "/");
-        for (idx, line) in processed.lines().enumerate() {
-            if line.contains("unwrap_or(\"vue\")") || line.contains("unwrap_or_else(|| \"vue\"") {
-                violations.push(format!("{rel}:{} silent vue default", idx + 1));
-            }
-            if line_contains_identifier(line, "ffi_file_kind_to_host") {
-                violations.push(format!("{rel}:{} retired ffi_file_kind_to_host", idx + 1));
-            }
-        }
-    }
-    assert!(
-        violations.is_empty(),
-        "verter_ffi must not default an absent file kind to \"vue\" — an \
-         absent kind classifies via `LanguageRegistry::classify_static` \
-         (path) or returns a typed error (no path). Gated rows REQUIRE an \
-         explicit kind string at the FFI boundary.\nHits:\n{violations:#?}"
-    );
-}
-
-// ===== scanner helpers (no_legacy_walker.rs discipline) =====
-
-fn workspace_root() -> PathBuf {
-    let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    loop {
-        if p.join("CLAUDE.md").exists() && p.join("crates").exists() {
-            return p;
-        }
-        if !p.pop() {
-            panic!(
-                "unable to locate workspace root from {}",
-                env!("CARGO_MANIFEST_DIR")
-            );
-        }
-    }
-}
-
-fn is_test_file(path: &Path) -> bool {
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or_default();
-    if name == "tests.rs" || name.ends_with("_tests.rs") {
-        return true;
-    }
-    path.components()
-        .any(|c| c.as_os_str().to_str() == Some("tests"))
-}
-
-fn is_self_excluded(path: &Path) -> bool {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return false;
-    };
-    text.lines().take(5).any(|l| l.contains(SELF_MARKER))
-}
-
-fn collect_production_rs(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if name == "target" || name == "node_modules" || name == ".git" {
-                continue;
-            }
-            collect_production_rs(&path, out);
-        } else if path.is_file()
-            && path.extension().and_then(|e| e.to_str()) == Some("rs")
-            && !is_test_file(&path)
-            && !is_self_excluded(&path)
-        {
-            out.push(path);
-        }
-    }
-}
-
-fn collect_production_sources() -> Vec<PathBuf> {
-    let root = workspace_root();
-    let mut files: Vec<PathBuf> = Vec::new();
-    let crates_dir = root.join("crates");
-    let Ok(crates) = std::fs::read_dir(&crates_dir) else {
-        return files;
-    };
-    for entry in crates.flatten() {
-        let crate_dir = entry.path();
-        if !crate_dir.is_dir() {
-            continue;
-        }
-        let src = crate_dir.join("src");
-        if !src.is_dir() {
-            continue;
-        }
-        collect_production_rs(&src, &mut files);
-    }
-    files
-}
-
-/// Replace `//` and `/* ... */` comments with whitespace (newlines
-/// preserved), skipping string literals.
-fn strip_comments(src: &str) -> String {
-    let bytes = src.as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
-    let n = bytes.len();
-    let mut i = 0usize;
-    while i < n {
-        let c = bytes[i];
-        if c == b'r' {
-            let mut j = i + 1;
-            let mut hashes = 0usize;
-            while j < n && bytes[j] == b'#' {
-                hashes += 1;
-                j += 1;
-            }
-            if j < n && bytes[j] == b'"' {
-                out.extend_from_slice(&bytes[i..=j]);
-                let close: Vec<u8> = std::iter::once(b'"')
-                    .chain(std::iter::repeat_n(b'#', hashes))
-                    .collect();
-                let mut k = j + 1;
-                while k + close.len() <= n {
-                    if &bytes[k..k + close.len()] == close.as_slice() {
-                        out.extend_from_slice(&bytes[(j + 1)..(k + close.len())]);
-                        i = k + close.len();
-                        break;
-                    }
-                    out.push(bytes[k]);
-                    k += 1;
+            if ffi {
+                if line.contains("unwrap_or(\"vue\")") || line.contains("unwrap_or_else(|| \"vue\"")
+                {
+                    violations.push(format!("{rel}:{} silent vue default", idx + 1));
                 }
-                if k + close.len() > n {
-                    out.extend_from_slice(&bytes[(j + 1)..n]);
-                    i = n;
-                }
-                continue;
-            }
-        }
-        if c == b'"' {
-            out.push(b'"');
-            let mut k = i + 1;
-            while k < n {
-                if bytes[k] == b'\\' && k + 1 < n {
-                    out.push(bytes[k]);
-                    out.push(bytes[k + 1]);
-                    k += 2;
-                    continue;
-                }
-                if bytes[k] == b'"' {
-                    out.push(b'"');
-                    k += 1;
-                    break;
-                }
-                out.push(bytes[k]);
-                k += 1;
-            }
-            i = k;
-            continue;
-        }
-        if c == b'/' && i + 1 < n && bytes[i + 1] == b'/' {
-            let mut k = i;
-            while k < n && bytes[k] != b'\n' {
-                out.push(b' ');
-                k += 1;
-            }
-            i = k;
-            continue;
-        }
-        if c == b'/' && i + 1 < n && bytes[i + 1] == b'*' {
-            let mut depth = 1u32;
-            out.push(b' ');
-            out.push(b' ');
-            let mut k = i + 2;
-            while k < n && depth > 0 {
-                if k + 1 < n && bytes[k] == b'/' && bytes[k + 1] == b'*' {
-                    depth += 1;
-                    out.push(b' ');
-                    out.push(b' ');
-                    k += 2;
-                    continue;
-                }
-                if k + 1 < n && bytes[k] == b'*' && bytes[k + 1] == b'/' {
-                    depth -= 1;
-                    out.push(b' ');
-                    out.push(b' ');
-                    k += 2;
-                    continue;
-                }
-                if bytes[k] == b'\n' {
-                    out.push(b'\n');
-                } else {
-                    out.push(b' ');
-                }
-                k += 1;
-            }
-            i = k;
-            continue;
-        }
-        out.push(c);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-/// Blank the bodies of inline `#[cfg(test)] mod NAME { ... }` blocks.
-fn strip_inline_test_modules(src: &str) -> String {
-    let bytes = src.as_bytes();
-    let n = bytes.len();
-    let mut out = bytes.to_vec();
-    let needle = b"#[cfg(test)]";
-    let mut i = 0usize;
-    while i + needle.len() <= n {
-        if &bytes[i..i + needle.len()] == needle {
-            let mut j = i + needle.len();
-            let limit = (i + 200).min(n);
-            while j < limit {
-                if j + 4 <= n && &bytes[j..j + 4] == b"mod " {
-                    break;
-                }
-                j += 1;
-            }
-            if j + 4 <= n && &bytes[j..j + 4] == b"mod " {
-                let mut k = j + 4;
-                while k < n && bytes[k] != b'{' && bytes[k] != b';' {
-                    k += 1;
-                }
-                if k < n && bytes[k] == b'{' {
-                    let mut depth = 1i32;
-                    let mut m = k + 1;
-                    while m < n && depth > 0 {
-                        match bytes[m] {
-                            b'{' => depth += 1,
-                            b'}' => depth -= 1,
-                            _ => {}
-                        }
-                        m += 1;
-                    }
-                    if m > k + 1 {
-                        for slot in &mut out[(k + 1)..(m - 1)] {
-                            if *slot != b'\n' {
-                                *slot = b' ';
-                            }
-                        }
-                    }
-                    i = m;
-                    continue;
+                if line_contains_identifier(line, "ffi_file_kind_to_host") {
+                    violations.push(format!("{rel}:{} retired ffi_file_kind_to_host", idx + 1));
                 }
             }
         }
-        i += 1;
+        if allowed && has_literal {
+            self.live_allowlist.push(rel.to_owned());
+        }
     }
-    String::from_utf8_lossy(&out).into_owned()
-}
 
-fn preprocess(src: &str) -> String {
-    strip_inline_test_modules(&strip_comments(src))
-}
-
-fn line_contains_identifier(line: &str, ident: &str) -> bool {
-    let bytes = line.as_bytes();
-    let needle = ident.as_bytes();
-    let n = needle.len();
-    if n == 0 || bytes.len() < n {
-        return false;
-    }
-    let is_ident_char = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
-    let mut i = 0usize;
-    while i + n <= bytes.len() {
-        if &bytes[i..i + n] == needle {
-            let before_ok = i == 0 || !is_ident_char(bytes[i - 1]);
-            let after_ok = i + n == bytes.len() || !is_ident_char(bytes[i + n]);
-            if before_ok && after_ok {
-                return true;
+    pub fn finish(self, violations: &mut Vec<String>) {
+        if self.definitions != ["crates/verter_language/src/language.rs"] {
+            violations.push(format!(
+                "FileLanguage must be defined exactly once in verter_language, found {:?}",
+                self.definitions
+            ));
+        }
+        for &rel in CARRIER_LITERAL_ALLOWLIST {
+            if !self.live_allowlist.iter().any(|file| file == rel) {
+                violations.push(format!("stale CARRIER_LITERAL_ALLOWLIST row {rel} (missing file or no carrier literal)"));
             }
         }
-        i += 1;
+        if !self.saw_ffi {
+            violations.push("verter_ffi production sources must be scannable".to_owned());
+        }
     }
-    false
 }
 
 /// `Some(ext)` when the (comment-stripped) line performs a carrier
@@ -488,19 +166,24 @@ fn line_contains_identifier(line: &str, ident: &str) -> bool {
 /// Fixture paths like `"/src/App.vue"` are NOT extension checks and do
 /// not match.
 fn line_has_carrier_extension_check(line: &str) -> Option<&'static str> {
-    for ext in [".vue", ".svelte", ".astro"] {
-        let bare_literal = format!("\"{ext}\"");
-        if line.contains(&bare_literal) {
-            return Some(ext);
-        }
-    }
-    None
+    [
+        ("\".vue\"", ".vue"),
+        ("\".svelte\"", ".svelte"),
+        ("\".astro\"", ".astro"),
+    ]
+    .into_iter()
+    .find_map(|(literal, ext)| line.contains(literal).then_some(ext))
 }
 
 // ===== discriminating self-tests for the extension-check detector =====
 
 #[test]
 fn extension_check_detector_discriminates() {
+    // A raw literal must be preserved exactly once, including line breaks.
+    // Duplicating its body invents tokens and shifts later source locations.
+    let raw = "let text = r#\"first\n// second\"#;\nlet suffix = \".astro\";";
+    assert_eq!(preprocess(raw), raw);
+
     assert_eq!(
         line_has_carrier_extension_check(r#"if path.ends_with(".vue") {"#),
         Some(".vue")

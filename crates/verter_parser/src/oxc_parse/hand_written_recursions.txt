@@ -1,6 +1,6 @@
 # Verter functions that take oxc syntax by reference and lie on a cycle of
 # calls within their file, calling themselves or through others:
-# `hand_written_recursions_over_oxc_syntax_do_not_grow` (tests.rs) fails on
+# `no_crate_walks_oxc_syntax_around_the_containment` (tests.rs) fails on
 # a new one. Each spends native stack once per level of the syntax it
 # reads; see docs/evidence/signature-kernel/oxc-deep-parse.md.
 verter_compiler/src/ide/script/comp_emit.rs collect_binding_pattern_names

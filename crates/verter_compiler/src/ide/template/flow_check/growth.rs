@@ -1,8 +1,8 @@
 //! Deterministic growth counters for the full matrix.
 //!
-//! Live provider tests publish [`super::fixtures::MATRIX_SIZES`] and require
-//! exact diagnostics. These counters prove the linearity claim at those same
-//! sizes: snapshot construction stays within 2.2× per doubling. Path replay
+//! Provider tests check exact diagnostics. These independent counters run
+//! through 1024 callbacks on every change and require snapshot construction
+//! to stay within 2.2× per doubling. Path replay
 //! failing that bound is `restored_path_replay_fails_the_growth_oracle`.
 
 use oxc_allocator::Allocator;

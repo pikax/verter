@@ -90,7 +90,7 @@ export function scanDeclarationText(text, fileLabel, caseId = "STP6-closure") {
   return errors;
 }
 
-export function assertPublicDeclarationsClosed({
+function assertPublicDeclarationsClosed({
   files = Object.fromEntries(PUBLIC_DTS.map((rel) => [rel, readPacked(rel)])),
 } = {}) {
   const errors = [];
@@ -100,7 +100,7 @@ export function assertPublicDeclarationsClosed({
   return errors;
 }
 
-export function assertLeakyTwinPresent({ text = readPacked("types/leaky.d.ts") } = {}) {
+function assertLeakyTwinPresent({ text = readPacked("types/leaky.d.ts") } = {}) {
   const leaks = scanDeclarationText(text, "types/leaky.d.ts", "STP6-closure");
   if (leaks.length === 0) {
     return [
@@ -175,7 +175,7 @@ export function assertDeclMaps({
   return errors;
 }
 
-export function assertLeakyMapRejected({ raw = readPacked("types/leaky.d.ts.map") } = {}) {
+function assertLeakyMapRejected({ raw = readPacked("types/leaky.d.ts.map") } = {}) {
   const errors = assertDeclMaps({
     maps: { "types/leaky.d.ts.map": raw },
     caseId: "STP6-decl-map",
@@ -212,7 +212,7 @@ function walkFiles(dir, root, acc = []) {
   return acc;
 }
 
-export function assertPackInventory(pkg = loadPackedPackage()) {
+function assertPackInventory(pkg = loadPackedPackage()) {
   const errors = [];
   const exports = pkg.exports && typeof pkg.exports === "object" ? pkg.exports : {};
   for (const key of REQUIRED_EXPORTS) {
@@ -254,7 +254,7 @@ export function assertPackInventory(pkg = loadPackedPackage()) {
   return errors;
 }
 
-export function validateStp6Products({
+function validateStp6Products({
   feasibility = loadStp6Product("packed-consumer-feasibility.json"),
   closure = loadStp6Product("public-dependency-closure-policy.json"),
   evidenceText = fs.readFileSync(path.join(STP6_DIR, "../evidence/STP6/cases.md"), "utf8"),

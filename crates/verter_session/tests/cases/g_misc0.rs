@@ -128,6 +128,8 @@ mod origin_graph_consumer_contract;
 mod overlay_prepared_decl_no_base_cache_pollution;
 #[path = "g_misc0/plain_script_dialect_from_file_language.rs"]
 mod plain_script_dialect_from_file_language;
+#[path = "g_misc0/production_source.rs"]
+pub(super) mod production_source;
 #[path = "g_misc0/r20_admission_refuses_empty_signature.rs"]
 mod r20_admission_refuses_empty_signature;
 #[path = "g_misc0/relative_path_session_parity.rs"]

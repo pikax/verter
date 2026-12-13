@@ -3949,6 +3949,8 @@ impl<'ast, 'alloc> TemplateCodeGen<'alloc> for VaporCodeGen<'ast, 'alloc> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::run_full_pipeline;
 
 fn resolve_destructure_default(
     expression: &Expression<'_>,

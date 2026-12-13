@@ -414,7 +414,9 @@ name a function that leads back to them) counts 251 left (67 in
 `verter_compiler`, 2 in `verter_lsp`); a cycle through another file is
 not counted. Some are bounded by a depth of their own, and some run
 inside a walk's containment. They are tracked, not converted:
-`hand_written_recursions_over_oxc_syntax_do_not_grow` fails on a new
+`no_crate_walks_oxc_syntax_around_the_containment` shares its source scan
+with the recursion census. The census includes `verter_type_expr_oxc` and
+`oxc_parse` modules even though the containment check exempts them. It fails on a new
 recursive function over oxc syntax (listed in
 `oxc_parse/hand_written_recursions.txt`), pointing it to an explicit
 stack, and on a listed one that no longer recurses. The analysis
