@@ -116,6 +116,15 @@ impl std::fmt::Debug for PackageIndex {
     }
 }
 
+/// The package that declares the types of the package `name` when that brings
+/// none itself. A type reference looks there first.
+pub fn declarations_package(name: &str) -> String {
+    match name.strip_prefix('@') {
+        Some(scoped) => format!("@types/{}", scoped.replacen('/', "__", 1)),
+        None => format!("@types/{name}"),
+    }
+}
+
 /// Parse a package.json string into a `PackageManifest`.
 pub(crate) fn parse_package_json(source: &str) -> PackageManifest {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(source) else {

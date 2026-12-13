@@ -365,7 +365,7 @@ fn assert_expression_pieces_at_source(module: &CheckingModule, source: &str, exp
     assert_maps_verbatim(module, source, expression);
 }
 
-fn artifact(source: &str) -> FrameworkParseArtifact {
+pub(super) fn artifact(source: &str) -> FrameworkParseArtifact {
     let language = verter_language::FileLanguage::vue();
     let sources = RegisteredSourceAuthority::new().expect("source authority");
     let snapshot = sources
@@ -413,7 +413,7 @@ fn compose_with(source: &str, declarations: bool) -> Result<CheckingModule, Chec
     })
 }
 
-fn composed(source: &str) -> CheckingModule {
+pub(super) fn composed(source: &str) -> CheckingModule {
     compose(source).expect("the carrier composes")
 }
 

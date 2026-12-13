@@ -142,3 +142,20 @@ fn empty_index_error_is_unreachable_via_new_but_typed() {
     // Display coverage for the reserved error variant.
     assert!(!OffsetError::EmptyIndex.to_string().is_empty());
 }
+
+#[test]
+fn byte_offsets_convert_to_utf16_and_back() {
+    let text = "a\u{e9}\r\nb\u{1f600}c\u{2028}\u{10437}\nend";
+    let index = Utf16LineIndex::new(text);
+    let mut units = 0;
+    for (byte, ch) in text.char_indices() {
+        assert_eq!(index.utf16_for_byte(byte), Some(units), "at byte {byte}");
+        assert_eq!(index.byte_for_utf16(units), Ok(byte), "at unit {units}");
+        for inside in byte + 1..byte + ch.len_utf8() {
+            assert_eq!(index.utf16_for_byte(inside), None, "inside {ch:?}");
+        }
+        units += ch.len_utf16() as u32;
+    }
+    assert_eq!(index.utf16_for_byte(text.len()), Some(units));
+    assert_eq!(index.utf16_for_byte(text.len() + 1), None);
+}

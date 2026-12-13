@@ -12,6 +12,10 @@
 //! template quotes) so a `}` inside a string literal does not close an
 //! interpolation early. Element nesting is tracked so the parser pairs open and
 //! close tags and recovers on a mismatch.
+//!
+//! Elements and blocks are parsed, walked and dropped by recursion, so how deep
+//! they nest is bounded here, by [`MAX_TEMPLATE_NESTING`], for every reader of
+//! the tree.
 
 use oxc_allocator::Allocator;
 use oxc_span::{GetSpan, SourceType};
@@ -37,6 +41,13 @@ use super::tokenizer_scan::{
     is_tag_name_byte, is_void_element, nonempty_span, paragraph_autocloses_on_block_child,
     root_only_meta_tag_name, DuplicateKeyClass,
 };
+
+/// How many elements and blocks may be open around one node.
+///
+/// A deeper construct is reported and nothing from its body on is read. The
+/// parse and every walk of the tree fit a 2 MiB thread stack at this depth,
+/// also in a build without optimisation.
+pub const MAX_TEMPLATE_NESTING: usize = 128;
 
 /// Parse Svelte component `source` into a [`ParsedSvelte`].
 #[must_use]
@@ -213,6 +224,11 @@ pub(super) struct SvelteParser<'a> {
     /// Explicit mode learned from a root `<svelte:options>` already consumed by
     /// the same forward parse. Used for the legacy whitespace-before-block-sigil rule.
     forced_runes_hint: Option<bool>,
+    /// How many element and block bodies are open.
+    nesting: usize,
+    /// The opening of the construct past [`MAX_TEMPLATE_NESTING`] that ended
+    /// the scan.
+    nested_too_deep: Option<Span>,
 }
 
 impl<'a> SvelteParser<'a> {
@@ -241,6 +257,8 @@ impl<'a> SvelteParser<'a> {
             // `Parser` constructor does (the first lowercase `<script … lang="ts">` scan).
             script_body_grammar: script_body_grammar_for_source(source),
             forced_runes_hint: None,
+            nesting: 0,
+            nested_too_deep: None,
         }
     }
 
@@ -373,6 +391,7 @@ impl<'a> SvelteParser<'a> {
             style_body_probes: self.style_body_probes,
             options_custom_element_probes: self.options_custom_element_probes,
             options_custom_element_text_tags: self.options_custom_element_text_tags,
+            nested_too_deep: self.nested_too_deep,
         }
     }
 
@@ -804,6 +823,29 @@ impl<'a> SvelteParser<'a> {
                 false
             }
         })
+    }
+
+    /// Enter the body of an element or a block, or report that it is nested too
+    /// deep and end the scan. The caller leaves an entered body by lowering
+    /// `nesting` again.
+    fn enter_body(&mut self, opened_by: Span) -> bool {
+        if self.nesting < MAX_TEMPLATE_NESTING {
+            self.nesting += 1;
+            return true;
+        }
+        self.diag(
+            "nesting-too-deep",
+            format!(
+                "elements and blocks nested more than {MAX_TEMPLATE_NESTING} levels deep are not \
+                 read, and neither is what follows them"
+            ),
+            opened_by,
+        );
+        self.nested_too_deep = Some(opened_by);
+        // The input ends here: every enclosing body ends with it, so nothing
+        // else is parsed or reported.
+        self.src = &self.src[..self.pos];
+        false
     }
 
     fn len(&self) -> usize {
@@ -1459,10 +1501,9 @@ impl<'a> SvelteParser<'a> {
                 // No clean `</style>` close before EOF — `find_nested_raw_close` already
                 // recorded the `expected_token` strict fact AND advanced `self.pos` to EOF,
                 // so there is nothing more to do on the no-close path.
-            } else {
-                let (kids, close) = self.parse_children_until_close(&name, open_span);
-                children = kids;
-                close_span = close;
+            } else if self.enter_body(open_span) {
+                (children, close_span) = self.parse_children_until_close(&name, open_span);
+                self.nesting -= 1;
             }
         }
 
@@ -1671,7 +1712,10 @@ impl<'a> SvelteParser<'a> {
         // Reached EOF with no matching close: an intrinsic HTML element is UNCLOSED
         // (official `element_unclosed`). A component / `<svelte:*>` element is NOT in
         // the close-tag universe (it fails closed as an unsupported feature regardless).
-        if matches!(classify_element(name), SvelteElementKind::Intrinsic) {
+        // A scan ended by its nesting never looked for the close.
+        if self.nested_too_deep.is_none()
+            && matches!(classify_element(name), SvelteElementKind::Intrinsic)
+        {
             self.record_close_violation(CloseTagViolationKind::Unclosed, name, open_span);
         }
         self.open_stack.pop();
@@ -2419,7 +2463,7 @@ impl<'a> SvelteParser<'a> {
                     (head_inner_start + keyword_end) as u32,
                 );
                 let head_span = Span::new(start as u32, self.pos as u32);
-                let children = self.parse_block_children(&[]);
+                let children = self.parse_block_children(head_span);
                 let close_tag = self.consume_block_close(&kw);
                 vec![SvelteNode::Block(SvelteBlock {
                     kind: SvelteBlockKind::Unknown {
@@ -2449,7 +2493,7 @@ impl<'a> SvelteParser<'a> {
                 self.record_js_parse_error(span);
             }
         }
-        let children = self.parse_block_children(&["else", "/if"]);
+        let children = self.parse_block_children(head_span);
         let mut clauses = Vec::new();
         loop {
             match self.peek_clause_keyword() {
@@ -2504,7 +2548,7 @@ impl<'a> SvelteParser<'a> {
                 }
             }
         }
-        let children = self.parse_block_children(&["else", "/each"]);
+        let children = self.parse_block_children(head_span);
         let mut clauses = Vec::new();
         if matches!(self.peek_clause_keyword().as_deref(), Some("else")) {
             let (_kind, _expr, tag_span, body) = self.parse_else_clause();
@@ -2552,7 +2596,7 @@ impl<'a> SvelteParser<'a> {
             SvelteAwaitInline::Catch { binding, .. } => binding,
             _ => None,
         };
-        let children = self.parse_block_children(&["then", "catch", "/await"]);
+        let children = self.parse_block_children(head_span);
         let mut clauses = Vec::new();
         loop {
             match self.peek_clause_keyword().as_deref() {
@@ -2608,7 +2652,7 @@ impl<'a> SvelteParser<'a> {
                 self.record_js_parse_error(span);
             }
         }
-        let children = self.parse_block_children(&["/key"]);
+        let children = self.parse_block_children(head_span);
         let close_tag = self.consume_block_close("key");
         vec![SvelteNode::Block(SvelteBlock {
             kind: SvelteBlockKind::Key,
@@ -2635,7 +2679,7 @@ impl<'a> SvelteParser<'a> {
         {
             self.record_expected_token(head_span);
         }
-        let children = self.parse_block_children(&["/snippet"]);
+        let children = self.parse_block_children(head_span);
         let close_tag = self.consume_block_close("snippet");
         vec![SvelteNode::Block(SvelteBlock {
             kind: SvelteBlockKind::Snippet {
@@ -2652,22 +2696,19 @@ impl<'a> SvelteParser<'a> {
         })]
     }
 
-    /// Parse a block body run, stopping at any of the `stoppers` clause/close
-    /// keywords (without the `{:`/`{/` prefix; `/if` etc. denote the close).
-    fn parse_block_children(&mut self, _stoppers: &[&str]) -> Vec<SvelteNode> {
+    /// Parse the body of the block or clause `opened_by`, up to the next clause
+    /// or block close.
+    fn parse_block_children(&mut self, opened_by: Span) -> Vec<SvelteNode> {
         let mut children = Vec::new();
+        if !self.enter_body(opened_by) {
+            return children;
+        }
         let mut text_start = self.pos;
         while !self.eof() {
             let b = self.cur();
             if b == b'{' {
                 if self.is_block_close_or_clause() {
-                    if text_start < self.pos {
-                        children.push(SvelteNode::Text(Span::new(
-                            text_start as u32,
-                            self.pos as u32,
-                        )));
-                    }
-                    return children;
+                    break;
                 }
                 if text_start < self.pos {
                     children.push(SvelteNode::Text(Span::new(
@@ -2705,6 +2746,7 @@ impl<'a> SvelteParser<'a> {
                 self.pos as u32,
             )));
         }
+        self.nesting -= 1;
         children
     }
 
@@ -2764,7 +2806,7 @@ impl<'a> SvelteParser<'a> {
                 self.record_js_parse_error(span);
             }
         }
-        let body = self.parse_block_children(&["else", "/if", "/each"]);
+        let body = self.parse_block_children(tag_span);
         (kind, expr, tag_span, body)
     }
 
@@ -2785,7 +2827,7 @@ impl<'a> SvelteParser<'a> {
         let offset =
             inner_start + (head.len() - rest.len()) + (rest.len() - rest.trim_start().len());
         let binding = nonempty_span(offset, binding_text);
-        let body = self.parse_block_children(&["then", "catch", "/await"]);
+        let body = self.parse_block_children(tag_span);
         (binding, tag_span, body)
     }
 
@@ -2803,6 +2845,9 @@ impl<'a> SvelteParser<'a> {
                 self.pos = (head_end + 1).min(self.len());
                 return Some(Span::new(close_start as u32, self.pos as u32));
             }
+        }
+        if self.nested_too_deep.is_some() {
+            return None;
         }
         let official_code = if self.eof() {
             "block_unclosed"

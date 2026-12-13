@@ -32,8 +32,10 @@ use oxc_ast_visit::{walk, Visit};
 use oxc_span::{GetSpan, SourceType, Span};
 use verter_parser::oxc_parse::Parser;
 
-use crate::code_transform::CodeTransform;
+use crate::code_transform::{CodeTransform, GeneratedSourceRange};
+use crate::ide::constructs::StandsFor;
 use crate::ide::vue_projection::checking_fragment::{CheckingFragment, CheckingPiece};
+use crate::ide::vue_projection::generated_text::{GeneratedText, Mark, Meaning};
 
 /// Why generated text has no JavaScript form.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,18 +43,17 @@ pub(crate) struct NoJavaScriptForm(pub(crate) String);
 
 /// The JavaScript form of module-scope declarations: preludes, global
 /// component fallbacks and the public declaration. All of it is generated.
-pub(crate) fn javascript_declarations(text: &str) -> Result<String, NoJavaScriptForm> {
-    let statements = [vec![Part::Generated(text)]];
-    let mut rendered = javascript_form(&statements, Scope::Module)?;
-    Ok(rendered
-        .pop()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|part| match part {
-            Rendered::Generated(text) => text,
-            Rendered::Authored(_) => String::new(),
-        })
-        .collect())
+/// What the text repeats of the author's keeps its mark where it moves to.
+pub(crate) fn javascript_declarations(
+    text: &GeneratedText,
+) -> Result<GeneratedText, NoJavaScriptForm> {
+    let whole = Flattened {
+        text: text.clone(),
+        statements: vec![(0, text.len())],
+        placeholders: Vec::new(),
+    };
+    let mut rendered = javascript_form(&whole, Scope::Module)?;
+    Ok(rendered.pop().unwrap_or_default())
 }
 
 /// The JavaScript form of statements that stand inside a function body. Each
@@ -74,27 +75,28 @@ pub(crate) fn javascript_statements(
                 .collect()
         })
         .collect();
-    let rendered = javascript_form(&parts, Scope::Function)?;
-    Ok(statements
+    let rendered = javascript_form(&flatten(&parts, Scope::Function), Scope::Function)?;
+    statements
         .iter()
+        .zip(&parts)
         .zip(rendered)
-        .map(|(fragment, parts)| {
+        .map(|((fragment, parts), text)| {
             let authored: Vec<&CheckingPiece> = fragment
                 .pieces
                 .iter()
                 .filter(|piece| !matches!(piece, CheckingPiece::Synth(_)))
                 .collect();
-            CheckingFragment {
-                pieces: parts
+            Ok(CheckingFragment {
+                pieces: split(text.as_str(), parts)?
                     .into_iter()
                     .map(|part| match part {
                         Rendered::Generated(text) => CheckingPiece::Synth(text),
                         Rendered::Authored(index) => authored[index].clone(),
                     })
                     .collect(),
-            }
+            })
         })
-        .collect())
+        .collect()
 }
 
 /// One part of a statement: generated text, or an authored piece that is
@@ -138,7 +140,7 @@ fn refuse<T>(detail: impl Into<String>) -> Result<T, NoJavaScriptForm> {
 /// The flattened text, with the bounds of each statement and of each
 /// authored placeholder.
 struct Flattened {
-    text: String,
+    text: GeneratedText,
     statements: Vec<(u32, u32)>,
     placeholders: Vec<(u32, u32)>,
 }
@@ -166,7 +168,7 @@ fn flatten(statements: &[Vec<Part<'_>>], scope: Scope) -> Flattened {
     }
     text.push_str(close);
     Flattened {
-        text,
+        text: text.into(),
         statements: bounds,
         placeholders,
     }
@@ -178,19 +180,16 @@ fn flatten(statements: &[Vec<Part<'_>>], scope: Scope) -> Flattened {
 struct Edit {
     start: u32,
     end: u32,
-    text: String,
+    text: GeneratedText,
     outer: u32,
 }
 
-fn javascript_form(
-    statements: &[Vec<Part<'_>>],
-    scope: Scope,
-) -> Result<Vec<Vec<Rendered>>, NoJavaScriptForm> {
-    let flat = flatten(statements, scope);
+/// The rewritten text of each statement.
+fn javascript_form(flat: &Flattened, scope: Scope) -> Result<Vec<GeneratedText>, NoJavaScriptForm> {
     let allocator = Allocator::default();
     let parsed = Parser::new(
         &allocator,
-        &flat.text,
+        flat.text.as_str(),
         // TSX: a hoisted copy of authored JavaScript may hold JSX, and the
         // generated text spells no angle-bracket assertion.
         SourceType::tsx().with_module(true),
@@ -231,17 +230,21 @@ fn javascript_form(
     }) {
         return refuse("a generated rewrite crosses or lies outside a statement");
     }
-    let mut output: Vec<String> = Vec::with_capacity(flat.statements.len());
+    let mut output: Vec<GeneratedText> = Vec::with_capacity(flat.statements.len());
     for &(start, end) in &flat.statements {
         output.push(rewrite_statement(&flat.text, start, end, &edits)?);
     }
     if !declared.is_empty() {
         if let Some(last) = output.last_mut() {
-            last.push_str(&format!("\nvoid [{}];\n", declared.join(", ")));
+            last.push_for(
+                &format!("\nvoid [{}];\n", declared.join(", ")),
+                StandsFor::Helper,
+            );
         }
     }
     let (open, close) = scope.wrapper();
-    let javascript = format!("{open}{}{close}", output.concat());
+    let written: String = output.iter().map(GeneratedText::as_str).collect();
+    let javascript = format!("{open}{written}{close}");
     let reparsed =
         Parser::new(&allocator, &javascript, SourceType::jsx().with_module(true)).parse();
     if reparsed.fatal_error || !reparsed.diagnostics.is_empty() {
@@ -253,22 +256,19 @@ fn javascript_form(
                 .map_or_else(String::new, ToString::to_string)
         ));
     }
-    output
-        .iter()
-        .zip(statements)
-        .map(|(text, parts)| split(text, parts))
-        .collect()
+    Ok(output)
 }
 
 /// One statement of `text`, `start..end`, with its rewrites applied by the
 /// source-edit engine. Replacements never overlap; inserts at one offset
 /// apply outermost first, ahead of what starts there.
 fn rewrite_statement(
-    text: &str,
+    text: &GeneratedText,
     start: u32,
     end: u32,
     edits: &[Edit],
-) -> Result<String, NoJavaScriptForm> {
+) -> Result<GeneratedText, NoJavaScriptForm> {
+    let statement = text.slice(start..end);
     let own = edits
         .iter()
         .filter(|edit| start <= edit.start && edit.start < end);
@@ -283,14 +283,72 @@ fn rewrite_statement(
     let mut inserts: Vec<&Edit> = own.filter(|edit| edit.end == edit.start).collect();
     inserts.sort_by_key(|edit| (edit.start, u32::MAX - edit.outer));
     let allocator = Allocator::default();
-    let mut transform = CodeTransform::new(&text[start as usize..end as usize], &allocator);
-    for edit in replacements {
-        transform.overwrite(edit.start - start, edit.end - start, &edit.text);
+    let mut transform = CodeTransform::new(statement.as_str(), &allocator);
+    for edit in &replacements {
+        transform.overwrite(edit.start - start, edit.end - start, edit.text.as_str());
     }
     for edit in inserts {
-        transform.append_left(edit.start - start, &edit.text);
+        transform.append_left(edit.start - start, edit.text.as_str());
     }
-    Ok(transform.build_string())
+    let mut rewritten = statement.like();
+    if statement.marks().is_empty() {
+        rewritten.push_str(&transform.build_string());
+        return Ok(rewritten);
+    }
+    let (output, ranges) = transform
+        .build_string_with_source_ranges()
+        .map_err(|error| NoJavaScriptForm(error.to_string()))?;
+    rewritten.push_str(&output);
+    // A mark inside a replaced range moved with the text that replaces it.
+    for mark in statement.marks() {
+        if let (Some(start), Some(end)) = (
+            rewritten_start(&ranges, mark.start),
+            rewritten_end(&ranges, mark.end),
+        ) {
+            rewritten.mark(Mark {
+                start,
+                end,
+                ..*mark
+            });
+        }
+    }
+    for edit in &replacements {
+        let replacement = ranges
+            .iter()
+            .find(|range| range.replacement && range.source_start == edit.start - start);
+        for mark in edit.text.marks() {
+            if let Some(replacement) = replacement {
+                rewritten.mark(mark.shifted(replacement.generated_start));
+            }
+        }
+    }
+    Ok(rewritten)
+}
+
+/// Where what starts at `at` starts in the rewritten text; `None` when `at`
+/// lies inside a replaced range.
+fn rewritten_start(ranges: &[GeneratedSourceRange], at: u32) -> Option<u32> {
+    ranges.iter().find_map(|range| {
+        if range.replacement {
+            (range.source_start == at).then_some(range.generated_start)
+        } else {
+            (range.source_start <= at && at < range.source_end)
+                .then(|| range.generated_start + (at - range.source_start))
+        }
+    })
+}
+
+/// Where what ends at `at` ends in the rewritten text; `None` when `at` lies
+/// inside a replaced range.
+fn rewritten_end(ranges: &[GeneratedSourceRange], at: u32) -> Option<u32> {
+    ranges.iter().find_map(|range| {
+        if range.replacement {
+            (range.source_end == at).then_some(range.generated_end)
+        } else {
+            (range.source_start < at && at <= range.source_end)
+                .then(|| range.generated_start + (at - range.source_start))
+        }
+    })
 }
 
 /// Split one rewritten statement back into generated text and its authored
@@ -332,7 +390,7 @@ fn split(text: &str, parts: &[Part<'_>]) -> Result<Vec<Rendered>, NoJavaScriptFo
 }
 
 struct Rewriter<'t> {
-    text: &'t str,
+    text: &'t GeneratedText,
     placeholders: &'t [(u32, u32)],
     edits: Vec<Edit>,
     /// Names declared by `declare` statements, read once at the end.
@@ -348,28 +406,27 @@ impl<'t> Rewriter<'t> {
     }
 
     fn slice(&self, span: Span) -> &'t str {
-        &self.text[span.start as usize..span.end as usize]
+        &self.text.as_str()[span.start as usize..span.end as usize]
     }
 
     /// Generated type text for a JSDoc tag: it may hold no authored piece
     /// and may not close the comment.
-    fn type_text(&mut self, span: Span) -> Option<String> {
+    fn type_text(&mut self, span: Span) -> Option<GeneratedText> {
         if self.authored_within(span.start, span.end) {
             self.fail("a generated type holds an authored piece");
             return None;
         }
-        let text = self.slice(span);
-        if text.contains("*/") {
+        if self.slice(span).contains("*/") {
             self.fail("a generated type closes a comment");
             return None;
         }
-        Some(text.to_string())
+        Some(self.text.slice(span.start..span.end))
     }
 
     /// `span` widened over a `declare` keyword before it, so a rewrite of
     /// the declaration replaces the keyword too.
     fn declaration_span(&self, span: Span) -> Span {
-        let before = self.text[..span.start as usize].trim_end();
+        let before = self.text.as_str()[..span.start as usize].trim_end();
         match before.strip_suffix("declare") {
             Some(rest)
                 if !rest.ends_with(|c: char| c == '_' || c == '$' || c.is_alphanumeric()) =>
@@ -386,7 +443,7 @@ impl<'t> Rewriter<'t> {
             .any(|&(p_start, p_end)| p_start < end && start < p_end)
     }
 
-    fn insert(&mut self, at: u32, text: String, outer: Span) {
+    fn insert(&mut self, at: u32, text: GeneratedText, outer: Span) {
         self.edits.push(Edit {
             start: at,
             end: at,
@@ -395,7 +452,7 @@ impl<'t> Rewriter<'t> {
         });
     }
 
-    fn replace(&mut self, start: u32, end: u32, text: String) {
+    fn replace(&mut self, start: u32, end: u32, text: GeneratedText) {
         if self.authored_within(start, end) {
             self.fail("a generated rewrite would replace an authored piece");
             return;
@@ -464,7 +521,7 @@ impl<'t> Rewriter<'t> {
                         })
                     });
                     if empty {
-                        self.replace(module.span.start, module.span.end, String::new());
+                        self.replace(module.span.start, module.span.end, GeneratedText::default());
                     } else {
                         self.fail("a module augmentation has no JavaScript form");
                     }
@@ -476,16 +533,22 @@ impl<'t> Rewriter<'t> {
     }
 
     /// `@template` tags of a type parameter list, one per parameter.
-    fn template_tags(&mut self, parameters: Option<&TSTypeParameterDeclaration<'_>>) -> String {
-        let mut tags = String::new();
+    fn template_tags(
+        &mut self,
+        parameters: Option<&TSTypeParameterDeclaration<'_>>,
+    ) -> GeneratedText {
+        let mut tags = self.text.like();
         for parameter in parameters.map_or(&[][..], |list| &list.params[..]) {
             // TypeScript reads `@template {Constraint} const [Name=Default]`.
             tags.push_str(" * @template ");
+            let start = tags.len();
             if let Some(constraint) = &parameter.constraint {
                 let Some(constraint) = self.type_text(constraint.span()) else {
                     return tags;
                 };
-                tags.push_str(&format!("{{{constraint}}} "));
+                tags.push_str("{");
+                tags.push(&constraint);
+                tags.push_str("} ");
             }
             if parameter.r#const {
                 tags.push_str("const ");
@@ -496,11 +559,21 @@ impl<'t> Rewriter<'t> {
                     let Some(default) = self.type_text(default.span()) else {
                         return tags;
                     };
-                    tags.push_str(&format!("[{name}={default}]"));
+                    tags.push_str(&format!("[{name}="));
+                    tags.push(&default);
+                    tags.push_str("]");
                 }
                 None => tags.push_str(name),
             }
-            tags.push('\n');
+            // The tag stands for what the parameter it replaces stood for.
+            for mark in self.text.marks() {
+                if (mark.start, mark.end) == (parameter.span.start, parameter.span.end) {
+                    if let Meaning::StandsFor(stands_for) = mark.meaning {
+                        tags.stands_for_since(start, stands_for);
+                    }
+                }
+            }
+            tags.push_str("\n");
         }
         tags
     }
@@ -512,18 +585,20 @@ impl<'t> Rewriter<'t> {
         };
         let name = alias.id.name.as_str();
         let span = self.declaration_span(alias.span);
-        self.replace(
-            span.start,
-            span.end,
-            format!("/**\n{tags} * @typedef {{{body}}} {name}\n */"),
-        );
+        let mut comment = self.text.like();
+        comment.push_str("/**\n");
+        comment.push(&tags);
+        comment.push_str(" * @typedef {");
+        comment.push(&body);
+        comment.push_str(&format!("}} {name}\n */"));
+        self.replace(span.start, span.end, comment);
     }
 
     /// One function type per overload; their intersection resolves calls
     /// in overload order.
     fn declared_function(&mut self, name: &str, overloads: &[&Function<'_>]) {
-        let mut signatures = Vec::with_capacity(overloads.len());
-        for overload in overloads {
+        let mut signatures = self.text.like();
+        for (index, overload) in overloads.iter().enumerate() {
             if overload.this_param.is_some() {
                 self.fail("a declared function takes `this`");
                 return;
@@ -540,31 +615,40 @@ impl<'t> Rewriter<'t> {
                     Some(text) => text,
                     None => return,
                 },
-                None => String::new(),
+                None => GeneratedText::default(),
             };
             let Some(params) = self.type_text(overload.params.span) else {
                 return;
             };
-            let params = if params.starts_with('(') {
-                params
+            signatures.push_str(if index > 0 { " & (" } else { "(" });
+            signatures.push(&parameters);
+            if params.as_str().starts_with('(') {
+                signatures.push(&params);
             } else {
-                format!("({params})")
-            };
-            signatures.push(format!("({parameters}{params} => {returns})"));
+                signatures.push_str("(");
+                signatures.push(&params);
+                signatures.push_str(")");
+            }
+            signatures.push_str(" => ");
+            signatures.push(&returns);
+            signatures.push_str(")");
         }
         let (Some(first), Some(last)) = (overloads.first(), overloads.last()) else {
             return;
         };
         self.declared.push(name.to_string());
         let span = self.declaration_span(first.span);
-        self.replace(
-            span.start,
-            last.span.end,
-            format!(
-                "/** @type {{{}}} */\nvar {name} = /** @type {{any}} */ (null);",
-                signatures.join(" & ")
-            ),
-        );
+        let variable = self.typed_variable(name, &signatures);
+        self.replace(span.start, last.span.end, variable);
+    }
+
+    /// The `var` a declaration of `name` with type `ty` becomes.
+    fn typed_variable(&self, name: &str, ty: &GeneratedText) -> GeneratedText {
+        let mut variable = self.text.like();
+        variable.push_str("/** @type {");
+        variable.push(ty);
+        variable.push_str(&format!("}} */\nvar {name} = /** @type {{any}} */ (null);"));
+        variable
     }
 
     fn declared_variable(&mut self, declaration: &VariableDeclaration<'_>) {
@@ -585,11 +669,8 @@ impl<'t> Rewriter<'t> {
         };
         self.declared.push(name.clone());
         let span = self.declaration_span(declaration.span);
-        self.replace(
-            span.start,
-            span.end,
-            format!("/** @type {{{ty}}} */\nvar {name} = /** @type {{any}} */ (null);"),
-        );
+        let variable = self.typed_variable(&name, &ty);
+        self.replace(span.start, span.end, variable);
     }
 
     /// `callee<A>`: the instantiation as a JSDoc cast of the callee.
@@ -614,7 +695,11 @@ impl<'t> Rewriter<'t> {
         self.replace(
             callee_span.start,
             arguments.span.end,
-            format!("/** @type {{typeof {callee_text}{arguments_text}}} */ ({callee_text})"),
+            format!(
+                "/** @type {{typeof {callee_text}{}}} */ ({callee_text})",
+                arguments_text.as_str()
+            )
+            .into(),
         );
     }
 }
@@ -622,7 +707,7 @@ impl<'t> Rewriter<'t> {
 impl<'a> Visit<'a> for Rewriter<'_> {
     fn visit_ts_as_expression(&mut self, it: &TSAsExpression<'a>) {
         let ty = if it.type_annotation.is_const_type_reference() {
-            Some("const".to_string())
+            Some("const".into())
         } else {
             self.type_text(it.type_annotation.span())
         };
@@ -630,8 +715,12 @@ impl<'a> Visit<'a> for Rewriter<'_> {
             return;
         };
         let inner = it.expression.span();
-        self.insert(inner.start, format!("/** @type {{{ty}}} */ ("), it.span);
-        self.replace(inner.end, it.span.end, ")".to_string());
+        self.insert(
+            inner.start,
+            format!("/** @type {{{}}} */ (", ty.as_str()).into(),
+            it.span,
+        );
+        self.replace(inner.end, it.span.end, ")".into());
         self.visit_expression(&it.expression);
     }
 
@@ -642,10 +731,10 @@ impl<'a> Visit<'a> for Rewriter<'_> {
         let inner = it.expression.span();
         self.insert(
             inner.start,
-            format!("/** @satisfies {{{ty}}} */ ("),
+            format!("/** @satisfies {{{}}} */ (", ty.as_str()).into(),
             it.span,
         );
-        self.replace(inner.end, it.span.end, ")".to_string());
+        self.replace(inner.end, it.span.end, ")".into());
         self.visit_expression(&it.expression);
     }
 
@@ -657,7 +746,7 @@ impl<'a> Visit<'a> for Rewriter<'_> {
             self.replace(
                 it.span.start,
                 it.span.end,
-                "/** @type {never} */ (/** @type {unknown} */ (null))".to_string(),
+                "/** @type {never} */ (/** @type {unknown} */ (null))".into(),
             );
         } else {
             self.fail("a non-null assertion has no JavaScript form");
@@ -696,8 +785,16 @@ impl<'a> Visit<'a> for Rewriter<'_> {
         if let [declarator] = &it.declarations[..] {
             if let Some(annotation) = &declarator.type_annotation {
                 if let Some(ty) = self.type_text(annotation.type_annotation.span()) {
-                    self.insert(it.span.start, format!("/** @type {{{ty}}} */ "), it.span);
-                    self.replace(declarator.id.span().end, annotation.span.end, String::new());
+                    self.insert(
+                        it.span.start,
+                        format!("/** @type {{{}}} */ ", ty.as_str()).into(),
+                        it.span,
+                    );
+                    self.replace(
+                        declarator.id.span().end,
+                        annotation.span.end,
+                        GeneratedText::default(),
+                    );
                 }
                 if let Some(init) = &declarator.init {
                     self.visit_expression(init);

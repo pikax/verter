@@ -621,13 +621,20 @@ pub struct TemplateFactsProduct {
 #[derive(Clone, Copy)]
 pub struct InstalledSemanticAuthority {
     eval_source_fn: fn(&str, &FrameworkParseArtifact) -> Arc<str>,
-    template_facts_fn: fn(&str, &FrameworkParseArtifact) -> Option<TemplateFactsProduct>,
+    template_facts_fn: TemplateFactsFn,
+    recovered_template_facts_fn: TemplateFactsFn,
 }
+
+type TemplateFactsFn = fn(&str, &FrameworkParseArtifact) -> Option<TemplateFactsProduct>;
 
 impl PartialEq for InstalledSemanticAuthority {
     fn eq(&self, other: &Self) -> bool {
         std::ptr::fn_addr_eq(self.eval_source_fn, other.eval_source_fn)
             && std::ptr::fn_addr_eq(self.template_facts_fn, other.template_facts_fn)
+            && std::ptr::fn_addr_eq(
+                self.recovered_template_facts_fn,
+                other.recovered_template_facts_fn,
+            )
     }
 }
 
@@ -643,11 +650,13 @@ impl std::fmt::Debug for InstalledSemanticAuthority {
 impl InstalledSemanticAuthority {
     pub(super) const fn new(
         eval_source_fn: fn(&str, &FrameworkParseArtifact) -> Arc<str>,
-        template_facts_fn: fn(&str, &FrameworkParseArtifact) -> Option<TemplateFactsProduct>,
+        template_facts_fn: TemplateFactsFn,
+        recovered_template_facts_fn: TemplateFactsFn,
     ) -> Self {
         Self {
             eval_source_fn,
             template_facts_fn,
+            recovered_template_facts_fn,
         }
     }
 
@@ -670,6 +679,19 @@ impl InstalledSemanticAuthority {
         #[cfg(any(test, feature = "test-support"))]
         TEMPLATE_FACTS_PRODUCER_INVOCATIONS.with(|count| count.set(count.get().saturating_add(1)));
         (self.template_facts_fn)(source, artifact)
+    }
+
+    /// Template facts from the catalog-selected row, of a parse that may
+    /// have recovered from errors.
+    #[must_use]
+    pub fn recovered_template_facts(
+        &self,
+        source: &str,
+        artifact: &FrameworkParseArtifact,
+    ) -> Option<TemplateFactsProduct> {
+        #[cfg(any(test, feature = "test-support"))]
+        TEMPLATE_FACTS_PRODUCER_INVOCATIONS.with(|count| count.set(count.get().saturating_add(1)));
+        (self.recovered_template_facts_fn)(source, artifact)
     }
 }
 
@@ -699,6 +721,17 @@ fn vue_semantic_template_facts(
     FrameworkSemanticAuthority::<VueSfcV3>::template_facts(&VueSemanticAuthority, source, artifact)
 }
 
+fn vue_semantic_recovered_template_facts(
+    source: &str,
+    artifact: &FrameworkParseArtifact,
+) -> Option<TemplateFactsProduct> {
+    FrameworkSemanticAuthority::<VueSfcV3>::recovered_template_facts(
+        &VueSemanticAuthority,
+        source,
+        artifact,
+    )
+}
+
 fn svelte_semantic_eval_source(source: &str, artifact: &FrameworkParseArtifact) -> Arc<str> {
     FrameworkSemanticAuthority::<SvelteSfc5>::eval_source(
         &SvelteSemanticAuthority,
@@ -712,6 +745,17 @@ fn svelte_semantic_template_facts(
     artifact: &FrameworkParseArtifact,
 ) -> Option<TemplateFactsProduct> {
     FrameworkSemanticAuthority::<SvelteSfc5>::template_facts(
+        &SvelteSemanticAuthority,
+        source,
+        artifact,
+    )
+}
+
+fn svelte_semantic_recovered_template_facts(
+    source: &str,
+    artifact: &FrameworkParseArtifact,
+) -> Option<TemplateFactsProduct> {
+    FrameworkSemanticAuthority::<SvelteSfc5>::recovered_template_facts(
         &SvelteSemanticAuthority,
         source,
         artifact,
@@ -748,14 +792,22 @@ fn source_binds_to_artifact_parse_key(source: &str, artifact: &FrameworkParseArt
 /// The Vue semantic-authority row of the catalog snapshot.
 pub(super) fn vue_semantic_row() -> SemanticAuthorityRow {
     vue_semantic_authority_registration().map_semantic(|_| {
-        InstalledSemanticAuthority::new(vue_semantic_eval_source, vue_semantic_template_facts)
+        InstalledSemanticAuthority::new(
+            vue_semantic_eval_source,
+            vue_semantic_template_facts,
+            vue_semantic_recovered_template_facts,
+        )
     })
 }
 
 /// The Svelte semantic-authority row of the catalog snapshot.
 pub(super) fn svelte_semantic_row() -> SemanticAuthorityRow {
     svelte_semantic_authority_registration().map_semantic(|_| {
-        InstalledSemanticAuthority::new(svelte_semantic_eval_source, svelte_semantic_template_facts)
+        InstalledSemanticAuthority::new(
+            svelte_semantic_eval_source,
+            svelte_semantic_template_facts,
+            svelte_semantic_recovered_template_facts,
+        )
     })
 }
 
@@ -805,6 +857,9 @@ pub enum TemplateFactsBasis<'a> {
     AdmittedArtifact,
     /// Bind only when these bytes equal the unique admitted TemplateHost.
     SelectedTemplate(&'a str),
+    /// The registered artifact, including what its parser recovered from a
+    /// broken template. The facts are marked incomplete when it did.
+    Recovered,
 }
 
 /// One semantic-authority lookup keyed adapter × artifact epoch, then the
@@ -830,7 +885,12 @@ pub fn template_facts_from_catalog(
     }
     let semantic =
         registered_semantic_for(artifact.carrier_profile(), artifact.framework_profile())?;
-    match verter_parser::oxc_parse::refusals_within(|| semantic.template_facts(source, artifact)) {
+    match verter_parser::oxc_parse::refusals_within(|| match basis {
+        TemplateFactsBasis::AdmittedArtifact | TemplateFactsBasis::SelectedTemplate(_) => {
+            semantic.template_facts(source, artifact)
+        }
+        TemplateFactsBasis::Recovered => semantic.recovered_template_facts(source, artifact),
+    }) {
         (facts, None) => facts,
         (_, Some(_)) => None,
     }

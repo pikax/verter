@@ -196,6 +196,8 @@ export const PATH_FILTERS = Object.freeze({
     // every profile names.
     "tests/sfc-projection/STS0/products/svelte-projection-policy.json",
     "tests/sfc-projection/STS0/probes/**",
+    // verter_embed compiles every component of the example application.
+    "examples/src/**",
     // verter_analysis_inputs parses the example analysis config, requires the
     // private paths to be ignored, and scans committed source maps, the
     // changelog, its generator config and the deviation ledger for leaked
@@ -525,13 +527,22 @@ export const PATH_FILTERS = Object.freeze({
     "Cargo.lock",
   ],
   // Non-crate inputs of the serial real-provider lane; its crate half is the
-  // verter_lsp / verter_type_runtime / verter_tsgo_api closure. The tsserver
+  // closure of the packages the provider selectors name. The tsserver
   // lane builds its plugin through the test helper, and the native-free
   // plugin specs run under the root vitest config.
   providers: [
     ...CACHED_BUILD_INPUTS,
     "packages/typescript-plugin/**",
     "packages/language-shared/**",
+    // The embedding library's example program and its live cases' packages.
+    "examples/embedding/**",
+    // The example application, whose every component its live cases check in
+    // the project the application is.
+    "examples/src/**",
+    "examples/*.d.ts",
+    "examples/package.json",
+    "examples/tsconfig.json",
+    "packages/example/package.json",
     "scripts/provider-ci*.mjs",
     "scripts/build-test-typescript-plugin.mjs",
     "vitest.config.ts",

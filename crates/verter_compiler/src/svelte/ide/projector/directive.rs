@@ -39,11 +39,21 @@ impl<M: verter_audit::observe::ObserveExec> TemplateProjector<'_, '_, M> {
                 if self.source.as_bytes().get(attr.span.start as usize) == Some(&b'{') {
                     if let Some(SvelteAttributeValue::Expression(expr)) = value {
                         self.ct.overwrite(attr.span.start, expr.start, "");
-                        self.ct.prepend_left(expr.start, &format!("{name}={{"));
+                        let name = self.synthesized.whole(
+                            self.ct,
+                            &format!("{name}={{"),
+                            construct(ConstructKind::TemplateExpression, *expr),
+                        );
+                        self.ct.prepend_left_allocated(expr.start, name);
                         // A `{$store}` shorthand still rewrites the store-sub interior.
                         self.rewrite_store_subs_in(*expr);
                     } else {
-                        self.ct.prepend_left(attr.span.start, &format!("{name}="));
+                        let name = self.synthesized.whole(
+                            self.ct,
+                            &format!("{name}="),
+                            construct(ConstructKind::TemplateExpression, attr.span),
+                        );
+                        self.ct.prepend_left_allocated(attr.span.start, name);
                     }
                     let _ = name_span;
                     return;

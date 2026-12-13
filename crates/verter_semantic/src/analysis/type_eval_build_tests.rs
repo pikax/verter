@@ -3739,6 +3739,7 @@ fn make_synth_macro(
         binding_name: None,
         model_name: None,
         has_inherit_attrs_false: false,
+        component_name: None,
         prop_fields: props,
         emit_fields: emits,
         slot_fields: slots,

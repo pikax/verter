@@ -432,32 +432,22 @@ impl<'a> ResolveFrame<'a> {
             .base_url
             .as_deref()
             .unwrap_or(project.root.as_str());
-        let candidates =
-            project
-                .compiler_options
-                .paths
-                .iter()
-                .flat_map(move |(pattern, targets)| {
-                    let captured = crate::package_target_resolution::capture_tsconfig_pattern(
-                        pattern,
-                        &self.geometry.specifier,
-                    );
-                    targets.iter().filter_map(move |target| {
-                        captured.map(|captured| {
-                            let normalized =
-                                self.memo.package_path(base_url, target, Some(captured));
-                            let probe_candidates = self.memo.probe_candidates(
-                                &normalized,
-                                self.geometry.apply_source_sibling,
-                                self.geometry.prefers_declarations,
-                            );
-                            MappingCandidate {
-                                normalized,
-                                probe_candidates,
-                            }
-                        })
-                    })
-                });
+        let targets = crate::package_target_resolution::path_mapping_targets(
+            &project.compiler_options.paths,
+            &self.geometry.specifier,
+        );
+        let candidates = targets.map(move |(target, captured)| {
+            let normalized = self.memo.package_path(base_url, target, Some(captured));
+            let probe_candidates = self.memo.probe_candidates(
+                &normalized,
+                self.geometry.apply_source_sibling,
+                self.geometry.prefers_declarations,
+            );
+            MappingCandidate {
+                normalized,
+                probe_candidates,
+            }
+        });
         let mut seen = FxHashSet::default();
         candidates.filter(move |candidate| seen.insert(Arc::clone(&candidate.normalized)))
     }
@@ -789,6 +779,45 @@ mod canonical_provenance_tests {
 
         // Revert control: delegate the second join directly to `join_paths`;
         // it re-normalizes the shared base and this becomes three calls.
+    }
+
+    /// What the other patterns lead to does not count, not even when nothing is
+    /// found at the targets of the best one.
+    #[test]
+    fn an_import_follows_only_the_best_pattern_of_paths() {
+        let _guard = provenance_test_lock();
+        let mut configured = project("/repo");
+        configured.compiler_options.paths = [
+            ("*", "/any/*"),
+            ("@/*", "/src/*"),
+            ("@/*/view", "/views/*"),
+            ("@/gen/*", "/gen/*"),
+            ("@/gen/main", "/main"),
+        ]
+        .map(|(pattern, target)| (pattern.to_owned(), vec![target.to_owned()]))
+        .to_vec();
+        let projects = [configured];
+        for (specifier, expected) in [
+            ("@/gen/main", &["/main"] as &[&str]),
+            ("@/gen/view", &["/gen/view"]),
+            ("@/one", &["/src/one"]),
+            // Equally good, and which was written first is not known.
+            ("@/one/view", &["/src/one/view", "/views/one"]),
+            ("vue", &["/any/vue"]),
+        ] {
+            let request = ResolveRequest {
+                importer_id: "/repo/src/main.ts".to_string(),
+                specifier: specifier.to_string(),
+                kind: verter_session_query::resolution::ResolveRequestKind::EsmImport,
+                phase: verter_session_query::resolution::ResolvePhase::ProviderGraph,
+            };
+            let frame = ResolveFrame::for_request(&projects, &request);
+            let found: Vec<_> = frame
+                .path_candidates(&projects[0])
+                .map(|candidate| candidate.normalized.to_string())
+                .collect();
+            assert_eq!(found, expected, "{specifier}");
+        }
     }
 
     #[test]

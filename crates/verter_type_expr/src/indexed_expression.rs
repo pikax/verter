@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use verter_span::Span;
+
 use crate::{facts::FunctionReturnSource, TypeExpr};
 
 /// A parsed value expression evaluated without reconstructing source text.
@@ -84,10 +86,7 @@ pub enum IndexedRegularLiteralSource {
     /// scope the call is in resolves the binding it names there, so a
     /// parameter or local that shadows a top-level binding is read as
     /// itself.
-    Read {
-        value: crate::ValueRef,
-        root: verter_span::Span,
-    },
+    Read { value: crate::ValueRef, root: Span },
 }
 
 /// One authored nested position of a call argument that a regular
@@ -146,12 +145,12 @@ pub enum DeclaredReadStep {
     /// spreading object holds as its own.
     Member {
         key: crate::TypePropertyKey,
-        at: verter_span::Span,
+        at: Span,
     },
     /// The member the authored property declared at `at` writes under a
     /// computed key (`{ [k]: s }`), which only the key's resolution names.
     ComputedMember {
-        at: verter_span::Span,
+        at: Span,
     },
     Element,
     /// The members of the union at this point that the conditional arm
@@ -270,18 +269,20 @@ pub struct IndexedElaboratedProperty {
 }
 
 impl IndexedReportSite {
-    /// Move every position this site records by `base`.
-    pub fn offset(&mut self, base: u32) {
+    /// Replace every range this site records by what `map` gives for it.
+    pub fn map_spans(&mut self, map: &mut impl FnMut(Span) -> Span) {
+        let mut moved = |point: &mut u32, end: &mut u32| {
+            let span = map(Span::new(*point, *end));
+            (*point, *end) = (span.start, span.end);
+        };
         let mut pending = vec![self];
         while let Some(site) = pending.pop() {
-            site.point = site.point.saturating_add(base);
-            site.end = site.end.saturating_add(base);
+            moved(&mut site.point, &mut site.end);
             match &mut site.form {
                 Some(IndexedElaborationForm::Arrow(returned)) => pending.push(returned),
                 Some(IndexedElaborationForm::Object(properties)) => {
                     for property in Arc::make_mut(properties) {
-                        property.point = property.point.saturating_add(base);
-                        property.end = property.end.saturating_add(base);
+                        moved(&mut property.point, &mut property.end);
                         if let Some(value) = property.value.as_mut() {
                             pending.push(value);
                         }

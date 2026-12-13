@@ -252,15 +252,15 @@ function selectorCargoInvocation(selector, pullRequest) {
     case "regex":
       args.push("real_provider_tests::");
       libtestArgs.push("--skip", selector.lane === "tsserver" ? "_tsgo" : "_tsserver");
-      // Live LSP tests run under libtest, which has no nextest profile filter.
-      // Keep local, push and nightly invocations exhaustive by default.
-      if (pullRequest) libtestArgs.push("--skip", "::nightly_scale::");
       break;
     case "exact":
       throw new Error("exact selectors expand to one cargo invocation per test");
     default:
       throw new Error(`unknown provider CI selector kind: ${selector.kind}`);
   }
+  // Live tests run under libtest, which has no nextest profile filter. Keep
+  // local, push and nightly invocations exhaustive by default.
+  if (pullRequest) libtestArgs.push("--skip", "::nightly_scale::");
   return { args: [...args, "--", ...libtestArgs], label: selector.label };
 }
 

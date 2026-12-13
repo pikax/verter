@@ -19,9 +19,11 @@ use crate::framework_common::projection_plan::{
 };
 use crate::framework_common::vue_projection_backend::VueProjectionBackend;
 use crate::framework_common::FrameworkParseArtifact;
+use crate::ide::constructs::{ConstructKind, Constructs, StandsFor};
 use crate::ide::projection_declarations::DeclarationProjectionProduct;
 use crate::ide::projection_recovery::{
-    recover_script_regions, IncompleteProjectionState, ProjectionRegion, RecoveryBlock, RegionState,
+    recover_script_regions, IncompleteProjectionState, ProjectionRegion, RecoveredSyntaxDiagnostic,
+    RecoveryBlock, RegionState,
 };
 use crate::ide::template::emit::{emit_op, trim_span, EmitOp, EmitText};
 use crate::ide::vue_projection::attribute_operations::{
@@ -37,7 +39,7 @@ use crate::ide::vue_projection::branches::{
 use crate::ide::vue_projection::builtins::{project_builtins, BuiltinProjection, CarrierShape};
 use crate::ide::vue_projection::callback_reentry::{project_callback_reentry, CallbackReentryPlan};
 use crate::ide::vue_projection::checking_fragment::{
-    CheckingFragment, CheckingPiece, ObligationFamily, PlacedStatement, PreludeDeclaration,
+    CheckingFragment, CheckingPiece, Named, ObligationFamily, PlacedStatement, PreludeDeclaration,
     StatementAnchor, StatementPhase, UseHost,
 };
 use crate::ide::vue_projection::component_resolution::{
@@ -55,6 +57,7 @@ use crate::ide::vue_projection::external_sources::{
     ExternalBlockKind, ExternalBlockProjectionBinding, ExternalLegality,
 };
 use crate::ide::vue_projection::fallthrough::project_fallthrough;
+use crate::ide::vue_projection::generated_text::{construct, GeneratedText, Mark, Meaning};
 use crate::ide::vue_projection::generic_interop::ForeignComponentContractAdapter;
 use crate::ide::vue_projection::iteration::project_iteration;
 use crate::ide::vue_projection::js_dialect::{
@@ -65,9 +68,11 @@ use crate::ide::vue_projection::native_elements::project_native_elements;
 use crate::ide::vue_projection::native_models::project_native_models_with_reentry;
 use crate::ide::vue_projection::provided_slots::project_provided_slots;
 use crate::ide::vue_projection::public_constructor::{
-    render_binder_list, BinderSite, PublicDeclarationExtras, VuePublicConstructorContract,
+    write_binder_list, BinderSite, ComponentRanges, PublicDeclarationExtras,
+    VuePublicConstructorContract,
 };
 use crate::ide::vue_projection::public_instance::project_public_instance;
+use crate::ide::vue_projection::restatements::Restatements;
 use crate::ide::vue_projection::script_setup::{
     FilePragma, ScriptProjectionFacts, SetupProjectionRefusal, SetupStatementKind, SourceRange,
     TsSetupProjection,
@@ -203,6 +208,10 @@ pub struct CheckingModule {
     /// composition holds no public contract to publish: a recovered script,
     /// or a carrier whose instance is its external script's module.
     pub declarations: Option<DeclarationProjectionProduct>,
+    /// The authored texts the module repeats in its public declaration.
+    pub restatements: Restatements,
+    /// What the text the module synthesizes stands for.
+    pub constructs: Constructs,
 }
 
 impl CheckingModule {
@@ -321,16 +330,20 @@ pub fn compose_checking_module(
         project_component_resolution(&plan, &uses, &script, canonical_id, custom_elements);
     let shape = CarrierShape::of(parsed);
     let builtins = project_builtins(&plan, &resolution, shape);
-    let fallbacks = builtins.render_fallbacks(&resolution);
-    let fallbacks = if fallbacks.is_empty() {
-        fallbacks
-    } else {
-        format!(
-            "{}\n{}{fallbacks}",
-            crate::ide::script::VUE_GLOBAL_COMPONENTS_AUGMENTATION,
-            crate::ide::script::GLOBAL_COMPONENT_CHECKING_HELPERS,
-        )
-    };
+    let mut global_uses = GeneratedText::marked();
+    builtins.write_fallbacks(&resolution, source, &plan, &mut global_uses);
+    let mut fallbacks = GeneratedText::marked();
+    if !global_uses.as_str().is_empty() {
+        fallbacks.push_for(
+            &format!(
+                "{}\n{}",
+                crate::ide::script::VUE_GLOBAL_COMPONENTS_AUGMENTATION,
+                crate::ide::script::GLOBAL_COMPONENT_CHECKING_HELPERS,
+            ),
+            StandsFor::Helper,
+        );
+        fallbacks.push(&global_uses);
+    }
 
     let regions = artifact.script_regions();
     let content = |kind: ScriptRegionKind| {
@@ -387,7 +400,7 @@ pub fn compose_checking_module(
             blocks
                 .gaps(source.len() as u32)
                 .into_iter()
-                .map(delete)
+                .map(|gap| delete(gap).into())
                 .collect(),
             None,
         )
@@ -402,6 +415,16 @@ pub fn compose_checking_module(
             &fallbacks,
             lowered,
             &declaration_extras,
+            ComponentRanges {
+                component: SourceRange {
+                    start: 0,
+                    end: source.len() as u32,
+                },
+                generic: parsed
+                    .script_setup()
+                    .and_then(|setup| setup.generic)
+                    .map_or(0, |generic| generic.start),
+            },
             dialect,
         )?;
         (ops, Some(scope))
@@ -419,13 +442,14 @@ pub fn compose_checking_module(
         project_vue_declarations(source, canonical_id, &public, &capture, &standalone_extras)
     });
     if let (Some(external), Some(normal)) = (external, blocks.normal) {
-        ops.extend(external_script_imports(
-            external,
-            normal.start,
-            blocks.setup.is_none(),
-        ));
+        ops.extend(
+            external_script_imports(external, normal.start, blocks.setup.is_none())
+                .into_iter()
+                .map(LayoutOp::from),
+        );
     }
-    let emission = emit_module(source, &ops, scope.as_ref(), &plan, canonical_id)?;
+    let (emission, restatements, constructs) =
+        emit_module(source, &ops, scope.as_ref(), &plan, canonical_id)?;
 
     let mut recovery = IncompleteProjectionState::complete();
     if let Some(scope) = &template {
@@ -471,24 +495,59 @@ pub fn compose_checking_module(
         recovery,
         withheld,
         declarations,
+        restatements,
+        constructs,
     })
 }
 
-/// Apply the emit operations and the template scope to the carrier and bind
-/// the result to the plan.
+/// Generated text in the output's arena, with the marks its parts carry.
+struct PlacedText<'alloc> {
+    /// The inserted content that opens the text.
+    first: &'alloc str,
+    text: &'alloc str,
+    marks: &'alloc [Mark],
+}
+
+/// Apply the layout and the template scope to the carrier and bind the result
+/// to the plan. What the texts repeat and stand for is located in the output
+/// by the inserted content itself, never by reading the output.
 fn emit_module(
     source: &str,
-    ops: &[EmitOp<'static>],
+    ops: &[LayoutOp],
     scope: Option<&ScopeReplacement>,
     plan: &ProjectionPlan,
     canonical_id: &str,
-) -> Result<ProjectionEmission, CheckingModuleRefusal> {
+) -> Result<(ProjectionEmission, Restatements, Constructs), CheckingModuleRefusal> {
     let allocator = Allocator::default();
     let mut output = EditRecorder::new(&allocator);
+    let mut placed = Vec::new();
     for op in ops {
-        emit_op(&mut output, op);
+        match op {
+            LayoutOp::Edit(op) => emit_op(&mut output, op),
+            LayoutOp::Insert { at, text } => {
+                let content = output.alloc_str(text.as_str());
+                output.prepend_ordered_allocated(*at, content);
+                placed.push(PlacedText {
+                    first: content,
+                    text: content,
+                    marks: text.marks(),
+                });
+            }
+            LayoutOp::Replace { range, text } => {
+                let content = output.alloc_str(text.as_str());
+                output.overwrite(range.start, range.end, "");
+                output.prepend_allocated(range.start, content);
+                placed.push(PlacedText {
+                    first: content,
+                    text: content,
+                    marks: text.marks(),
+                });
+            }
+        }
     }
     if let Some(scope) = scope {
+        let text = output.alloc_str(&scope.text);
+        let mut first = text;
         if scope.range.start == scope.range.end {
             // Nothing is removed at the anchor: the pieces are ordered
             // insertions there, each anchored piece standing at its
@@ -499,40 +558,129 @@ fn emit_module(
                 let start = anchor.content_offset as usize;
                 let end = start + anchor.length as usize;
                 if cursor < start {
-                    emit_op(
-                        &mut output,
-                        &insert(at, scope.text[cursor..start].to_string()),
-                    );
+                    output.prepend_ordered_allocated(at, &text[cursor..start]);
                 }
-                emit_op(
-                    &mut output,
-                    &EmitOp::InsertMapped {
-                        at: SourceByteOffset(at),
-                        text: EmitText::Owned(scope.text[start..end].to_string()),
-                        source_start: SourceByteOffset(anchor.source_pos),
-                        content_offset: GeneratedByteLen(0),
-                    },
-                );
+                output.prepend_mapped_allocated(at, anchor.source_pos, &text[start..end]);
                 cursor = end;
             }
-            if cursor < scope.text.len() {
-                emit_op(&mut output, &insert(at, scope.text[cursor..].to_string()));
+            if cursor < text.len() {
+                output.prepend_ordered_allocated(at, &text[cursor..]);
+            }
+            if let Some(anchor) = scope.anchors.first() {
+                first = match anchor.content_offset {
+                    0 => &text[..anchor.length as usize],
+                    lead => &text[..lead as usize],
+                };
             }
         } else {
-            output.overwrite_segmented(
+            output.overwrite_segmented_allocated(
                 scope.range.start,
                 scope.range.end,
-                &scope.text,
+                text,
                 &scope.anchors,
             );
         }
+        placed.push(PlacedText {
+            first,
+            text,
+            marks: &scope.marks,
+        });
     }
     let mut transform = CodeTransform::new(source, &allocator);
     output
         .apply(&mut transform)
         .map_err(CheckingModuleRefusal::Transform)?;
-    ProjectionEmission::from_plan(&transform, plan, canonical_id, Vec::new())
-        .map_err(CheckingModuleRefusal::Emission)
+    let (restatements, constructs) = meanings_in(&transform, &placed, source)?;
+    let emission = ProjectionEmission::from_plan(&transform, plan, canonical_id, Vec::new())
+        .map_err(CheckingModuleRefusal::Emission)?;
+    Ok((emission, restatements, constructs))
+}
+
+/// What the placed texts repeat and stand for, by range in the output.
+fn meanings_in<'alloc>(
+    transform: &CodeTransform<'alloc>,
+    placed: &[PlacedText<'alloc>],
+    source: &str,
+) -> Result<(Restatements, Constructs), CheckingModuleRefusal> {
+    let mut restatements = Restatements::default();
+    let mut constructs = Constructs::default();
+    let firsts: Vec<&str> = placed.iter().map(|placed| placed.first).collect();
+    for (placed, start) in placed
+        .iter()
+        .zip(transform.generated_content_starts(&firsts))
+    {
+        for mark in placed.marks {
+            let start = start.ok_or_else(|| CheckingModuleRefusal::FragmentInvariant {
+                family: ObligationFamily::Scaffold,
+                detail: "a generated declaration does not stand once in the module".to_string(),
+            })?;
+            match mark.meaning {
+                Meaning::Repeats(authored) => {
+                    let text = &placed.text[mark.start as usize..mark.end as usize];
+                    restatements.record(start + mark.start, text, authored, source);
+                }
+                Meaning::StandsFor(stands_for) => constructs.record(
+                    MappingSpan {
+                        start: start + mark.start,
+                        end: start + mark.end,
+                    },
+                    stands_for,
+                ),
+            }
+        }
+    }
+    Ok((restatements, constructs))
+}
+
+/// The syntax errors of a carrier's script blocks and `generic` attribute, in
+/// carrier offsets. Empty for a foreign artifact or other bytes than its own.
+#[must_use]
+pub fn script_syntax_errors(
+    source: &str,
+    artifact: &FrameworkParseArtifact,
+) -> Vec<RecoveredSyntaxDiagnostic> {
+    let Ok(parsed) = VueProjectionBackend.admitted_parse(source, artifact) else {
+        return Vec::new();
+    };
+    let (_, recovery) = script_recovery(source, artifact, parsed);
+    recovery.syntax_diagnostics().into_iter().cloned().collect()
+}
+
+/// The carrier's script blocks and what recovery makes of them.
+fn script_recovery<'s>(
+    source: &'s str,
+    artifact: &FrameworkParseArtifact,
+    parsed: &ParsedSfc,
+) -> (Vec<RecoveryBlock<'s>>, IncompleteProjectionState) {
+    let regions = artifact.script_regions();
+    let blocks: Vec<RecoveryBlock<'_>> = regions
+        .iter()
+        .filter_map(|region| {
+            let region_kind = match region.kind {
+                ScriptRegionKind::Module => ProjectionRegion::ModuleScope,
+                ScriptRegionKind::Instance => ProjectionRegion::InstanceScope,
+                _ => return None,
+            };
+            Some(RecoveryBlock {
+                region: region_kind,
+                content: source.get(region.span.start as usize..region.span.end as usize)?,
+                content_start: region.span.start,
+                // JavaScript, like TSX, admits JSX.
+                tsx: dialect_of(parsed) != CheckingDialect::Ts,
+            })
+        })
+        .collect();
+    let generic = parsed
+        .script_setup()
+        .and_then(|setup| setup.generic)
+        .and_then(|span| {
+            Some((
+                source.get(span.start as usize..span.end as usize)?,
+                span.start,
+            ))
+        });
+    let recovery = recover_script_regions(&blocks, generic);
+    (blocks, recovery)
 }
 
 /// Compose a carrier whose script blocks do not parse cleanly. The recovery
@@ -555,34 +703,7 @@ fn compose_recovered_script(
         .admitted_parse(source, artifact)
         .map_err(CheckingModuleRefusal::Script)?;
     let dialect = dialect_of(parsed);
-    let regions = artifact.script_regions();
-    let blocks: Vec<RecoveryBlock<'_>> = regions
-        .iter()
-        .filter_map(|region| {
-            let region_kind = match region.kind {
-                ScriptRegionKind::Module => ProjectionRegion::ModuleScope,
-                ScriptRegionKind::Instance => ProjectionRegion::InstanceScope,
-                _ => return None,
-            };
-            Some(RecoveryBlock {
-                region: region_kind,
-                content: source.get(region.span.start as usize..region.span.end as usize)?,
-                content_start: region.span.start,
-                // JavaScript, like TSX, admits JSX.
-                tsx: dialect != CheckingDialect::Ts,
-            })
-        })
-        .collect();
-    let generic = parsed
-        .script_setup()
-        .and_then(|setup| setup.generic)
-        .and_then(|span| {
-            Some((
-                source.get(span.start as usize..span.end as usize)?,
-                span.start,
-            ))
-        });
-    let recovery = recover_script_regions(&blocks, generic);
+    let (blocks, recovery) = script_recovery(source, artifact, parsed);
     if recovery.is_complete() {
         // The script owners refused what recovery finds clean: there is no
         // recovered text to check, so the refusal stands.
@@ -627,7 +748,9 @@ fn compose_recovered_script(
             }),
     );
     ops.extend(layout.gaps(source.len() as u32).into_iter().map(delete));
-    let emission = emit_module(source, &ops, None, &plan, canonical_id)?;
+    let ops: Vec<LayoutOp> = ops.into_iter().map(LayoutOp::from).collect();
+    let (emission, restatements, constructs) =
+        emit_module(source, &ops, None, &plan, canonical_id)?;
     let withheld = if parsed.template_ast().is_some() {
         vec![WithheldProduct {
             family: ObligationFamily::Scaffold,
@@ -645,6 +768,8 @@ fn compose_recovered_script(
         withheld,
         // A carrier with syntax errors publishes nothing.
         declarations: None,
+        restatements,
+        constructs,
     })
 }
 
@@ -1452,6 +1577,7 @@ struct ScopeReplacement {
     range: SourceRange,
     text: String,
     anchors: Vec<SegmentAnchor>,
+    marks: Vec<Mark>,
 }
 
 /// One statement's place in the lowered run.
@@ -1470,6 +1596,8 @@ pub(crate) struct LoweredScope {
     pieces: Vec<ScopePiece>,
     spans: Vec<ScopeSpan>,
     preludes: Vec<PreludeDeclaration>,
+    /// What the parts of the run stand for.
+    marks: Vec<Mark>,
     run_len: u32,
 }
 
@@ -1591,6 +1719,18 @@ pub(crate) fn lower_scope(
         for piece in &statement.fragment.pieces {
             match piece {
                 CheckingPiece::Synth(text) => lowered.push(text.clone(), None),
+                CheckingPiece::Named { text, names } => {
+                    let stands_for = match names {
+                        Named::Range(kind, range) => construct(*kind, *range),
+                        Named::Expression(kind, id) => {
+                            plan.expression(id).map_or(StandsFor::Unknown, |written| {
+                                construct(*kind, occurrence_range(source, written))
+                            })
+                        }
+                        Named::Unknown => StandsFor::Unknown,
+                    };
+                    lowered.push_for(text.clone(), stands_for);
+                }
                 CheckingPiece::Verbatim(range) => {
                     let text = source
                         .get(range.start as usize..range.end as usize)
@@ -1608,16 +1748,19 @@ pub(crate) fn lower_scope(
                         });
                     }
                     emitted.push(id);
-                    for (text, carrier) in qualified(source, plan, id, statement.family)? {
-                        lowered.push(text, carrier);
+                    for (text, origin) in qualified(source, plan, id, statement.family)? {
+                        lowered.push_qualified(text, origin);
                     }
                 }
                 CheckingPiece::Replay(id) => {
                     for (text, origin) in qualified(source, plan, id, statement.family)? {
-                        lowered.push(text, origin);
+                        lowered.push_qualified(text, origin);
                     }
                 }
             }
+        }
+        if let Some(stands_for) = statement_stands_for(source, plan, statement) {
+            lowered.stands_for_since(start, stands_for);
         }
         lowered.spans.push(ScopeSpan {
             start,
@@ -1641,6 +1784,79 @@ impl LoweredScope {
             self.pieces.push(ScopePiece { text, origin });
         }
     }
+
+    /// Scaffolding that stands for `stands_for`.
+    fn push_for(&mut self, text: String, stands_for: StandsFor) {
+        let start = self.run_len();
+        self.push(text, None);
+        self.stands_for_since(start, stands_for);
+    }
+
+    fn push_qualified(&mut self, text: String, origin: QualifiedOrigin) {
+        match origin {
+            QualifiedOrigin::Authored(origin) => self.push(text, Some(origin)),
+            QualifiedOrigin::Scaffold => self.push(text, None),
+            QualifiedOrigin::Key(name) => {
+                self.push_for(text, construct(ConstructKind::TemplateExpression, name));
+            }
+        }
+    }
+
+    fn stands_for_since(&mut self, start: u32, stands_for: StandsFor) {
+        let end = self.run_len();
+        if start < end {
+            self.marks.push(Mark::stands_for(start, end, stands_for));
+        }
+    }
+}
+
+/// What the scaffolding of one statement stands for where no narrower part
+/// says otherwise: its host, or nothing for the scope's own scaffolding.
+/// `None` when nothing is known of it.
+fn statement_stands_for(
+    source: &str,
+    plan: &ProjectionPlan,
+    statement: &ScopeStatement,
+) -> Option<StandsFor> {
+    match &statement.host {
+        Some(UseHost::Component(id)) => {
+            let used = plan.uses.iter().find(|used| used.id == *id)?;
+            let tag = plan.expression(&used.component_expression)?;
+            Some(construct(
+                ConstructKind::ComponentUse,
+                occurrence_range(source, tag),
+            ))
+        }
+        Some(UseHost::Element(id)) => {
+            let element = plan.element(id)?;
+            Some(construct(
+                ConstructKind::Element,
+                SourceRange {
+                    start: element.tag_start,
+                    end: element.tag_end,
+                },
+            ))
+        }
+        None => (statement.family == ObligationFamily::Scaffold).then_some(StandsFor::Helper),
+    }
+}
+
+/// The authored bytes of an admitted expression, without the whitespace
+/// around them.
+pub(super) fn occurrence_range(source: &str, occurrence: &ExpressionOccurrence) -> SourceRange {
+    let (start, end) = trim_span(source, occurrence.start, occurrence.end);
+    SourceRange { start, end }
+}
+
+/// What a piece of a qualified expression is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QualifiedOrigin {
+    Authored(PieceOrigin),
+    /// The read through the template context.
+    Scaffold,
+    /// The written-out key of the shorthand property at this range, and the
+    /// read through the template context.
+    Key(SourceRange),
 }
 
 /// The authored bytes an expression is emitted from: its range without
@@ -1663,7 +1879,7 @@ fn qualified(
     plan: &ProjectionPlan,
     id: &AdmittedExpressionId,
     family: ObligationFamily,
-) -> Result<Vec<(String, Option<PieceOrigin>)>, CheckingModuleRefusal> {
+) -> Result<Vec<(String, QualifiedOrigin)>, CheckingModuleRefusal> {
     let occurrence =
         plan.expression(id)
             .ok_or_else(|| CheckingModuleRefusal::FragmentInvariant {
@@ -1674,12 +1890,12 @@ fn qualified(
         // A generated spelling of an authored name stands at the name.
         let mut pieces = Vec::new();
         if !plan.context_references(id).is_empty() {
-            pieces.push((format!("{TEMPLATE_CONTEXT}."), None));
+            pieces.push((format!("{TEMPLATE_CONTEXT}."), QualifiedOrigin::Scaffold));
         }
         pieces.push((
             occurrence.spelling.trim().to_string(),
-            Some(PieceOrigin::Point(
-                trim_span(source, occurrence.start, occurrence.end).0,
+            QualifiedOrigin::Authored(PieceOrigin::Point(
+                occurrence_range(source, occurrence).start,
             )),
         ));
         return Ok(pieces);
@@ -1693,23 +1909,31 @@ fn qualified(
         if cursor < reference.start {
             pieces.push((
                 source[cursor as usize..reference.start as usize].to_string(),
-                Some(PieceOrigin::Exact(cursor)),
+                QualifiedOrigin::Authored(PieceOrigin::Exact(cursor)),
             ));
         }
         let name = &source[reference.start as usize..reference.end as usize];
-        let qualifier = if reference.shorthand {
-            format!("{name}: {TEMPLATE_CONTEXT}.")
+        pieces.push(if reference.shorthand {
+            (
+                format!("{name}: {TEMPLATE_CONTEXT}."),
+                QualifiedOrigin::Key(SourceRange {
+                    start: reference.start,
+                    end: reference.end,
+                }),
+            )
         } else {
-            format!("{TEMPLATE_CONTEXT}.")
-        };
-        pieces.push((qualifier, None));
-        pieces.push((name.to_string(), Some(PieceOrigin::Exact(reference.start))));
+            (format!("{TEMPLATE_CONTEXT}."), QualifiedOrigin::Scaffold)
+        });
+        pieces.push((
+            name.to_string(),
+            QualifiedOrigin::Authored(PieceOrigin::Exact(reference.start)),
+        ));
         cursor = reference.end;
     }
     if cursor < end {
         pieces.push((
             source[cursor as usize..end as usize].to_string(),
-            Some(PieceOrigin::Exact(cursor)),
+            QualifiedOrigin::Authored(PieceOrigin::Exact(cursor)),
         ));
     }
     Ok(pieces)
@@ -1756,7 +1980,28 @@ fn insert(at: u32, text: String) -> EmitOp<'static> {
     }
 }
 
-fn delete(range: SourceRange) -> EmitOp<'static> {
+/// One edit of the module layout.
+pub(super) enum LayoutOp {
+    Edit(EmitOp<'static>),
+    /// Generated text inserted at a carrier offset.
+    Insert {
+        at: u32,
+        text: GeneratedText,
+    },
+    /// Generated text in the place of removed carrier bytes.
+    Replace {
+        range: SourceRange,
+        text: GeneratedText,
+    },
+}
+
+impl From<EmitOp<'static>> for LayoutOp {
+    fn from(op: EmitOp<'static>) -> Self {
+        Self::Edit(op)
+    }
+}
+
+pub(super) fn delete(range: SourceRange) -> EmitOp<'static> {
     EmitOp::OverwriteSyntheticBoundary {
         source: byte_range(range),
         text: EmitText::Static(""),
@@ -1799,11 +2044,12 @@ fn module_layout(
     script: &ScriptProjectionFacts,
     public: &VuePublicConstructorContract,
     capture: &BinderCapturePlan,
-    fallbacks: &str,
+    fallbacks: &GeneratedText,
     template: &LoweredScope,
     extras: &PublicDeclarationExtras,
+    ranges: ComponentRanges,
     dialect: CheckingDialect,
-) -> Result<(Vec<EmitOp<'static>>, ScopeReplacement), CheckingModuleRefusal> {
+) -> Result<(Vec<LayoutOp>, ScopeReplacement), CheckingModuleRefusal> {
     let mut ops = public.normal_script_edits();
     let mut gaps = blocks.gaps(source.len() as u32);
     // A JavaScript module's helper declarations and where they go.
@@ -1814,7 +2060,7 @@ fn module_layout(
         .map(|block| block.start)
         .min();
     let pragma = script.module.file_pragma;
-    let declaration = public.declaration_over(SETUP_SCOPE, extras);
+    let declaration = public.checking_declaration(SETUP_SCOPE, extras, ranges);
     let scope = match (shape, blocks.setup, &script.setup, declaration) {
         (
             CarrierShape::ScriptSetup | CarrierShape::ScriptAndSetup,
@@ -1832,7 +2078,7 @@ fn module_layout(
                     SetupStatementKind::TypeDeclaration { name, export } => {
                         let hoisted = module_types.contains(name.as_str());
                         if let (false, Some(export)) = (hoisted, export) {
-                            ops.push(delete(*export));
+                            ops.push(delete(*export).into());
                         }
                         hoisted
                     }
@@ -1843,10 +2089,10 @@ fn module_layout(
                         .statements
                         .get(ordinal + 1)
                         .map_or(setup.end, |next| next.span.start);
-                    ops.push(EmitOp::MoveOriginal {
+                    ops.push(LayoutOp::Edit(EmitOp::MoveOriginal {
                         source: byte_range(with_line_end(source, statement.span, next)),
                         at: SourceByteOffset(setup.start),
-                    });
+                    }));
                 }
             }
             let exposed = public
@@ -1861,13 +2107,8 @@ fn module_layout(
             }
             preludes.sort_by_key(|prelude| prelude.key);
             preludes.dedup_by_key(|prelude| prelude.key);
-            let mut helpers = String::from("\n");
-            for prelude in &preludes {
-                helpers.push_str(prelude.text);
-            }
-            helpers.push_str(fallbacks);
             let mut module_scope = module_scope_in(
-                helpers,
+                &module_helpers(&preludes, fallbacks),
                 &declaration,
                 dialect,
                 helpers_at,
@@ -1879,18 +2120,34 @@ fn module_layout(
             } else {
                 ""
             };
-            module_scope.push_str(&format!(
-                "{asyncness}function {SETUP_SCOPE}{}() {{",
-                render_binder_list(&public.binder, BinderSite::Construct)
-            ));
-            ops.push(insert(setup.start, module_scope));
+            let start = module_scope.len();
+            module_scope.push_str(&format!("{asyncness}function {SETUP_SCOPE}"));
+            write_binder_list(
+                &public.binder,
+                BinderSite::Construct,
+                ranges.generic,
+                &mut module_scope,
+            );
+            module_scope.push_str("() {");
+            module_scope.stands_for_since(start, StandsFor::Helper);
+            ops.push(LayoutOp::Insert {
+                at: setup.start,
+                text: module_scope,
+            });
             let mut close = String::from("\n");
             if let Some(exposed) = &exposed {
                 if let Some(at) = exposed.bind_at {
-                    ops.push(insert(at, format!("const {EXPOSED_BINDING} = ")));
+                    let mut binding = GeneratedText::marked();
+                    binding.push_for(
+                        &format!("const {EXPOSED_BINDING} = "),
+                        public.expose.call.map_or(StandsFor::Unknown, |call| {
+                            construct(ConstructKind::Exposed, call)
+                        }),
+                    );
+                    ops.push(LayoutOp::Insert { at, text: binding });
                 }
-                ops.push(delete(exposed.callee));
-                ops.push(insert(exposed.callee.start, EXPOSED_VALUE.to_string()));
+                ops.push(delete(exposed.callee).into());
+                ops.push(insert(exposed.callee.start, EXPOSED_VALUE.to_string()).into());
                 close.push_str(&format!("return {};\n", exposed.returned));
             } else if extras.reads_setup_return {
                 close.push_str(ROOT_ARM_FALLBACK_RETURN);
@@ -1898,32 +2155,33 @@ fn module_layout(
             close.push_str(&format!("}}\nvoid {SETUP_SCOPE};\n"));
             // The template scope follows the setup statements, before the
             // exposed value is returned.
-            scope_at(&mut gaps, setup.end, template, "", &close)
+            scope_at(
+                &mut gaps,
+                setup.end,
+                template,
+                &GeneratedText::default(),
+                &close,
+            )
         }
         (_, _, _, declaration) => {
             let at = blocks
                 .normal
                 .map_or(source.len() as u32, |normal| normal.end);
-            let mut helpers = String::from("\n");
             let mut preludes = template.preludes.clone();
             if public.uses_foreign_constructor() {
                 preludes.push(FOREIGN_COMPONENT_PRELUDE);
             }
             preludes.sort_by_key(|prelude| prelude.key);
             preludes.dedup_by_key(|prelude| prelude.key);
-            for prelude in preludes {
-                helpers.push_str(prelude.text);
-            }
-            helpers.push_str(fallbacks);
             let mut module_scope = module_scope_in(
-                helpers,
-                declaration.as_deref().unwrap_or_default(),
+                &module_helpers(&preludes, fallbacks),
+                &declaration.unwrap_or_default(),
                 dialect,
                 helpers_at,
                 pragma,
                 &mut hoisted,
             )?;
-            module_scope.push_str(&format!("function {SETUP_SCOPE}() {{\n"));
+            module_scope.push_for(&format!("function {SETUP_SCOPE}() {{\n"), StandsFor::Helper);
             let fallback = if extras.reads_setup_return {
                 ROOT_ARM_FALLBACK_RETURN
             } else {
@@ -1943,20 +2201,16 @@ fn module_layout(
     for gap in gaps {
         match hoisted.take() {
             Some((first, text)) if gap.end == first => {
-                ops.push(EmitOp::OverwriteSyntheticBoundary {
-                    source: byte_range(gap),
-                    text: EmitText::Owned(text),
-                    anchor: None,
-                });
+                ops.push(LayoutOp::Replace { range: gap, text });
             }
             other => {
                 hoisted = other;
-                ops.push(delete(gap));
+                ops.push(delete(gap).into());
             }
         }
     }
     if let Some((first, text)) = hoisted {
-        ops.insert(0, insert(first, text));
+        ops.insert(0, LayoutOp::Insert { at: first, text });
     }
     Ok((ops, scope))
 }
@@ -1972,10 +2226,10 @@ fn scope_at(
     gaps: &mut Vec<SourceRange>,
     at: u32,
     template: &LoweredScope,
-    before: &str,
+    before: &GeneratedText,
     after: &str,
 ) -> ScopeReplacement {
-    let (text, anchors) = template.segmented(before, after);
+    let (text, anchors) = template.segmented(before.as_str(), after);
     let index = gaps
         .iter()
         .position(|gap| gap.start == at)
@@ -1988,7 +2242,24 @@ fn scope_at(
         range,
         text,
         anchors,
+        marks: before
+            .marks()
+            .iter()
+            .copied()
+            .chain(template.marks.iter().map(|mark| mark.shifted(before.len())))
+            .collect(),
     }
+}
+
+/// The preludes, then the global component fallbacks.
+fn module_helpers(preludes: &[PreludeDeclaration], fallbacks: &GeneratedText) -> GeneratedText {
+    let mut helpers = GeneratedText::marked();
+    helpers.push_str("\n");
+    for prelude in preludes {
+        helpers.push_for(prelude.text, StandsFor::Helper);
+    }
+    helpers.push(fallbacks);
+    helpers
 }
 
 /// The module-scope text: the helper declarations, then the public
@@ -1998,37 +2269,37 @@ fn scope_at(
 /// script whose Options tail calls them; the public declaration stays in
 /// place.
 fn module_scope_in(
-    helpers: String,
-    declaration: &str,
+    helpers: &GeneratedText,
+    declaration: &GeneratedText,
     dialect: CheckingDialect,
     helpers_at: Option<u32>,
     pragma: Option<FilePragma>,
-    hoisted: &mut Option<(u32, String)>,
-) -> Result<String, CheckingModuleRefusal> {
-    if !dialect.is_javascript() {
-        return Ok(helpers + declaration);
-    }
-    let Some(at) = helpers_at else {
-        return declarations_in(helpers + declaration, dialect);
+    hoisted: &mut Option<(u32, GeneratedText)>,
+) -> Result<GeneratedText, CheckingModuleRefusal> {
+    let mut text = GeneratedText::marked();
+    let Some(at) = helpers_at.filter(|_| dialect.is_javascript()) else {
+        text.push(helpers);
+        text.push(declaration);
+        return declarations_in(text, dialect);
     };
     // The module opens with the scripts' file pragma, where TypeScript (and
     // vue-tsc) read it.
-    let mut helpers = format!(
-        "{}{}",
-        pragma.map_or("", FilePragma::line),
-        declarations_in(helpers, dialect)?
-    );
-    helpers.push('\n');
-    *hoisted = Some((at, helpers));
-    declarations_in(format!("\n{declaration}"), dialect)
+    let mut ahead = GeneratedText::marked();
+    ahead.push_str(pragma.map_or("", FilePragma::line));
+    ahead.push(&declarations_in(helpers.clone(), dialect)?);
+    ahead.push_str("\n");
+    *hoisted = Some((at, ahead));
+    text.push_str("\n");
+    text.push(declaration);
+    declarations_in(text, dialect)
 }
 
 /// Module-scope declarations in the module's dialect: a JavaScript module
 /// carries their JavaScript form.
 fn declarations_in(
-    text: String,
+    text: GeneratedText,
     dialect: CheckingDialect,
-) -> Result<String, CheckingModuleRefusal> {
+) -> Result<GeneratedText, CheckingModuleRefusal> {
     if !dialect.is_javascript() {
         return Ok(text);
     }

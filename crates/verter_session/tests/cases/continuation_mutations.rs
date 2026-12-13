@@ -30,6 +30,7 @@ fn analysis_with_props(prop_names: &[&str]) -> ScriptAnalysisSnapshot {
         binding_name: None,
         model_name: None,
         has_inherit_attrs_false: false,
+        component_name: None,
         prop_fields: prop_names
             .iter()
             .enumerate()

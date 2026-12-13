@@ -65,7 +65,7 @@ pub(crate) const MACRO_NAMES: [&str; 7] = [
 ];
 
 /// Half-open byte range.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SourceRange {
     /// Start byte.
     pub start: u32,
@@ -197,6 +197,10 @@ pub struct ModuleScopeProjection {
     pub named_exports: Vec<String>,
     /// Normal-script top-level bindings in source order.
     pub normal_script_bindings: Vec<String>,
+    /// Where each top-level value is declared: the normal script's, then the
+    /// setup block's, which shadow them. A name declared only as a type is not
+    /// here: it shadows no value.
+    pub declared_values: Vec<(String, SourceRange)>,
     /// The file pragma the script blocks open with, the later one winning.
     pub file_pragma: Option<FilePragma>,
 }
@@ -271,6 +275,8 @@ fn file_pragma(text: &str) -> Option<FilePragma> {
 pub struct UniversalBinderParam {
     /// Parameter name.
     pub name: String,
+    /// The whole parameter.
+    pub span: SourceRange,
     /// Constraint range.
     pub constraint: Option<SourceRange>,
     /// Default range.
@@ -369,6 +375,27 @@ fn root_bindings(scoping: &Scoping) -> Vec<String> {
     named.into_iter().map(|(_, name)| name).collect()
 }
 
+/// Where the values of the root scope are declared, in source order.
+fn declared_values(scoping: &Scoping, base: u32) -> Vec<(String, SourceRange)> {
+    let mut named: Vec<(String, SourceRange)> = scoping
+        .get_bindings(scoping.root_scope_id())
+        .iter()
+        .filter(|(_, &id)| holds_value(scoping.symbol_flags(id)))
+        .map(|(name, &id)| {
+            // A type of the same name may be declared before the value.
+            let declarations = scoping.symbol_redeclarations(id).iter();
+            let value = declarations
+                .filter(|declared| holds_value(declared.flags))
+                .map(|declared| declared.span)
+                .next();
+            let span = value.unwrap_or_else(|| scoping.symbol_span(id));
+            (name.as_str().to_string(), range(span, base))
+        })
+        .collect();
+    named.sort_by_key(|(_, span)| span.start);
+    named
+}
+
 /// A symbol occupying only the type space (no runtime value), so it cannot
 /// shadow a runtime macro call. Classes/enums occupy both spaces and stay
 /// eligible to shadow.
@@ -376,6 +403,11 @@ const PURE_TYPE_SPACE: SymbolFlags = SymbolFlags::Interface
     .union(SymbolFlags::TypeAlias)
     .union(SymbolFlags::TypeParameter)
     .union(SymbolFlags::TypeImport);
+
+/// Whether a symbol or one of its declarations is more than a type.
+fn holds_value(flags: SymbolFlags) -> bool {
+    !flags.intersects(PURE_TYPE_SPACE) || flags.intersects(SymbolFlags::Value | SymbolFlags::Import)
+}
 
 /// Root-scope names bound to a runtime value, for macro-shadow checks. A
 /// type-only declaration (`interface`, `type`, `import type`) of the same
@@ -385,11 +417,7 @@ pub(crate) fn value_bindings(scoping: &Scoping) -> FxHashSet<String> {
     scoping
         .get_bindings(scoping.root_scope_id())
         .iter()
-        .filter(|(_, &id)| {
-            let flags = scoping.symbol_flags(id);
-            !(flags.intersects(PURE_TYPE_SPACE)
-                && !flags.intersects(SymbolFlags::Value | SymbolFlags::Import))
-        })
+        .filter(|(_, &id)| holds_value(scoping.symbol_flags(id)))
         .map(|(name, _)| name.as_str().to_string())
         .collect()
 }
@@ -513,6 +541,7 @@ pub(super) fn binder_product_from(
             .iter()
             .map(|param| UniversalBinderParam {
                 name: String::from_utf8_lossy(param.name(bytes)).into_owned(),
+                span: span(param.span),
                 constraint: param.constraint_span.map(span),
                 default: param.default_span.map(span),
             })
@@ -587,6 +616,9 @@ fn project_normal(
     .semantic;
     let scoping = semantic.scoping();
     module.normal_script_bindings = root_bindings(scoping);
+    module
+        .declared_values
+        .extend(declared_values(scoping, block.content_start));
     // Keep the companion's import atoms alive while the setup pass registers
     // its imports with the same Vue alias authority.
     setup
@@ -667,6 +699,9 @@ fn project_setup(
         SemanticBuilder::new().build(program)
     })
     .semantic;
+    module
+        .declared_values
+        .extend(declared_values(semantic.scoping(), block.content_start));
     let module_bound: FxHashSet<&str> = normal_value_bindings.iter().map(String::as_str).collect();
     let vue_macro_imports = vue_runtime_macro_imports(program);
     let parser_ctx = ScriptParseContext::new(0, block.content.as_bytes());

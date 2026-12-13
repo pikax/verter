@@ -4534,6 +4534,7 @@ fn build_script_snapshot(
         nested_macro_calls: Vec::new(),
         is_typescript: snapshot.is_typescript,
         declaration_entries: Vec::new(),
+        exported_bindings: Vec::new(),
     }
 }
 

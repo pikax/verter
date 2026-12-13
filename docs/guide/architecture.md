@@ -85,6 +85,7 @@ flowchart LR
 | `crates/verter_diagnostics/` | Diagnostic engine: 22+ lint rules, visitor, DiagnosticSet                |
 | `crates/verter_actions/`     | Code actions engine: quick fixes, refactoring                            |
 | `crates/verter_lsp/`         | Rust LSP server binary (stdio)                                           |
+| `crates/verter_embed/`       | Verter as a Rust library: component analysis over caller-supplied files  |
 | `crates/verter_ffi/`         | FFI types for NAPI/WASM boundaries                                       |
 | `crates/verter_napi/`        | Native Node.js bindings (NAPI-RS)                                        |
 | `crates/verter_wasm/`        | WASM bindings (wasm-bindgen)                                             |

@@ -9,6 +9,7 @@ use crate::changes::{ChangeResult, WorkspaceChange};
 use crate::engine::Engine;
 use crate::path_matches_prefix;
 use crate::project_graph::{ProjectGraph, VfsProjectConfig};
+use crate::supplied_files::SuppliedFiles;
 use crate::types::{ExactResolution, ExactResolutionResult};
 
 thread_local! {
@@ -197,10 +198,15 @@ pub struct MemoryOptions {
     pub default_resolve_extensions: Option<Vec<String>>,
 }
 
-/// Memory-only workspace. All files must be injected — no disk fallback.
-/// Used by playground, WASM, and tests.
+/// Memory-only workspace: it never touches the disk. Its files are the
+/// injected ones and, when built with [`MemoryWorkspace::with_supplied_files`],
+/// the ones that source answers for.
+/// Used by playground, WASM, embedders and tests.
 pub struct MemoryWorkspace {
     pub(crate) engine: Engine,
+    /// Files answered on demand by the owner of the workspace, below the
+    /// overlay and the injected snapshot.
+    supplied: Option<Arc<SuppliedFiles>>,
     /// Registered VFS audit sinks (optional capture).
     pub(crate) sinks: crate::audit_sink::VfsAuditSinks,
 }
@@ -247,8 +253,29 @@ impl MemoryWorkspace {
         }
         Self {
             engine,
+            supplied: None,
             sinks: crate::audit_sink::VfsAuditSinks::default(),
         }
+    }
+
+    /// Answer every read that neither the overlay nor an injected file
+    /// satisfies from `files`. Such a file is read, probed and resolved like
+    /// an injected one, but is not listed by [`WorkspaceRead::walk`] or
+    /// [`WorkspaceRead::read_dir`]: the source answers for paths, it does not
+    /// enumerate them.
+    ///
+    /// [`WorkspaceRead::walk`]: crate::traits::WorkspaceRead::walk
+    /// [`WorkspaceRead::read_dir`]: crate::traits::WorkspaceRead::read_dir
+    #[must_use]
+    pub fn with_supplied_files(mut self, files: Arc<SuppliedFiles>) -> Self {
+        self.supplied = Some(files);
+        self
+    }
+
+    /// The content of a file no overlay covers.
+    fn closed_file(&self, canonical_id: &str) -> Option<Arc<str>> {
+        let injected = self.engine.snapshot.read().read(canonical_id);
+        injected.or_else(|| self.supplied.as_ref()?.read(canonical_id))
     }
 
     /// Inject a file into the snapshot.
@@ -353,8 +380,8 @@ impl MemoryWorkspace {
             );
             return Some(content);
         }
-        // 2. Check snapshot (no disk fallback in memory mode)
-        let content = self.engine.snapshot.read().read(canonical_id);
+        // 2. Check the injected and supplied files (no disk fallback)
+        let content = self.closed_file(canonical_id);
         match content.as_ref() {
             Some(content) => {
                 set_last_read_file_trace_detail::<M>(canonical_id, "layer=snapshot cache=hit");
@@ -396,6 +423,10 @@ impl crate::traits::WorkspaceRead for MemoryWorkspace {
     fn file_exists(&self, canonical_id: &str) -> bool {
         self.engine.overlay.read().has_overlay(canonical_id)
             || self.engine.snapshot.read().contains(canonical_id)
+            || self
+                .supplied
+                .as_ref()
+                .is_some_and(|files| files.read(canonical_id).is_some())
     }
 
     fn probe_path(&self, canonical_id: &str) -> verter_session_query::resolution::PathProbe {
@@ -422,11 +453,12 @@ impl crate::traits::WorkspaceRead for MemoryWorkspace {
     }
 
     fn realpath(&self, canonical_id: &str) -> Option<String> {
-        if self.file_exists(canonical_id) {
-            Some(canonical_id.to_string())
-        } else {
-            None
+        if self.engine.overlay.read().has_overlay(canonical_id)
+            || self.engine.snapshot.read().contains(canonical_id)
+        {
+            return Some(canonical_id.to_string());
         }
+        self.supplied.as_ref()?.real_path(canonical_id)
     }
 
     fn read_package_manifest(&self, canonical_id: &str) -> Option<crate::types::PackageManifest> {
@@ -457,12 +489,8 @@ impl crate::traits::WorkspaceRead for MemoryWorkspace {
                 ))
             },
             |manifest_path, _key| {
-                let source = self
-                    .engine
-                    .overlay
-                    .read()
-                    .get(manifest_path)
-                    .or_else(|| self.engine.snapshot.read().read(manifest_path));
+                let open = self.engine.overlay.read().get(manifest_path);
+                let source = open.or_else(|| self.closed_file(manifest_path));
                 Ok((
                     source.is_some(),
                     source.as_ref().map_or(0, |source| source.len() as u64),

@@ -2731,6 +2731,7 @@ fn test_component_prop_completions_from_macros() {
                 binding_name: None,
                 model_name: None,
                 has_inherit_attrs_false: false,
+                component_name: None,
                 prop_fields: vec![
                     verter_session_query::analysis::types::AnalyzedPropField {
                         name: "foo".to_string(),
@@ -2781,6 +2782,7 @@ fn test_component_prop_completions_from_macros() {
                 binding_name: None,
                 model_name: None,
                 has_inherit_attrs_false: false,
+                component_name: None,
                 prop_fields: vec![],
                 emit_fields: vec![verter_session_query::analysis::types::AnalyzedEmitField {
                     name: "custom".to_string(),
@@ -3340,6 +3342,7 @@ fn d5_child_with_slots(
         binding_name: None,
         model_name: None,
         has_inherit_attrs_false: false,
+        component_name: None,
         prop_fields: vec![],
         emit_fields: vec![],
         slot_fields: fields,

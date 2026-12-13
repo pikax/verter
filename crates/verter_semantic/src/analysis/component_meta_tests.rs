@@ -136,6 +136,7 @@ fn make_define_props(fields: Vec<AnalyzedPropField>) -> AnalyzedMacro {
         binding_name: None,
         model_name: None,
         has_inherit_attrs_false: false,
+        component_name: None,
         prop_fields: fields,
         emit_fields: Vec::new(),
         slot_fields: Vec::new(),
@@ -4396,6 +4397,7 @@ fn inherit_attrs_false_flag_is_set() {
         edit_anchors: Default::default(),
         kind: AnalyzedMacroKind::DefineOptions,
         has_inherit_attrs_false: true,
+        component_name: None,
         ..make_define_props(vec![])
     }];
 

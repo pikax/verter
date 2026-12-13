@@ -37,8 +37,6 @@ verter_compiler/src/svelte/runtime/expr.rs template_chunk_root_kind_of
 verter_compiler/src/svelte/runtime/expr_emit.rs collect
 verter_compiler/src/svelte/runtime/expr_rewrite/plan_lvalue.rs classify_typescript_lvalue_expression
 verter_compiler/src/svelte/runtime/instance_items.rs init_is_literal_only
-verter_compiler/src/svelte/runtime/legacy_reactive.rs collect_bound_target_names
-verter_compiler/src/svelte/runtime/legacy_reactive.rs collect_maybe_default_target_names
 verter_compiler/src/svelte/runtime/legacy_reactive.rs record_assignment_target
 verter_compiler/src/svelte/runtime/legacy_reactive.rs record_maybe_default_target
 verter_compiler/src/svelte/runtime/legacy_reactive.rs scan_member_chain

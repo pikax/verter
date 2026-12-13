@@ -115,7 +115,7 @@ pub(super) fn process_v_model<'alloc>(
             (
                 camel_arg.clone(),
                 format!("onUpdate:{}", camel_arg),
-                format!("{}Modifiers", camel_arg),
+                verter_macro_dto::model_modifiers_prop_name(&camel_arg),
             )
         }
     } else {

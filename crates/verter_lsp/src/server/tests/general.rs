@@ -349,6 +349,7 @@ fn collect_imported_carrier_priority_ids_keeps_only_resolved_vue_imports() {
         nested_macro_calls: Vec::new(),
         is_typescript: false,
         declaration_entries: Vec::new(),
+        exported_bindings: Vec::new(),
         style_vbind_roots: Vec::new(),
     };
 

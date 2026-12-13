@@ -181,6 +181,17 @@ export const PROVIDER_LIVE_SELECTORS = Object.freeze([
     example: "cases::svelte_typecheck_gate::projected_runes_props_fixture_type_checks_clean",
     label: "tsgo-backed Svelte projection typecheck gate",
   },
+  {
+    // These cases also run the classic compiler. They stay in the lane that
+    // pull requests run, whose install provides both.
+    lane: "tsgo",
+    package: "verter_embed",
+    testTarget: "main",
+    kind: "prefix",
+    value: "cases::live::",
+    example: "cases::live::type_host::a_classic_compiler_answers_in_the_files_as_written",
+    label: "embedding library over the installed TypeScript compilers",
+  },
 ]);
 
 function escapeNextestRegex(value) {

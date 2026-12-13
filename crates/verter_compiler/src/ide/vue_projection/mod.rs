@@ -3,6 +3,7 @@
 //! Vue IDE routing stays on [`super::script`] until atomic activation.
 
 pub mod attribute_operations;
+pub mod authored_roles;
 pub mod binder_capture;
 pub mod binding_views;
 pub mod component_resolution;
@@ -12,12 +13,14 @@ pub mod generic_interop;
 pub mod options_api;
 pub mod props;
 pub mod public_constructor;
+pub mod restatements;
 pub mod script_setup;
 
 // The checking module and the template context it reads.
 pub mod checking_fragment;
 pub mod checking_module;
 pub(crate) mod composed_product;
+pub(crate) mod generated_text;
 pub(crate) mod js_dialect;
 pub mod template_context;
 
@@ -49,6 +52,8 @@ pub mod style_vbind;
 #[cfg(test)]
 mod attribute_operations_tests;
 #[cfg(test)]
+mod authored_roles_tests;
+#[cfg(test)]
 mod binder_capture_tests;
 #[cfg(test)]
 mod binding_views_tests;
@@ -66,6 +71,8 @@ mod options_api_tests;
 mod props_tests;
 #[cfg(test)]
 mod public_constructor_tests;
+#[cfg(test)]
+mod restatements_tests;
 #[cfg(test)]
 mod script_setup_tests;
 

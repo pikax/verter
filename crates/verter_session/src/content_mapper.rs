@@ -389,6 +389,61 @@ impl ContentMapper {
         CarrierAnswer::Span(hull)
     }
 
+    /// The authored text a projected range stands for, scaffolding aside.
+    ///
+    /// Scaffolding the range covers has no authored position of its own, so
+    /// the answer runs from where the range's first authored region maps to
+    /// where its last one ends, as vue-tsc maps a diagnostic's start and end:
+    /// `__VerterCtx.msg` lands on `msg`, and `__VerterCtx.a + __VerterCtx.b`
+    /// on `a + b`. Part of a rewritten region answers for the whole region,
+    /// its only correspondence. A range of scaffolding alone keeps
+    /// [`Self::to_carrier`]'s refusal.
+    #[must_use]
+    pub fn to_authored(&self, projected: MappingSpan) -> CarrierAnswer {
+        let refused = self.to_carrier(projected);
+        if refused != CarrierAnswer::Refused(Refusal::NoCarrierPreimage) {
+            return refused;
+        }
+        let product = &self.product;
+        let mut first = None;
+        let mut last = None;
+        let mut at = projected.start;
+        while at < projected.end {
+            let Some(region) = product.projected_at(at) else {
+                break;
+            };
+            let end = region.generated.end.min(projected.end);
+            if region.class != ProjectedClass::Synthesized {
+                let piece = (MappingSpan { start: at, end }, region.generated);
+                first = first.or(Some(piece));
+                last = Some(piece);
+            }
+            at = end;
+        }
+        let bounds = |(piece, whole): (MappingSpan, MappingSpan)| {
+            let answer = match self.to_carrier(piece) {
+                CarrierAnswer::Refused(_) => self.to_carrier(whole),
+                answer => answer,
+            };
+            match answer {
+                CarrierAnswer::Point(point) => Some((point, point)),
+                CarrierAnswer::Span(authored) => Some((authored.start, authored.end)),
+                CarrierAnswer::Refused(_) => None,
+            }
+        };
+        let (Some((start, first_end)), Some((_, last_end))) =
+            (first.and_then(bounds), last.and_then(bounds))
+        else {
+            return refused;
+        };
+        let end = first_end.max(last_end);
+        if end == start {
+            CarrierAnswer::Point(start)
+        } else {
+            CarrierAnswer::Span(MappingSpan { start, end })
+        }
+    }
+
     /// Answer a carrier position with EVERY projection derived from it, in
     /// ascending projected order.
     ///

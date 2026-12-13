@@ -73,6 +73,14 @@ fn from_root_and_pattern_strips_leading_slash() {
     );
 }
 
+#[test]
+fn from_root_and_pattern_covers_a_file_system_root() {
+    for (root, inside) in [("/", "/app/src/App.vue"), ("d:/", "d:/app/src/App.vue")] {
+        let g = NormalizedGlob::from_root_and_pattern(&CanonicalPath::new(root), "**/*");
+        assert!(g.matches(&CanonicalPath::new(inside)), "{}", g.as_str());
+    }
+}
+
 // ── Matching ──
 
 #[test]

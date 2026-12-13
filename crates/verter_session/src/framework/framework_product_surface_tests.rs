@@ -1061,6 +1061,7 @@ fn refusal_coverage(surface: &UnsupportedSvelteRuntimeSurface) -> RefusalCoverag
         | S::InstanceScriptItem { .. }
         | S::MagicIdentifier { .. }
         | S::ParagraphAutoclose { .. }
+        | S::NestingTooDeep { .. }
         | S::ConstFoldThrow { .. }
         | S::StoreScopedSubscription { .. }
         | S::ExpressionFactRecovery { .. }

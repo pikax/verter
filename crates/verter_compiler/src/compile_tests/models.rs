@@ -159,6 +159,30 @@ const val = ref('')
     );
 }
 
+/// The default model and the one called `model` keep their modifiers apart, on
+/// both sides: what a component declares is what its parent passes.
+#[test]
+fn the_modifiers_of_two_models_are_two_props() {
+    let result = compile_sfc(
+        r#"<template><MyComp v-model.trim="a" v-model:model.number="b" /></template>
+<script setup>
+import MyComp from './MyComp.vue'
+const a = defineModel()
+const b = defineModel('model')
+</script>"#,
+    );
+    let passed = &result.template.as_ref().expect("template block").code;
+    let declared = &result.script.as_ref().expect("script block").code;
+    for (code, expected) in [
+        (passed, "modelModifiers: { trim: true }"),
+        (passed, "modelModifiers$: { number: true }"),
+        (declared, "modelModifiers: {"),
+        (declared, "modelModifiers$"),
+    ] {
+        assert!(code.contains(expected), "{expected}\n{code}");
+    }
+}
+
 #[test]
 pub(super) fn v_model_named_on_component() {
     let result = compile_sfc(

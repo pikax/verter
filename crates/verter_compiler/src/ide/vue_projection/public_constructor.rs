@@ -82,13 +82,16 @@ use oxc_syntax::symbol::SymbolId;
 use rustc_hash::{FxHashMap, FxHashSet};
 use verter_macro_dto::{model_modifiers_prop_name, model_modifiers_record, TscSpliceText};
 use verter_parser::oxc_parse::Parser;
-use verter_span::{SourceByteOffset, SourceByteRange};
+use verter_span::SourceByteOffset;
 
+use super::checking_module::{delete, LayoutOp};
+use super::generated_text::{construct, GeneratedText, Mark};
 use super::generic_interop::ForeignComponentContractAdapter;
 use super::script_setup::{
     binder_product_from, grammar_of, macro_positions, project_script_pair, range, value_bindings,
     vue_runtime_macro_imports, MacroContext, ScriptBlockInput, SetupProjectionRefusal, SourceRange,
 };
+use crate::ide::constructs::{ConstructKind, StandsFor};
 use crate::ide::template::emit::{EmitOp, EmitText};
 use crate::tsc::script::render_model_modifiers_member;
 use crate::utils::oxc::vue::{
@@ -157,6 +160,22 @@ struct NormalDefaultProjection {
     specifier: Option<DefaultSpecifierProjection>,
 }
 
+impl NormalDefaultProjection {
+    /// The authored default export: its statement, or the name an export list
+    /// gives it.
+    fn range(&self) -> SourceRange {
+        match &self.specifier {
+            None => SourceRange {
+                start: self.prefix.start,
+                end: self.end,
+            },
+            Some(DefaultSpecifierProjection::Local { value }) => value.0,
+            Some(DefaultSpecifierProjection::Reexport { imported, .. }) => imported.0,
+            Some(DefaultSpecifierProjection::Namespace { .. }) => self.prefix,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum DefaultSpecifierProjection {
     Local {
@@ -206,10 +225,8 @@ pub const MODEL_REQUIRED: &str = "__VerterModelRequired";
 pub const MODEL_OPTIONS: &str = "__VerterModelOptions";
 /// Props with defaulted keys made omissible for the external argument.
 pub const PROPS_WITH_DEFAULTS: &str = "__VerterPropsWithDefaults";
-/// The emits options of a `defineEmits` type argument.
-pub const TYPE_EMITS_TO_OPTIONS: &str = "__VerterTypeEmitsToOptions";
 
-/// The declarations behind [`TYPE_EMITS_TO_OPTIONS`]: Vue's own conversion of
+/// The declarations behind `__VerterTypeEmitsToOptions`: Vue's own conversion of
 /// a type argument (call signatures or named tuples) into emits options, the
 /// one `defineComponent` applies to `__typeEmits`. Vue 3.5 declares that
 /// conversion without exporting it, so the declaration carries its own copy
@@ -241,6 +258,8 @@ pub enum ConstructorSource {
 pub struct PublicBinderParam {
     /// Parameter name.
     pub name: String,
+    /// The whole parameter, in the `generic` attribute value.
+    pub span: SourceRange,
     /// Authored `const` modifier.
     pub is_const: bool,
     /// Constraint text.
@@ -287,6 +306,8 @@ pub enum DeclaredSurface {
     RuntimeNames {
         /// Names in authored order.
         names: Vec<String>,
+        /// The range of each name in the carrier.
+        ranges: Vec<SourceRange>,
     },
     /// `define*({ ... })` or another runtime value.
     RuntimeOptions {
@@ -304,6 +325,8 @@ pub struct PublicModel {
     pub name: String,
     /// Authored value type text; `None` is Vue's open `any`.
     pub value_type: Option<String>,
+    /// Range of the authored value type in the carrier.
+    pub value_type_range: Option<SourceRange>,
     /// The type of Vue's modifiers prop, over the authored modifier key
     /// type when one is supplied.
     pub modifiers_type: TscSpliceText,
@@ -314,6 +337,23 @@ pub struct PublicModel {
     pub required: PropsRequirement,
     /// Call range in the carrier.
     pub call: SourceRange,
+}
+
+impl PublicModel {
+    /// The member `name: type` of the model, optional when `optional`.
+    fn write_member(&self, optional: bool, out: &mut GeneratedText) {
+        out.restate(&quote(&self.name), self.call);
+        out.push_str(if optional { "?: " } else { ": " });
+        self.write_value_type(out);
+    }
+
+    fn write_value_type(&self, out: &mut GeneratedText) {
+        match (&self.value_type, self.value_type_range) {
+            (Some(text), Some(source)) => out.restate(text, source),
+            (Some(text), None) => out.push_str(text),
+            (None, _) => out.push_str("any"),
+        }
+    }
 }
 
 /// The `withDefaults` defaults of a type-declared `defineProps`.
@@ -333,8 +373,38 @@ pub struct PropsDefaults {
 struct HoistedValue {
     name: String,
     text: String,
+    /// The authored parts of `text`.
+    authored: Vec<Mark>,
+    /// The macro the value is an argument of.
+    stands_for: StandsFor,
     /// Names a binder parameter: rendered as a function over the binder.
     generic: bool,
+}
+
+/// Where the macros that declare one surface each are called, in the carrier.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct MacroCalls {
+    props: Option<SourceRange>,
+    emits: Option<SourceRange>,
+    slots: Option<SourceRange>,
+}
+
+/// A setup constant with a literal value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LiteralConst {
+    /// The declared name, in the carrier.
+    name: SourceRange,
+    /// The declaration.
+    text: String,
+}
+
+/// The carrier ranges a marked declaration names beside the macros' own.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ComponentRanges {
+    /// The whole component.
+    pub(crate) component: SourceRange,
+    /// Where the `generic` attribute value starts.
+    pub(crate) generic: u32,
 }
 
 /// One exposed member.
@@ -380,6 +450,20 @@ pub enum PublicSurface {
     Slots,
     /// Exposed members.
     Expose,
+}
+
+impl PublicSurface {
+    /// What a declaration of this surface stands for when `call` declares it.
+    fn construct(self, call: SourceRange) -> StandsFor {
+        let kind = match self {
+            Self::Props => ConstructKind::Props,
+            Self::Events => ConstructKind::Emits,
+            Self::Models => ConstructKind::Model,
+            Self::Slots => ConstructKind::Slots,
+            Self::Expose => ConstructKind::Exposed,
+        };
+        construct(kind, call)
+    }
 }
 
 /// Origin of one public instance member.
@@ -454,6 +538,10 @@ pub struct VuePublicConstructorContract {
     pub models: Vec<PublicModel>,
     /// `defineSlots` type text.
     pub slots: Option<String>,
+    /// Range of the `defineSlots` type in the carrier.
+    slots_range: Option<SourceRange>,
+    /// The `defineProps`, `defineEmits` and `defineSlots` calls.
+    calls: MacroCalls,
     /// Exposed surface.
     pub expose: ExposeSurface,
     /// Static options.
@@ -465,7 +553,7 @@ pub struct VuePublicConstructorContract {
     binder_dependent: Vec<PublicSurface>,
     /// Setup literal-constant declarations a hoisted value references, in
     /// source order; rendered at module scope ahead of the hoisted values.
-    hoisted_consts: Vec<String>,
+    hoisted_consts: Vec<LiteralConst>,
     hoisted: Vec<HoistedValue>,
     /// Setup statements (imports excluded, `export` modifiers dropped) in
     /// source order: the expose provider's body.
@@ -522,164 +610,216 @@ impl VuePublicConstructorContract {
                 self.render(
                     ExposeProvider::Rendered,
                     &PublicDeclarationExtras::default(),
+                    ComponentRanges::default(),
+                    GeneratedText::unmarked(),
                 )
+                .into_string()
             },
         )
     }
 
     /// The declared caller surface, shared with products that subtract consumed
     /// prop/event keys. It excludes every template-derived contribution.
-    pub(crate) fn declared_props_type(&self) -> String {
-        let mut props = vec!["import(\"vue\").PublicProps".to_string()];
-        let inherits_props = self.inherits_normal_props();
-        if self.normal_default.is_some() && inherits_props {
-            props.push(format!(
-                "InstanceType<typeof {OPTIONS_CONSTRUCTOR}>[\"$props\"]"
+    pub(crate) fn declared_props_type(&self) -> GeneratedText {
+        let mut out = GeneratedText::marked();
+        self.write_declared_props(&mut out);
+        out
+    }
+
+    /// Write the declared caller surface. It stands in several declarations, so
+    /// each macro's part says itself what it stands for.
+    fn write_declared_props(&self, out: &mut GeneratedText) {
+        out.push_str("import(\"vue\").PublicProps");
+        if self.normal_default.is_some() && self.inherits_normal_props() {
+            out.push_str(&format!(
+                " & InstanceType<typeof {OPTIONS_CONSTRUCTOR}>[\"$props\"]"
             ));
         }
+        let start = out.len();
         match &self.props {
             DeclaredSurface::None => {}
-            DeclaredSurface::TypeArgument { text, .. } => props.push(self.defaulted(text)),
-            DeclaredSurface::RuntimeNames { names } => {
-                let members: Vec<String> = names
-                    .iter()
-                    .map(|name| format!("readonly {}?: any", quote(name)))
-                    .collect();
-                props.push(format!("{{ {} }}", members.join("; ")));
+            DeclaredSurface::TypeArgument { expression, text } => {
+                out.push_str(" & ");
+                self.write_defaulted(text, *expression, out);
             }
-            DeclaredSurface::RuntimeOptions { .. } => props.push(format!(
-                "import(\"vue\").ExtractPublicPropTypes<{}>",
+            DeclaredSurface::RuntimeNames { names, ranges } => {
+                out.push_str(" & { ");
+                for (index, (name, source)) in names.iter().zip(ranges).enumerate() {
+                    if index > 0 {
+                        out.push_str("; ");
+                    }
+                    out.push_str("readonly ");
+                    out.restate(&quote(name), *source);
+                    out.push_str("?: any");
+                }
+                out.push_str(" }");
+            }
+            DeclaredSurface::RuntimeOptions { .. } => out.push_str(&format!(
+                " & import(\"vue\").ExtractPublicPropTypes<{}>",
                 self.hoisted_type(RUNTIME_PROPS)
             )),
         }
+        if let Some(call) = self.calls.props {
+            out.stands_for_since(start, PublicSurface::Props.construct(call));
+        }
         if !self.models.is_empty() {
-            let mut members = Vec::new();
-            let mut undetermined = Vec::new();
-            for (ordinal, model) in self.models.iter().enumerate() {
-                let value = model.value_type.as_deref().unwrap_or("any");
-                let key = quote(&model.name);
-                match model.required {
-                    PropsRequirement::Required => members.push(format!("{key}: {value}")),
-                    PropsRequirement::Optional => members.push(format!("{key}?: {value}")),
-                    // Vue's `required` is read from the hoisted value's or
-                    // options' type, exactly as the runtime props options are.
-                    PropsRequirement::Undetermined => {
-                        let required = format!("{MODEL_REQUIRED}{ordinal}");
-                        let (hoisted, test) = if self.hoisted.iter().any(|h| h.name == required) {
-                            (required, "true")
-                        } else {
-                            (format!("{MODEL_OPTIONS}{ordinal}"), "{ required: true }")
-                        };
-                        undetermined.push(format!(
-                            "({} extends {test} ? {{ {key}: {value} }} : {{ {key}?: {value} }})",
-                            self.hoisted_type(&hoisted)
-                        ));
-                    }
+            self.write_model_props(out);
+        }
+        if let Some(options) = self.emit_options(out) {
+            out.push_str(" & import(\"vue\").EmitsToProps<");
+            out.push(&options);
+            out.push_str(">");
+        }
+    }
+
+    fn write_model_props(&self, out: &mut GeneratedText) {
+        let mut members: Vec<GeneratedText> = Vec::new();
+        let mut undetermined = Vec::new();
+        for (ordinal, model) in self.models.iter().enumerate() {
+            let stands_for = PublicSurface::Models.construct(model.call);
+            let member = |optional: bool| {
+                let mut member = out.like();
+                model.write_member(optional, &mut member);
+                member.stands_for_since(0, stands_for);
+                member
+            };
+            match model.required {
+                PropsRequirement::Required => members.push(member(false)),
+                PropsRequirement::Optional => members.push(member(true)),
+                // Vue's `required` is read from the hoisted value's or
+                // options' type, exactly as the runtime props options are.
+                PropsRequirement::Undetermined => {
+                    let required = format!("{MODEL_REQUIRED}{ordinal}");
+                    let (hoisted, test) = if self.hoisted.iter().any(|h| h.name == required) {
+                        (required, "true")
+                    } else {
+                        (format!("{MODEL_OPTIONS}{ordinal}"), "{ required: true }")
+                    };
+                    let mut conditional = out.like();
+                    conditional.push_str(&format!(
+                        "({} extends {test} ? {{ ",
+                        self.hoisted_type(&hoisted)
+                    ));
+                    conditional.push(&member(false));
+                    conditional.push_str(" } : { ");
+                    conditional.push(&member(true));
+                    conditional.push_str(" })");
+                    undetermined.push(conditional);
                 }
-                members.push(render_model_modifiers_member(
+            }
+            let mut modifiers = out.like();
+            modifiers.push_for(
+                &render_model_modifiers_member(
                     &model_modifiers_prop_name(&model.name),
                     &model.modifiers_type,
-                ));
-                members.push(format!(
-                    "{}?: (value: {value}) => void",
-                    quote(&format!("onUpdate:{}", model.name))
-                ));
-            }
-            props.push(format!("{{ {} }}", members.join("; ")));
-            props.extend(undetermined);
+                ),
+                stands_for,
+            );
+            members.push(modifiers);
+            let mut update = out.like();
+            update.push_str(&quote(&format!("onUpdate:{}", model.name)));
+            update.push_str("?: (value: ");
+            model.write_value_type(&mut update);
+            update.push_str(") => void");
+            update.stands_for_since(0, stands_for);
+            members.push(update);
         }
-        if let Some(options) = self.emit_options() {
-            props.push(format!("import(\"vue\").EmitsToProps<{options}>"));
+        out.push_str(" & { ");
+        out.push_joined(&members, "; ");
+        out.push_str(" }");
+        for conditional in &undetermined {
+            out.push_str(" & ");
+            out.push(conditional);
         }
-        props.join(" & ")
     }
 
     fn inherits_normal_props(&self) -> bool {
         matches!(self.props, DeclaredSurface::None) && self.models.is_empty()
     }
 
-    fn render(&self, provider: ExposeProvider<'_>, extras: &PublicDeclarationExtras) -> String {
+    /// Write the declaration after what `out` already holds.
+    fn render(
+        &self,
+        provider: ExposeProvider<'_>,
+        extras: &PublicDeclarationExtras,
+        ranges: ComponentRanges,
+        mut out: GeneratedText,
+    ) -> GeneratedText {
         let inherits_props = self.inherits_normal_props();
-        let alias_binder = self.binder_list(BinderSite::Alias);
-        let construct_binder = self.binder_list(BinderSite::Construct);
+        let binder_list = |site: BinderSite, out: &mut GeneratedText| {
+            write_binder_list(&self.binder, site, ranges.generic, out);
+        };
+        let component = construct(ConstructKind::Component, ranges.component);
+        // A surface no macro declares is the component's own.
+        let declared = |surface: PublicSurface, call: Option<SourceRange>| {
+            call.map_or(component, |call| surface.construct(call))
+        };
+        let props = declared(PublicSurface::Props, self.calls.props);
         let args = self.binder_args();
-        let mut out = String::new();
         for declaration in &self.hoisted_consts {
-            out.push_str(declaration);
-            out.push('\n');
+            out.push_for(
+                &declaration.text,
+                construct(ConstructKind::ScriptBinding, declaration.name),
+            );
+            out.push_str("\n");
         }
         for value in &self.hoisted {
+            let start = out.len();
+            out.push_str(&format!("const {} = ", value.name));
             if value.generic {
-                out.push_str(&format!(
-                    "const {} = {}() => ({});\n",
-                    value.name,
-                    self.binder_list(BinderSite::Arrow),
-                    value.text
-                ));
-            } else {
-                out.push_str(&format!("const {} = ({});\n", value.name, value.text));
+                binder_list(BinderSite::Arrow, &mut out);
+                out.push_str("() => ");
             }
+            out.push_str("(");
+            out.push_authored(&value.text, &value.authored);
+            out.push_str(");\n");
+            out.stands_for_since(start, value.stands_for);
         }
+        let start = out.len();
         let provider = match provider {
             ExposeProvider::Rendered => self
                 .render_expose_provider(&mut out)
                 .then_some(EXPOSE_PROVIDER),
             ExposeProvider::Named(name) => self.provides_exposed().then_some(name),
         };
+        out.stands_for_since(start, declared(PublicSurface::Expose, self.expose.call));
         if self.defaults_apply() {
             // Key-remapped mapped types over `keyof P` keep each member's
             // authored modifiers; a defaulted key only gains `?`.
-            out.push_str(&format!(
-                "type {PROPS_WITH_DEFAULTS}<P, K extends PropertyKey> = {{ [Q in keyof P as Q extends K ? never : Q]: P[Q] }} & {{ [Q in keyof P as Q extends K ? Q : never]?: P[Q] }};\n"
-            ));
+            out.push_for(
+                &format!(
+                    "type {PROPS_WITH_DEFAULTS}<P, K extends PropertyKey> = {{ [Q in keyof P as Q extends K ? never : Q]: P[Q] }} & {{ [Q in keyof P as Q extends K ? Q : never]?: P[Q] }};\n"
+                ),
+                StandsFor::Helper,
+            );
         }
         if matches!(self.emits, DeclaredSurface::TypeArgument { .. }) {
-            out.push_str(TYPE_EMITS_DECLARATIONS);
+            out.push_for(TYPE_EMITS_DECLARATIONS, StandsFor::Helper);
         }
 
-        let mut props = vec![self.declared_props_type()];
+        let start = out.len();
+        out.push_str(&format!("type {PUBLIC_PROPS}"));
+        binder_list(BinderSite::Alias, &mut out);
+        out.push_str(" = ");
+        self.write_declared_props(&mut out);
         if let Some(intersection) = &extras.props_intersection {
-            props.push(format!("({intersection})"));
+            // What falls through to the root is the component's own.
+            let start = out.len();
+            out.push_str(" & (");
+            out.push(intersection);
+            out.push_str(")");
+            out.stands_for_since(start, component);
         }
-        out.push_str(&format!(
-            "type {PUBLIC_PROPS}{alias_binder} = {};\n",
-            props.join(" & ")
-        ));
+        out.push_str(";\n");
+        out.stands_for_since(start, props);
 
-        let mut emit = Vec::new();
-        if self.normal_default.is_some()
-            && matches!(self.emits, DeclaredSurface::None)
-            && self.models.is_empty()
-        {
-            emit.push(format!(
-                "InstanceType<typeof {OPTIONS_CONSTRUCTOR}>[\"$emit\"]"
-            ));
-        }
-        if let Some(options) = self.emit_options() {
-            emit.push(format!("import(\"vue\").EmitFn<{options}>"));
-        }
-        for model in &self.models {
-            let value = model.value_type.as_deref().unwrap_or("any");
-            emit.push(format!(
-                "((event: {}, value: {value}) => void)",
-                quote(&format!("update:{}", model.name))
-            ));
-        }
-        if emit.is_empty() {
-            emit.push("import(\"vue\").EmitFn<{}>".to_string());
-        }
-        let mut slots = match &self.slots {
-            Some(text) => format!("Readonly<{text}>"),
-            None => "import(\"vue\").Slots".to_string(),
+        let emit = self.emit_type(&out);
+        let slots = self.slots_type(&out);
+        let attrs_key = if extras.attrs_type.is_some() {
+            " | \"$attrs\""
+        } else {
+            ""
         };
-        if self.normal_default.is_some() && self.slots.is_none() {
-            slots = format!("InstanceType<typeof {OPTIONS_CONSTRUCTOR}>[\"$slots\"]");
-        }
-        let (attrs_key, attrs_member) = match &extras.attrs_type {
-            Some(attrs) => (" | \"$attrs\"", format!("  readonly $attrs: {attrs};\n")),
-            None => ("", String::new()),
-        };
-        let emit = emit.join(" & ");
         let exposed_reads_setup = provider == Some(SETUP_SCOPE_PROVIDER);
         let exposed = provider.map(|provider| {
             let returned = format!("ReturnType<typeof {provider}{args}>");
@@ -697,10 +837,32 @@ impl VuePublicConstructorContract {
             };
             format!("import(\"vue\").ShallowUnwrapRef<{returned}>")
         });
-        let instance = |props: &str, exposed: Option<&String>| {
-            let mut text = format!(
-                "Omit<import(\"vue\").ComponentPublicInstance, \"$props\" | \"$emit\" | \"$slots\"{attrs_key}> & {{\n  readonly $props: {props}{args};\n  $emit: {emit};\n  readonly $slots: {slots};\n{attrs_member}}}"
-            );
+        let emits_macro = declared(PublicSurface::Events, self.calls.emits);
+        let slots_macro = declared(PublicSurface::Slots, self.calls.slots);
+        let write_instance = |alias: &str, exposed: Option<&String>, out: &mut GeneratedText| {
+            out.push_str(&format!(
+                "Omit<import(\"vue\").ComponentPublicInstance, \"$props\" | \"$emit\" | \"$slots\"{attrs_key}> & {{\n  "
+            ));
+            out.push_for(&format!("readonly $props: {alias}{args};"), props);
+            out.push_str("\n  ");
+            let start = out.len();
+            out.push_str("$emit: ");
+            out.push(&emit);
+            out.push_str(";");
+            out.stands_for_since(start, emits_macro);
+            out.push_str("\n  ");
+            let start = out.len();
+            out.push_str("readonly $slots: ");
+            out.push(&slots);
+            out.push_str(";");
+            out.stands_for_since(start, slots_macro);
+            out.push_str("\n");
+            if let Some(attrs) = &extras.attrs_type {
+                out.push_str("  readonly $attrs: ");
+                out.push(attrs);
+                out.push_str(";\n");
+            }
+            out.push_str("}");
             if self.normal_default.is_some() {
                 let mut omitted = format!("\"$props\" | \"$emit\" | \"$slots\"{attrs_key}");
                 if !inherits_props {
@@ -711,29 +873,40 @@ impl VuePublicConstructorContract {
                 if let Some(exposed) = exposed {
                     omitted.push_str(&format!(" | keyof {exposed}"));
                 }
-                text.push_str(&format!(
+                out.push_str(&format!(
                     " & Omit<InstanceType<typeof {OPTIONS_CONSTRUCTOR}>, {omitted}>"
                 ));
             }
             if let Some(exposed) = exposed {
-                text.push_str(&format!(" & {exposed}"));
+                out.push_str(&format!(" & {exposed}"));
             }
-            text
         };
-        out.push_str(&format!(
-            "type {PUBLIC_INSTANCE}{alias_binder} = {};\n",
-            instance(PUBLIC_PROPS, exposed.as_ref())
-        ));
+        let start = out.len();
+        out.push_str(&format!("type {PUBLIC_INSTANCE}"));
+        binder_list(BinderSite::Alias, &mut out);
+        out.push_str(" = ");
+        write_instance(PUBLIC_PROPS, exposed.as_ref(), &mut out);
+        out.push_str(";\n");
+        out.stands_for_since(start, component);
         if extras.reads_setup_return {
             // The setup scope's return is inferred from the template context,
             // so that context reads neither the return's bridge nor the
             // surface the setup scope exposes.
             let exposed = exposed.as_ref().filter(|_| !exposed_reads_setup);
-            out.push_str(&format!(
-                "type {TEMPLATE_PROPS}{alias_binder} = {};\ntype {TEMPLATE_INSTANCE}{alias_binder} = {};\n",
-                self.declared_props_type(),
-                instance(TEMPLATE_PROPS, exposed)
-            ));
+            let start = out.len();
+            out.push_str(&format!("type {TEMPLATE_PROPS}"));
+            binder_list(BinderSite::Alias, &mut out);
+            out.push_str(" = ");
+            self.write_declared_props(&mut out);
+            out.push_str(";\n");
+            out.stands_for_since(start, props);
+            let start = out.len();
+            out.push_str(&format!("type {TEMPLATE_INSTANCE}"));
+            binder_list(BinderSite::Alias, &mut out);
+            out.push_str(" = ");
+            write_instance(TEMPLATE_PROPS, exposed, &mut out);
+            out.push_str(";\n");
+            out.stands_for_since(start, component);
         }
 
         let parameter = match self.props_requirement {
@@ -743,9 +916,12 @@ impl VuePublicConstructorContract {
                 "...args: {{}} extends {PUBLIC_PROPS}{args} ? [props?: {PUBLIC_PROPS}{args}] : [props: {PUBLIC_PROPS}{args}]"
             ),
         };
-        out.push_str(&format!(
-            "declare const {PUBLIC_COMPONENT}: {{\n  new {construct_binder}({parameter}): {PUBLIC_INSTANCE}{args};\n"
-        ));
+        let start = out.len();
+        out.push_str(&format!("declare const {PUBLIC_COMPONENT}: {{\n  new "));
+        binder_list(BinderSite::Construct, &mut out);
+        out.push_str("(");
+        out.push_for(&parameter, props);
+        out.push_str(&format!("): {PUBLIC_INSTANCE}{args};\n"));
         if let Some(name) = &self.options.name {
             out.push_str(&format!("  readonly name: {};\n", quote(name)));
         }
@@ -753,14 +929,67 @@ impl VuePublicConstructorContract {
             out.push_str(&format!("  readonly inheritAttrs: {inherit};\n"));
         }
         out.push_str(&format!("}};\nexport default {PUBLIC_COMPONENT};\n"));
+        out.stands_for_since(start, component);
         out
+    }
+
+    /// The type of the instance's `$emit`, recorded as `out` is.
+    fn emit_type(&self, out: &GeneratedText) -> GeneratedText {
+        let mut parts: Vec<GeneratedText> = Vec::new();
+        if self.normal_default.is_some()
+            && matches!(self.emits, DeclaredSurface::None)
+            && self.models.is_empty()
+        {
+            parts.push(format!("InstanceType<typeof {OPTIONS_CONSTRUCTOR}>[\"$emit\"]").into());
+        }
+        if let Some(options) = self.emit_options(out) {
+            let mut part = out.like();
+            part.push_str("import(\"vue\").EmitFn<");
+            part.push(&options);
+            part.push_str(">");
+            parts.push(part);
+        }
+        for model in &self.models {
+            let mut part = out.like();
+            part.push_str(&format!(
+                "((event: {}, value: ",
+                quote(&format!("update:{}", model.name))
+            ));
+            model.write_value_type(&mut part);
+            part.push_str(") => void)");
+            part.stands_for_since(0, PublicSurface::Models.construct(model.call));
+            parts.push(part);
+        }
+        if parts.is_empty() {
+            parts.push("import(\"vue\").EmitFn<{}>".into());
+        }
+        let mut emit = out.like();
+        emit.push_joined(&parts, " & ");
+        emit
+    }
+
+    /// The type of the instance's `$slots`, recorded as `out` is.
+    fn slots_type(&self, out: &GeneratedText) -> GeneratedText {
+        let mut slots = out.like();
+        match (&self.slots, self.slots_range) {
+            (Some(text), Some(source)) => {
+                slots.push_str("Readonly<");
+                slots.restate(text, source);
+                slots.push_str(">");
+            }
+            _ if self.normal_default.is_some() => slots.push_str(&format!(
+                "InstanceType<typeof {OPTIONS_CONSTRUCTOR}>[\"$slots\"]"
+            )),
+            _ => slots.push_str("import(\"vue\").Slots"),
+        }
+        slots
     }
 
     /// The expose provider: the setup statements inside one function over
     /// the binder, returning the `defineExpose` argument, so TypeScript types
     /// the exposed members from the authored bindings. Returns whether it was
     /// rendered.
-    fn render_expose_provider(&self, out: &mut String) -> bool {
+    fn render_expose_provider(&self, out: &mut GeneratedText) -> bool {
         self.render_provider(EXPOSE_PROVIDER, &self.setup_statements, out)
     }
 
@@ -770,11 +999,12 @@ impl VuePublicConstructorContract {
     /// nothing is exposed through a provider.
     #[must_use]
     pub(crate) fn argument_expose_provider(&self, name: &str) -> Option<String> {
-        let mut out = String::new();
-        self.render_provider(name, &[], &mut out).then_some(out)
+        let mut out = GeneratedText::unmarked();
+        self.render_provider(name, &[], &mut out)
+            .then(|| out.into_string())
     }
 
-    fn render_provider(&self, name: &str, statements: &[String], out: &mut String) -> bool {
+    fn render_provider(&self, name: &str, statements: &[String], out: &mut GeneratedText) -> bool {
         let Some(argument) = self
             .expose_argument
             .as_ref()
@@ -789,7 +1019,7 @@ impl VuePublicConstructorContract {
         ));
         for statement in statements {
             out.push_str(statement);
-            out.push('\n');
+            out.push_str("\n");
         }
         out.push_str(&format!("return ({argument});\n}}\n"));
         true
@@ -822,13 +1052,18 @@ impl VuePublicConstructorContract {
     }
 
     /// The authored props type, with `withDefaults` keys made omissible.
-    fn defaulted(&self, text: &str) -> String {
+    fn write_defaulted(&self, text: &str, source: SourceRange, out: &mut GeneratedText) {
         let keys = self.defaulted_keys();
-        if keys.is_empty() {
-            return format!("({text})");
+        if !keys.is_empty() {
+            out.push_str(&format!("{PROPS_WITH_DEFAULTS}<"));
         }
-        let keys: Vec<String> = keys.iter().map(|key| quote(key)).collect();
-        format!("{PROPS_WITH_DEFAULTS}<({text}), {}>", keys.join(" | "))
+        out.push_str("(");
+        out.restate(text, source);
+        out.push_str(")");
+        if !keys.is_empty() {
+            let keys: Vec<String> = keys.iter().map(|key| quote(key)).collect();
+            out.push_str(&format!(", {}>", keys.join(" | ")));
+        }
     }
 
     /// The type of one hoisted value, instantiated with the binder when it
@@ -842,18 +1077,30 @@ impl VuePublicConstructorContract {
         }
     }
 
-    fn emit_options(&self) -> Option<String> {
+    /// The declared events as emits options, recorded as `out` is.
+    fn emit_options(&self, out: &GeneratedText) -> Option<GeneratedText> {
+        let mut options = out.like();
         match &self.emits {
-            DeclaredSurface::None => None,
-            DeclaredSurface::TypeArgument { text, .. } => {
-                Some(format!("{TYPE_EMITS_TO_OPTIONS}<({text})>"))
+            DeclaredSurface::None => return None,
+            DeclaredSurface::TypeArgument { expression, text } => {
+                options.push_str("__VerterTypeEmitsToOptions<(");
+                options.restate(text, *expression);
+                options.push_str(")>");
             }
-            DeclaredSurface::RuntimeNames { names } => {
+            // Named events become one union, which declares none of them.
+            DeclaredSurface::RuntimeNames { names, .. } => {
                 let names: Vec<String> = names.iter().map(|name| quote(name)).collect();
-                Some(format!("({})[]", names.join(" | ")))
+                options.push_str(&format!("({})[]", names.join(" | ")));
             }
-            DeclaredSurface::RuntimeOptions { .. } => Some(self.hoisted_type(RUNTIME_EMITS)),
+            DeclaredSurface::RuntimeOptions { .. } => {
+                options.push_str(&self.hoisted_type(RUNTIME_EMITS));
+            }
         }
+        // They stand in the props as well as in `$emit`.
+        if let Some(call) = self.calls.emits {
+            options.stands_for_since(0, PublicSurface::Events.construct(call));
+        }
+        Some(options)
     }
 
     /// `<T, U>`: the binder parameter names as type arguments.
@@ -874,9 +1121,9 @@ impl VuePublicConstructorContract {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PublicDeclarationExtras {
     /// Intersected into the props parameter (typed fallthrough).
-    pub props_intersection: Option<String>,
+    pub(crate) props_intersection: Option<GeneratedText>,
     /// Replaces the `$attrs` member type.
-    pub attrs_type: Option<String>,
+    pub(crate) attrs_type: Option<GeneratedText>,
     /// The props intersection reads the setup scope's return (a component
     /// root's specialized surface). That return is inferred from the
     /// template context, so the context then reads [`TEMPLATE_INSTANCE`] and
@@ -896,19 +1143,49 @@ impl VuePublicConstructorContract {
         provider: &str,
         extras: &PublicDeclarationExtras,
     ) -> Option<String> {
-        if self.source == ConstructorSource::AuthoredDefault && self.normal_default.is_some() {
+        self.declaration_in(
+            provider,
+            extras,
+            ComponentRanges::default(),
+            GeneratedText::unmarked(),
+        )
+        .map(GeneratedText::into_string)
+    }
+
+    /// [`Self::declaration_over`] for a checking module, with the parts that
+    /// repeat what the author wrote and what the others stand for.
+    pub(crate) fn checking_declaration(
+        &self,
+        provider: &str,
+        extras: &PublicDeclarationExtras,
+        ranges: ComponentRanges,
+    ) -> Option<GeneratedText> {
+        self.declaration_in(provider, extras, ranges, GeneratedText::marked())
+    }
+
+    fn declaration_in(
+        &self,
+        provider: &str,
+        extras: &PublicDeclarationExtras,
+        ranges: ComponentRanges,
+        mut out: GeneratedText,
+    ) -> Option<GeneratedText> {
+        if let (ConstructorSource::AuthoredDefault, Some(default)) =
+            (self.source, &self.normal_default)
+        {
+            let component = construct(ConstructKind::Component, default.range());
             // Keep the authored constructor, including its statics and overloads.
             // The aliases only give the checking scope names for its instance.
             if extras.props_intersection.is_some() || extras.attrs_type.is_some() {
-                let declared = self.declared_props_type();
-                let props = extras
-                    .props_intersection
-                    .as_ref()
-                    .map_or(declared.clone(), |extra| format!("{declared} & ({extra})"));
+                let declared = self.declared_props_type().into_string();
+                let props = extras.props_intersection.as_ref().map_or_else(
+                    || declared.clone(),
+                    |extra| format!("{declared} & ({})", extra.as_str()),
+                );
                 let attrs = extras
                     .attrs_type
                     .as_ref()
-                    .map(|attrs| format!(" readonly $attrs: {attrs};"))
+                    .map(|attrs| format!(" readonly $attrs: {};", attrs.as_str()))
                     .unwrap_or_default();
                 let omit = if extras.attrs_type.is_some() {
                     "\"$props\" | \"$attrs\""
@@ -922,15 +1199,17 @@ impl VuePublicConstructorContract {
                 } else {
                     String::new()
                 };
-                return Some(format!(
+                out.push_for(&format!(
                     "type {PUBLIC_PROPS} = {props};\ntype {PUBLIC_INSTANCE} = Omit<InstanceType<typeof {OPTIONS_CONSTRUCTOR}>, {omit}> & {{ readonly $props: {PUBLIC_PROPS};{attrs} }};\n{template}declare const {PUBLIC_COMPONENT}: (typeof {OPTIONS_COMPONENT} extends abstract new (...args: any[]) => unknown ? __VerterUseContract<typeof {OPTIONS_COMPONENT}> : typeof {OPTIONS_COMPONENT}) & {{ new (...args: {{}} extends {PUBLIC_PROPS} ? [props?: {PUBLIC_PROPS}] : [props: {PUBLIC_PROPS}]): {PUBLIC_INSTANCE}; }};\nexport default {PUBLIC_COMPONENT};\n"
-                ));
+                ), component);
+                return Some(out);
             }
-            return Some(format!(
+            out.push_for(&format!(
                 "type {PUBLIC_INSTANCE} = InstanceType<typeof {OPTIONS_CONSTRUCTOR}>;\ntype {PUBLIC_PROPS} = {PUBLIC_INSTANCE}[\"$props\"];\nvoid (null! as {PUBLIC_PROPS});\nconst {PUBLIC_COMPONENT} = {OPTIONS_COMPONENT};\nexport default {PUBLIC_COMPONENT};\n"
-            ));
+            ), component);
+            return Some(out);
         }
-        Some(self.render(ExposeProvider::Named(provider), extras))
+        Some(self.render(ExposeProvider::Named(provider), extras, ranges, out))
     }
 
     pub(crate) fn uses_foreign_constructor(&self) -> bool {
@@ -946,38 +1225,45 @@ impl VuePublicConstructorContract {
     /// Edits that bind the authored default once and apply the shared Options
     /// wrapping decision. All object/member bytes keep their original mapping.
     #[must_use]
-    pub(crate) fn normal_script_edits(&self) -> Vec<EmitOp<'static>> {
+    pub(super) fn normal_script_edits(&self) -> Vec<LayoutOp> {
         let Some(default) = &self.normal_default else {
             return Vec::new();
         };
-        let prefix = if default.named_declaration.is_some()
-            || !default.anonymous_name_sites.is_empty()
-            || default.specifier.is_some()
-        {
-            String::new()
-        } else if default.object.is_some() {
-            format!("import {{ defineComponent as {DEFINE_COMPONENT} }} from \"vue\";\nconst {OPTIONS_COMPONENT} = ")
-        } else {
-            format!("const {AUTHORED_DEFAULT} = ")
+        let component = construct(ConstructKind::Component, default.range());
+        let inserted = |at: u32, text: String| {
+            let mut inserted = GeneratedText::marked();
+            inserted.push_for(&text, component);
+            LayoutOp::Insert { at, text: inserted }
         };
-        let mut ops = vec![EmitOp::OverwriteSyntheticBoundary {
-            source: SourceByteRange::new(
-                SourceByteOffset(default.prefix.start),
-                SourceByteOffset(default.prefix.end),
-            ),
-            text: EmitText::Owned(prefix),
-            anchor: None,
-        }];
-        ops.extend(default.additional_prefixes.iter().map(|prefix| {
-            EmitOp::OverwriteSyntheticBoundary {
-                source: SourceByteRange::new(
-                    SourceByteOffset(prefix.start),
-                    SourceByteOffset(prefix.end),
-                ),
-                text: EmitText::Static(""),
-                anchor: None,
+        let mut prefix = GeneratedText::marked();
+        if default.named_declaration.is_none()
+            && default.anonymous_name_sites.is_empty()
+            && default.specifier.is_none()
+        {
+            if default.object.is_some() {
+                prefix.push_for(
+                    &format!("import {{ defineComponent as {DEFINE_COMPONENT} }} from \"vue\";\n"),
+                    StandsFor::Helper,
+                );
+                prefix.push_for(&format!("const {OPTIONS_COMPONENT} = "), component);
+            } else {
+                prefix.push_for(&format!("const {AUTHORED_DEFAULT} = "), component);
             }
-        }));
+        }
+        let mut ops = vec![if prefix.as_str().is_empty() {
+            delete(default.prefix).into()
+        } else {
+            LayoutOp::Replace {
+                range: default.prefix,
+                text: prefix,
+            }
+        }];
+        ops.extend(
+            default
+                .additional_prefixes
+                .iter()
+                .map(|prefix| LayoutOp::from(delete(*prefix))),
+        );
         let binding = default
             .named_declaration
             .as_deref()
@@ -986,35 +1272,24 @@ impl VuePublicConstructorContract {
             default
                 .anonymous_name_sites
                 .iter()
-                .map(|at| EmitOp::InsertUnmapped {
-                    at: SourceByteOffset(*at),
-                    text: EmitText::Owned(format!(" {binding}")),
-                }),
+                .map(|at| inserted(*at, format!(" {binding}"))),
         );
         if let Some(object) = default.object {
-            ops.push(EmitOp::InsertUnmapped {
-                at: SourceByteOffset(object.start),
-                text: EmitText::Owned(format!("{DEFINE_COMPONENT}(")),
-            });
-            ops.push(EmitOp::InsertUnmapped {
-                at: SourceByteOffset(object.end),
-                text: EmitText::Static(")"),
-            });
+            ops.push(inserted(object.start, format!("{DEFINE_COMPONENT}(")));
+            ops.push(inserted(object.end, ")".to_string()));
         }
         let mut tail = String::from(";\n");
         if let Some(name) = &default.named_declaration {
             tail.push_str(&format!("const {AUTHORED_DEFAULT} = {name};\n"));
         }
         if let Some(specifier) = &default.specifier {
-            let mapped = |at: u32, source: SourceRange, text: String| EmitOp::InsertMapped {
-                at: SourceByteOffset(at),
-                text: EmitText::Owned(text),
-                source_start: SourceByteOffset(source.start),
-                content_offset: verter_span::GeneratedByteLen(0),
-            };
-            let inserted = |at: u32, text: String| EmitOp::InsertUnmapped {
-                at: SourceByteOffset(at),
-                text: EmitText::Owned(text),
+            let mapped = |at: u32, source: SourceRange, text: String| {
+                LayoutOp::from(EmitOp::InsertMapped {
+                    at: SourceByteOffset(at),
+                    text: EmitText::Owned(text),
+                    source_start: SourceByteOffset(source.start),
+                    content_offset: verter_span::GeneratedByteLen(0),
+                })
             };
             let import_source = match specifier {
                 DefaultSpecifierProjection::Local { value } => {
@@ -1062,10 +1337,7 @@ impl VuePublicConstructorContract {
         tail.push_str(&format!(
             "const {OPTIONS_CONSTRUCTOR} = __VerterUseConstructor({OPTIONS_COMPONENT});\n"
         ));
-        ops.push(EmitOp::InsertUnmapped {
-            at: SourceByteOffset(default.end),
-            text: EmitText::Owned(tail),
-        });
+        ops.push(inserted(default.end, tail));
         ops
     }
 
@@ -1097,34 +1369,56 @@ enum ExposeProvider<'p> {
 /// defaults verbatim, `const` kept at every function site, empty for an
 /// absent binder.
 pub(super) fn render_binder_list(binder: &[PublicBinderParam], site: BinderSite) -> String {
+    let mut out = GeneratedText::unmarked();
+    write_binder_list(binder, site, 0, &mut out);
+    out.into_string()
+}
+
+/// [`render_binder_list`] after what `out` already holds. `generic` is where
+/// the `generic` attribute value starts in the carrier.
+pub(super) fn write_binder_list(
+    binder: &[PublicBinderParam],
+    site: BinderSite,
+    generic: u32,
+    out: &mut GeneratedText,
+) {
     if binder.is_empty() {
-        return String::new();
+        return;
     }
     // Aliases cannot carry `const`; every function site keeps it.
     let with_const = site != BinderSite::Alias;
-    let params: Vec<String> = binder
-        .iter()
-        .map(|param| {
-            let mut text = String::new();
-            if with_const && param.is_const {
-                text.push_str("const ");
-            }
-            text.push_str(&param.name);
-            if let Some(constraint) = &param.constraint {
-                text.push_str(" extends ");
-                text.push_str(constraint);
-            }
-            if let Some(default) = &param.default {
-                text.push_str(" = ");
-                text.push_str(default);
-            }
-            text
-        })
-        .collect();
+    out.push_str("<");
+    for (index, param) in binder.iter().enumerate() {
+        if index > 0 {
+            out.push_str(", ");
+        }
+        let start = out.len();
+        if with_const && param.is_const {
+            out.push_str("const ");
+        }
+        out.push_str(&param.name);
+        if let Some(constraint) = &param.constraint {
+            out.push_str(" extends ");
+            out.push_str(constraint);
+        }
+        if let Some(default) = &param.default {
+            out.push_str(" = ");
+            out.push_str(default);
+        }
+        out.stands_for_since(
+            start,
+            construct(
+                ConstructKind::GenericParameter,
+                SourceRange {
+                    start: generic + param.span.start,
+                    end: generic + param.span.end,
+                },
+            ),
+        );
+    }
     // An arrow's trailing comma keeps `<T,>() =>` a type parameter list
     // under the TSX grammar too.
-    let trailing = if site == BinderSite::Arrow { "," } else { "" };
-    format!("<{}{trailing}>", params.join(", "))
+    out.push_str(if site == BinderSite::Arrow { ",>" } else { ">" });
 }
 
 /// Where a binder parameter list is rendered.
@@ -1247,6 +1541,8 @@ pub(crate) fn project_public_constructor_in<'a>(
         emits: DeclaredSurface::None,
         models: Vec::new(),
         slots: None,
+        slots_range: None,
+        calls: MacroCalls::default(),
         expose: ExposeSurface::default(),
         options,
         props_requirement: PropsRequirement::Optional,
@@ -1287,7 +1583,7 @@ pub(crate) fn project_public_constructor_in<'a>(
     // declaration still renders them so a `required` flag keeps its meaning;
     // one that shadows a normal-script binding would redeclare it and is
     // left to that binding.
-    let mut literal_consts = literal_consts(program, block.content);
+    let mut literal_consts = literal_consts(program, block.content, block.content_start);
     literal_consts
         .retain(|symbol, _| !module_bound.contains(semantic.scoping().symbol_name(*symbol)));
     let mut collector = PublicCollector {
@@ -1311,15 +1607,15 @@ pub(crate) fn project_public_constructor_in<'a>(
     };
     verter_parser::oxc_parse::with_program_stack(program, || collector.visit_program(program));
     let requirement = collector.requirement;
-    let mut used_consts: Vec<&(u32, String)> = collector
+    let mut used_consts: Vec<LiteralConst> = collector
         .used_consts
         .iter()
-        .filter_map(|symbol| literal_consts.get(symbol))
+        .filter_map(|symbol| literal_consts.get(symbol).cloned())
         .collect();
     let mut dependent: Vec<PublicSurface> = collector.dependent.into_iter().collect();
     dependent.sort_unstable();
-    used_consts.sort_unstable();
-    contract.hoisted_consts = used_consts.into_iter().map(|(_, d)| d.clone()).collect();
+    used_consts.sort_unstable_by_key(|declared| declared.name.start);
+    contract.hoisted_consts = used_consts;
     contract.props_requirement = if contract.normal_default.is_some() {
         requirement.join(PropsRequirement::Undetermined)
     } else {
@@ -1406,6 +1702,7 @@ fn project_binder(
         .enumerate()
         .map(|(ordinal, param)| PublicBinderParam {
             name: param.name,
+            span: param.span,
             is_const: consts.get(ordinal).copied().unwrap_or(false),
             constraint: param.constraint.map(slice),
             default: param.default.map(slice),
@@ -1654,7 +1951,11 @@ fn is_static_node(expression: &Expression<'_>) -> bool {
 /// Setup literal constants: each top-level `const` identifier with a static
 /// initializer, which Vue hoists to module scope, keyed by symbol with its
 /// source offset and its rendered declaration.
-fn literal_consts(program: &Program<'_>, content: &str) -> FxHashMap<SymbolId, (u32, String)> {
+fn literal_consts(
+    program: &Program<'_>,
+    content: &str,
+    base: u32,
+) -> FxHashMap<SymbolId, LiteralConst> {
     let mut consts = FxHashMap::default();
     for statement in &program.body {
         let Statement::VariableDeclaration(declaration) = statement else {
@@ -1674,7 +1975,13 @@ fn literal_consts(program: &Program<'_>, content: &str) -> FxHashMap<SymbolId, (
             };
             let span = declarator.span;
             let text = &content[span.start as usize..span.end as usize];
-            consts.insert(symbol, (span.start, format!("const {text};")));
+            consts.insert(
+                symbol,
+                LiteralConst {
+                    name: range(id.span, base),
+                    text: format!("const {text};"),
+                },
+            );
         }
     }
     consts
@@ -1995,7 +2302,7 @@ impl<'a> Visit<'a> for BinderRefs<'_> {
 struct ValueRefs<'n, 's> {
     binder_names: &'n [&'n str],
     scoping: &'s oxc_semantic::Scoping,
-    literal_consts: &'s FxHashMap<SymbolId, (u32, String)>,
+    literal_consts: &'s FxHashMap<SymbolId, LiteralConst>,
     /// Names a binder parameter.
     generic: bool,
     /// Referenced literal constants.
@@ -2037,7 +2344,7 @@ struct PublicCollector<'m, 'c> {
     /// wrapped `defineProps` the walk visits next.
     pending_defaults: Option<(oxc_span::Span, PropsDefaults)>,
     /// Setup literal constants Vue hoists to module scope.
-    literal_consts: &'c FxHashMap<SymbolId, (u32, String)>,
+    literal_consts: &'c FxHashMap<SymbolId, LiteralConst>,
     /// Literal constants a hoisted value references.
     used_consts: FxHashSet<SymbolId>,
 }
@@ -2068,30 +2375,42 @@ impl PublicCollector<'_, '_> {
     /// binder parameter is rendered over the binder and reaches `surface`.
     /// `contextual` is the type Vue checks the value against in place; the
     /// hoisted value `satisfies` it so its literal members (a `required:
-    /// true`) keep their literal types instead of widening.
+    /// true`) keep their literal types instead of widening. `call` is the
+    /// macro's call.
     fn hoist(
         &mut self,
         name: String,
         expression: &Expression<'_>,
-        surface: PublicSurface,
+        (surface, call): (PublicSurface, SourceRange),
         contextual: Option<&str>,
     ) {
         let text = self.text(expression.span());
+        let authored = vec![Mark::repeats(
+            0,
+            text.len() as u32,
+            range(expression.span(), self.base),
+        )];
         let content = self.content;
-        self.hoist_scanned(name, text, surface, contextual, |refs| {
-            verter_parser::oxc_parse::with_span_stack(content, expression.span(), || {
-                refs.visit_expression(expression)
-            });
-        });
+        self.hoist_scanned(
+            name,
+            (text, authored),
+            (surface, call),
+            contextual,
+            |refs| {
+                verter_parser::oxc_parse::with_span_stack(content, expression.span(), || {
+                    refs.visit_expression(expression)
+                });
+            },
+        );
     }
 
-    /// Hoist `text`, whose binder and literal-constant references `scan`
-    /// visits.
+    /// Hoist a text with its authored parts, whose binder and
+    /// literal-constant references `scan` visits.
     fn hoist_scanned(
         &mut self,
         name: String,
-        text: String,
-        surface: PublicSurface,
+        (text, authored): (String, Vec<Mark>),
+        (surface, call): (PublicSurface, SourceRange),
         contextual: Option<&str>,
         scan: impl FnOnce(&mut ValueRefs<'_, '_>),
     ) {
@@ -2108,14 +2427,19 @@ impl PublicCollector<'_, '_> {
         if generic {
             self.dependent.insert(surface);
         }
-        let text = match contextual {
-            Some(contextual) => format!("({text}) satisfies {contextual}"),
-            None => text,
+        let (text, authored) = match contextual {
+            Some(contextual) => (
+                format!("({text}) satisfies {contextual}"),
+                authored.into_iter().map(|mark| mark.shifted(1)).collect(),
+            ),
+            None => (text, authored),
         };
         self.contract.hoisted.retain(|value| value.name != name);
         self.contract.hoisted.push(HoistedValue {
             name,
             text,
+            authored,
+            stands_for: surface.construct(call),
             generic,
         });
     }
@@ -2147,10 +2471,9 @@ impl PublicCollector<'_, '_> {
                 self.requirement = self.requirement.join(requirement);
                 self.contract.props_defaults = defaults;
             }
-            return DeclaredSurface::TypeArgument {
-                expression: range(ty.span(), self.base),
-                text: self.text(ty.span()),
-            };
+            let expression = range(ty.span(), self.base);
+            let text = self.text(ty.span());
+            return DeclaredSurface::TypeArgument { expression, text };
         }
         let Some(argument) = call.arguments.first().and_then(|a| a.as_expression()) else {
             return DeclaredSurface::None;
@@ -2167,7 +2490,12 @@ impl PublicCollector<'_, '_> {
                 })
                 .collect();
             if let Some(names) = names {
-                return DeclaredSurface::RuntimeNames { names };
+                let ranges = array
+                    .elements
+                    .iter()
+                    .map(|element| range(element.span(), self.base))
+                    .collect();
+                return DeclaredSurface::RuntimeNames { names, ranges };
             }
         }
         let (hoisted, contextual) = if surface == PublicSurface::Props {
@@ -2183,11 +2511,16 @@ impl PublicCollector<'_, '_> {
         } else {
             (RUNTIME_EMITS, None)
         };
-        self.hoist(hoisted.to_string(), argument, surface, contextual);
-        DeclaredSurface::RuntimeOptions {
-            expression: range(argument.span(), self.base),
-            text: self.text(argument.span()),
-        }
+        let macro_call = range(call.span, self.base);
+        self.hoist(
+            hoisted.to_string(),
+            argument,
+            (surface, macro_call),
+            contextual,
+        );
+        let expression = range(argument.span(), self.base);
+        let text = self.text(argument.span());
+        DeclaredSurface::RuntimeOptions { expression, text }
     }
 
     /// `withDefaults(defineProps<T>(), defaults)`: record the defaults for
@@ -2217,8 +2550,9 @@ impl PublicCollector<'_, '_> {
             name = literal.value.to_string();
             options = arguments.next();
         }
+        let macro_call = range(call.span, self.base);
         let required = options.map_or(PropsRequirement::Optional, |options| {
-            self.model_required(ordinal, options)
+            self.model_required(ordinal, options, macro_call)
         });
         let type_arguments = call.type_arguments.as_ref().map(|a| &a.params);
         let mut authored_type = |index: usize| {
@@ -2231,25 +2565,34 @@ impl PublicCollector<'_, '_> {
         };
         let value_type = authored_type(0);
         let modifiers_type = model_modifiers_record(authored_type(1).as_deref());
+        let value_type_range = type_arguments
+            .and_then(|params| params.first())
+            .map(|ty| range(ty.span(), self.base));
         self.requirement = self.requirement.join(required);
         self.contract.models.push(PublicModel {
             name,
             value_type,
+            value_type_range,
             modifiers_type,
             required,
-            call: range(call.span, self.base),
+            call: macro_call,
         });
     }
 
     /// The `required` option of one model's options. A literal flag is read
     /// directly; otherwise the value, or the options members that decide it,
     /// are hoisted so TypeScript reads `required` from their type.
-    fn model_required(&mut self, ordinal: usize, options: &Expression<'_>) -> PropsRequirement {
+    fn model_required(
+        &mut self,
+        ordinal: usize,
+        options: &Expression<'_>,
+        call: SourceRange,
+    ) -> PropsRequirement {
         let Some(object) = options_object(options) else {
             self.hoist(
                 format!("{MODEL_OPTIONS}{ordinal}"),
                 options,
-                PublicSurface::Models,
+                (PublicSurface::Models, call),
                 None,
             );
             return PropsRequirement::Undetermined;
@@ -2264,7 +2607,7 @@ impl PublicCollector<'_, '_> {
                         self.hoist(
                             format!("{MODEL_REQUIRED}{ordinal}"),
                             &property.value,
-                            PublicSurface::Models,
+                            (PublicSurface::Models, call),
                             None,
                         );
                         PropsRequirement::Undetermined
@@ -2279,15 +2622,26 @@ impl PublicCollector<'_, '_> {
                     .iter()
                     .filter(|property| decides_required(property))
                     .collect();
-                let members: Vec<String> = deciding
-                    .iter()
-                    .map(|property| self.text(property.span()))
-                    .collect();
+                let mut members = "{ ".to_owned();
+                let mut authored = Vec::new();
+                for (index, property) in deciding.iter().enumerate() {
+                    if index > 0 {
+                        members.push_str(", ");
+                    }
+                    let start = members.len() as u32;
+                    members.push_str(&self.text(property.span()));
+                    authored.push(Mark::repeats(
+                        start,
+                        members.len() as u32,
+                        range(property.span(), self.base),
+                    ));
+                }
+                members.push_str(" }");
                 let content = self.content;
                 self.hoist_scanned(
                     format!("{MODEL_OPTIONS}{ordinal}"),
-                    format!("{{ {} }}", members.join(", ")),
-                    PublicSurface::Models,
+                    (members, authored),
+                    (PublicSurface::Models, call),
                     Some("{ readonly required?: boolean; readonly [key: string]: unknown }"),
                     |refs| {
                         for property in deciding {
@@ -2340,12 +2694,20 @@ impl PublicCollector<'_, '_> {
 
     fn capture(&mut self, call: &CallExpression<'_>, name: &str) {
         match name {
-            "defineProps" => self.contract.props = self.declared(call, PublicSurface::Props),
-            "defineEmits" => self.contract.emits = self.declared(call, PublicSurface::Events),
+            "defineProps" => {
+                self.contract.calls.props = Some(range(call.span, self.base));
+                self.contract.props = self.declared(call, PublicSurface::Props);
+            }
+            "defineEmits" => {
+                self.contract.calls.emits = Some(range(call.span, self.base));
+                self.contract.emits = self.declared(call, PublicSurface::Events);
+            }
             "defineSlots" => {
+                self.contract.calls.slots = Some(range(call.span, self.base));
                 if let Some(ty) = call.type_arguments.as_ref().and_then(|a| a.params.first()) {
                     self.note_binder(PublicSurface::Slots, ty);
                     self.contract.slots = Some(self.text(ty.span()));
+                    self.contract.slots_range = Some(range(ty.span(), self.base));
                 }
             }
             "defineModel" => self.model(call),

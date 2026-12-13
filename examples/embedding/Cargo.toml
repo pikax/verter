@@ -1,0 +1,15 @@
+# A program outside Verter's workspace, as any program that embeds Verter is:
+# it has its own `[workspace]` and lock file, and `verter_embed` is the only
+# Verter crate it names.
+[package]
+name = "embedding_example"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.96"
+license = "MIT"
+publish = false
+
+[dependencies]
+verter_embed = { path = "../../crates/verter_embed" }
+
+[workspace]

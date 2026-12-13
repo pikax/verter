@@ -16,6 +16,7 @@ use crate::template::oxc::types::Dynamism;
 use crate::template::vue_syntax::{
     camelize, is_handler_reference, needs_quoted_key, to_pascal_case, trim_handler_body,
 };
+use verter_macro_dto::model_modifiers_prop_name;
 
 impl<'c> VaporCompiler<'c> {
     pub(super) fn build_component(
@@ -492,7 +493,7 @@ impl<'c> VaporCompiler<'c> {
         }
         parts.extend([
             Part::Text(", "),
-            Part::Text(key(format!("{}Modifiers", arg.unwrap_or("model")))),
+            Part::Text(key(model_modifiers_prop_name(arg.unwrap_or("modelValue")))),
             Part::Text(": { "),
         ]);
         for (position, modifier) in modifiers.into_iter().enumerate() {

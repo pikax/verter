@@ -124,6 +124,7 @@ mod tests {
             binding_name: None,
             model_name: None,
             has_inherit_attrs_false: false,
+            component_name: None,
             prop_fields: vec![],
             emit_fields,
             slot_fields: vec![],

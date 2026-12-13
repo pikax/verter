@@ -83,6 +83,81 @@ impl VerterHost {
             .clone()
     }
 
+    /// The syntax errors of a committed carrier's script blocks, in carrier
+    /// offsets. The carrier parser reads the blocks' tags, not their code, so
+    /// these are not among the diagnostics of an upsert.
+    #[must_use]
+    pub fn script_syntax_errors(
+        &self,
+        canonical_id: &str,
+    ) -> Vec<verter_compiler::RecoveredSyntaxDiagnostic> {
+        let canonical_id = self.resolve_alias_or_canonical(canonical_id);
+        let Some(snapshot) = self.scheduler.try_get_source(&canonical_id) else {
+            return Vec::new();
+        };
+        snapshot
+            .downcast_data::<host_executor::HostSourceData>()
+            .and_then(|data| data.framework_parse.as_deref())
+            .map(|parse| verter_compiler::script_syntax_errors(&snapshot.source, parse))
+            .unwrap_or_default()
+    }
+
+    /// Template facts of a committed carrier's own bytes, for a caller that
+    /// reads one component instead of compiling it.
+    ///
+    /// Unlike the template of [`Self::get_analysis`], these include what the
+    /// parser kept of a broken template (marked by `has_expression_errors`)
+    /// and do not wait for the files other blocks name with `src`. They carry
+    /// no class domains and no unused-declaration facts, and are not retained.
+    #[must_use]
+    pub fn own_template_analysis(
+        &self,
+        canonical_id: &str,
+    ) -> Option<verter_session_query::analysis::template::TemplateAnalysisSnapshot> {
+        let canonical_id = self.resolve_alias_or_canonical(canonical_id);
+        let snapshot = self.scheduler.try_get_source(&canonical_id)?;
+        let data = snapshot.downcast_data::<host_executor::HostSourceData>()?;
+        let facts =
+            verter_compiler::framework_common::registered_carrier_projection::template_facts_from_catalog(
+                data.framework_parse.as_deref()?,
+                &snapshot.source,
+                verter_compiler::framework_common::registered_carrier_projection::TemplateFactsBasis::Recovered,
+            )?;
+        let script = self.get_analysis(&canonical_id)?;
+        Some(crate::template_convert::convert_raw_to_analysis(
+            (&facts).into(),
+            &crate::host_resolve::template_converter_inputs(&script.imports, &script.bindings),
+            &crate::template_convert::TemplateClassDomainIndex::empty(),
+            None,
+        ))
+    }
+
+    /// What the markup of a committed Svelte component refers to and uses,
+    /// for a caller that reads one component instead of compiling it.
+    ///
+    /// `None` for a file that is not a Svelte component. Read from the
+    /// retained parse on every call and not retained itself.
+    #[must_use]
+    pub fn svelte_markup(&self, canonical_id: &str) -> Option<SvelteMarkup> {
+        let canonical_id = self.resolve_alias_or_canonical(canonical_id);
+        let snapshot = self.scheduler.try_get_source(&canonical_id)?;
+        let data = snapshot.downcast_data::<host_executor::HostSourceData>()?;
+        let parsed =
+            crate::typeinfo::adapters::svelte::svelte_parse(data.framework_parse.as_deref()?)?;
+        let inventory = verter_compiler::svelte::template_inventory::SvelteTemplateInventory::read(
+            &parsed,
+            &snapshot.source,
+        );
+        Some(SvelteMarkup {
+            references: inventory
+                .references
+                .iter()
+                .map(crate::template_convert::identifier_reference)
+                .collect(),
+            inventory,
+        })
+    }
+
     /// Clone the structure and revision stamp from one committed source record.
     #[doc(hidden)]
     pub fn registered_file_structure_snapshot(
@@ -293,5 +368,28 @@ impl VerterHost {
         let raw = &ad.style_analyses;
 
         Some(raw.as_ref().clone())
+    }
+}
+
+/// The markup of one Svelte component; see [`VerterHost::svelte_markup`].
+#[derive(Debug, Clone)]
+pub struct SvelteMarkup {
+    /// The inventory's references, in the form template analysis has them.
+    pub references: Vec<verter_session_query::analysis::template::TemplateIdentifierReference>,
+    pub inventory: verter_compiler::svelte::template_inventory::SvelteTemplateInventory,
+}
+
+impl SvelteMarkup {
+    /// The markup's own declaration of the component `usage` names, in the
+    /// form template analysis has it.
+    #[must_use]
+    pub fn declaration_of(
+        &self,
+        usage: &verter_compiler::svelte::template_inventory::SvelteComponentUsage,
+    ) -> Option<verter_session_query::analysis::template::TemplateIdentifierDeclaration> {
+        usage
+            .declaration
+            .as_ref()
+            .map(crate::template_convert::identifier_declaration)
     }
 }

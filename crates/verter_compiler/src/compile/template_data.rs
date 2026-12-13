@@ -4,6 +4,7 @@
 //! `verter_type_expr` carrier. `verter_session` converts them into
 //! `verter_session_query::analysis::template::TemplateAnalysisSnapshot`.
 
+use super::template_identifiers::{IdentifierInventory, RawIdentifierReference, TemplateScope};
 use crate::ast::types::{AstNodeKind, ElementNode, TemplateAst};
 use crate::common::Span;
 use crate::template::binding::BindingType;
@@ -31,6 +32,9 @@ pub struct RawTemplateData {
     /// member read are NOT whole-object escapes; the unused-declaration
     /// population matches these against `binding_occurrences` by root span.
     pub member_reads: Vec<RawMemberRead>,
+    /// Every identifier reference of every template expression in source
+    /// order, template locals and globals included.
+    pub identifier_references: Vec<RawIdentifierReference>,
     pub template_refs: Vec<RawTemplateRef>,
     pub event_handlers: Vec<RawEventHandler>,
     pub v_for_directives: Vec<RawVForData>,
@@ -360,6 +364,7 @@ pub fn extract_raw_template_data(
 ) -> RawTemplateData {
     let mut data = RawTemplateData::default();
     let mut max_depth: u16 = 0;
+    let mut identifiers = IdentifierInventory::new(source);
     let ctx = ExtractCtx {
         ast,
         oxc_ast,
@@ -383,6 +388,7 @@ pub fn extract_raw_template_data(
         depth: 0,
         parent_tag: None,
         parent_element_index: None,
+        scope: None,
         if_chain: None,
     }];
     while let Some(list) = lists.last_mut() {
@@ -398,13 +404,16 @@ pub fn extract_raw_template_data(
         list.next += 1;
         let parent_tag = list.parent_tag.clone();
         let (depth, parent_element_index) = (list.depth, list.parent_element_index);
+        let scope = list.scope.clone();
         if let Some(children) = walk_node_for_extraction(
             &ctx,
             child_id,
             depth,
             parent_tag.as_deref(),
             parent_element_index,
+            scope,
             &mut data,
+            &mut identifiers,
             &mut max_depth,
             &mut list.if_chain,
         ) {
@@ -412,18 +421,23 @@ pub fn extract_raw_template_data(
         }
     }
 
+    let identifiers = identifiers.finish();
+    data.identifier_references = identifiers.references;
+    data.has_expression_errors |= identifiers.incomplete;
     data.max_nesting_depth = max_depth;
     data
 }
 
 /// One sibling list of the template walk: the children, the next one to
-/// walk, where they sit, and their v-if chain.
+/// walk, where they sit, the names declared around them, and their v-if
+/// chain.
 struct SiblingWalk<'a> {
     children: &'a [NodeId],
     next: usize,
     depth: u16,
     parent_tag: Option<std::rc::Rc<str>>,
     parent_element_index: Option<u32>,
+    scope: Option<std::rc::Rc<TemplateScope>>,
     if_chain: Option<RawIfChain>,
 }
 
@@ -436,7 +450,9 @@ fn walk_node_for_extraction<'a>(
     depth: u16,
     parent_tag: Option<&str>,
     parent_element_index: Option<u32>,
+    scope: Option<std::rc::Rc<TemplateScope>>,
     data: &mut RawTemplateData,
+    identifiers: &mut IdentifierInventory<'a>,
     max_depth: &mut u16,
     current_if_chain: &mut Option<RawIfChain>,
 ) -> Option<SiblingWalk<'a>> {
@@ -518,6 +534,10 @@ fn walk_node_for_extraction<'a>(
             }
 
             extract_binding_occurrences(oxc_data, ctx.bindings, ctx.source, data);
+            let children_scope = match oxc_data {
+                OxcNodeData::Element(parsed) => identifiers.element(el, parsed, scope),
+                _ => scope,
+            };
 
             // The children walk next, with a v-if chain of their own.
             return el.content.as_ref().map(|content| SiblingWalk {
@@ -526,6 +546,7 @@ fn walk_node_for_extraction<'a>(
                 depth: current_depth,
                 parent_tag: Some(std::rc::Rc::from(tag_name.as_str())),
                 parent_element_index: Some(this_element_index),
+                scope: children_scope,
                 if_chain: None,
             });
         }
@@ -534,6 +555,7 @@ fn walk_node_for_extraction<'a>(
 
             if let OxcNodeData::Interpolation(ref oxc_expr) = oxc_data {
                 note_expression_completeness(oxc_expr, ctx.source, data);
+                identifiers.interpolation(oxc_expr, scope.as_deref());
                 if let Some(ref result) = oxc_expr.bindings {
                     for binding in &result.bindings {
                         if !binding.ignore {

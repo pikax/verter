@@ -138,6 +138,7 @@ mod collect_local_constructor_binding_keys_tests {
             binding_name: None,
             model_name: None,
             has_inherit_attrs_false: false,
+            component_name: None,
             prop_fields,
             emit_fields: Vec::new(),
             slot_fields: Vec::new(),

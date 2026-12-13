@@ -373,6 +373,21 @@ test("the classifier's own escape hatches force every lane on and name why", () 
   }
 });
 
+test("the example application runs the lanes that compile and check it", () => {
+  for (const file of ["examples/src/App.vue", "examples/src/css/index.ts"]) {
+    const { impact, gates } = select([file]);
+    assert.equal(impact.full, false, JSON.stringify(impact.fullReasons));
+    assert.equal(gates.rust, "true", file);
+    assert.equal(gates.providers, "true", file);
+  }
+  // The project its live cases check it in.
+  for (const file of ["examples/tsconfig.json", "examples/package.json", "examples/env.d.ts"]) {
+    const { impact, gates } = select([file]);
+    assert.equal(impact.full, false, JSON.stringify(impact.fullReasons));
+    assert.equal(gates.providers, "true", file);
+  }
+});
+
 test("a change to CI-inert paths only runs no lane", () => {
   // The shape of a kernel architecture pull request: prose and the inventory
   // products it ratifies, which no CI job reads.
@@ -381,7 +396,7 @@ test("a change to CI-inert paths only runs no lane", () => {
     "tests/kernel/CPF0/products/carrier-split-inventory.v1.json",
     "CONTRIBUTING.md",
     "tests/web-product/WDX0/manifest.json",
-    "examples/src/App.vue",
+    "examples/info.ts",
     ".github/workflows/benchmark.yml",
   ]);
   assert.equal(impact.full, false, JSON.stringify(impact.fullReasons));

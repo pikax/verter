@@ -1,0 +1,184 @@
+use super::*;
+use crate::compile::template_data::RawTemplateData;
+use oxc_allocator::Allocator;
+
+fn extract(source: &str) -> RawTemplateData {
+    let alloc = Allocator::new();
+    let options = crate::compile::legacy_test_support::CodegenOptions {
+        filename: Some("Test.vue".to_string()),
+        ..Default::default()
+    };
+    let verter_opts = crate::compile::legacy_test_support::VerterCompileOptions {
+        extract_template_data: true,
+        ..Default::default()
+    };
+    crate::compile::legacy_test_support::compile(
+        source,
+        &options,
+        &verter_opts,
+        &crate::compile::VueMacroSemanticInput::Unavailable,
+        &alloc,
+    )
+    .template_data
+    .expect("template data was requested")
+}
+
+/// One line per reference: `name access`, then where its declaration starts,
+/// counted in whole-word occurrences of the name (`#0` is the first).
+/// The authored text at every span is checked on the way.
+fn lines(source: &str) -> Vec<String> {
+    let nth = |name: &str, start: u32| {
+        let word = |byte: Option<&u8>| byte.is_some_and(u8::is_ascii_alphanumeric);
+        let bytes = source.as_bytes();
+        source
+            .match_indices(name)
+            .filter(|(at, _)| {
+                !word(at.checked_sub(1).and_then(|before| bytes.get(before)))
+                    && !word(bytes.get(at + name.len()))
+            })
+            .position(|(at, _)| at == start as usize)
+            .unwrap_or_else(|| panic!("`{name}` does not start at {start}"))
+    };
+    extract(source)
+        .identifier_references
+        .iter()
+        .map(|reference| {
+            let authored = reference.span.slice(source);
+            assert_eq!(camelize(authored), reference.name);
+            match &reference.declaration {
+                None => format!("{} {:?}", reference.name, reference.access),
+                Some(declaration) => {
+                    assert_eq!(declaration.span.slice(source), reference.name);
+                    format!(
+                        "{} {:?} {:?}#{}",
+                        reference.name,
+                        reference.access,
+                        declaration.kind,
+                        nth(&reference.name, declaration.span.start)
+                    )
+                }
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn every_reference_states_its_access_and_template_declaration() {
+    let cases: &[(&str, &[&str])] = &[
+        // Globals and unknown names stay in the inventory.
+        (
+            "{{ count + Math.max(total, 1) }}",
+            &["count Read", "Math Read", "total Read"],
+        ),
+        (
+            r#"<b @click="save" @blur="save(id); n++; [a, { b }] = pair"/>"#,
+            &[
+                "save Read",
+                "save Call",
+                "id Read",
+                "n Write",
+                "a Write",
+                "b Write",
+                "pair Read",
+            ],
+        ),
+        // Only a bare name is assigned by `v-model`; a member path reads it.
+        (
+            r#"<input v-model="name"><input v-model="form.name">"#,
+            &["name Write", "form Read"],
+        ),
+        (
+            r#"<C :foo-bar :[key]="v"/>"#,
+            &["fooBar Read", "key Read", "v Read"],
+        ),
+        // The source computes outside the aliases, the key inside them.
+        (
+            r#"<li v-for="(item, i) in item.list" :key="i">{{ item }}</li>"#,
+            &["item Read", "i Read ForAlias#0", "item Read ForAlias#0"],
+        ),
+        (
+            r#"<li v-for="{ id, tag: { x } } in rows">{{ id }}{{ x }}{{ tag }}</li>{{ id }}"#,
+            &[
+                "rows Read",
+                "id Read ForAlias#0",
+                "x Read ForAlias#0",
+                "tag Read",
+                "id Read",
+            ],
+        ),
+        // Slot parameters reach their own defaults and the content, not the
+        // directives beside them.
+        (
+            r#"<C :a="row" #item="{ row, size = row.size + base }">{{ row }}{{ size }}</C>"#,
+            &[
+                "row Read",
+                "row Read SlotParameter#1",
+                "base Read",
+                "row Read SlotParameter#1",
+                "size Read SlotParameter#0",
+            ],
+        ),
+        // Callback parameters shadow the outer alias; hoisted functions and
+        // `var`s resolve before their declaration.
+        (
+            r#"<li v-for="x in xs" :a="ys.map(x => x + z)"/>"#,
+            &["xs Read", "ys Read", "x Read ExpressionLocal#1", "z Read"],
+        ),
+        (
+            r#"<b @click="() => { go(); { var t = 1 } function go() { t = 2 } }"/>"#,
+            &["go Call ExpressionLocal#1", "t Write ExpressionLocal#0"],
+        ),
+    ];
+    for (template, expected) in cases {
+        let source =
+            format!("<script setup lang=\"ts\"></script>\n<template>{template}</template>");
+        assert_eq!(lines(&source), *expected, "{template}");
+    }
+}
+
+#[test]
+fn type_positions_are_references_with_exact_spans() {
+    // The inside of an annotation keeps parse-relative positions in the
+    // retained slot tree, so a wrong base shows up as a wrong slice.
+    let source = "<script setup lang=\"ts\"></script>\n<template><C #item=\"{ row }: { row: Row<typeof base> }\">{{ (row as Wide)!.id as const }}</C></template>";
+    assert_eq!(
+        lines(source),
+        [
+            "Row Type",
+            "base Type",
+            "row Read SlotParameter#0",
+            "Wide Type"
+        ]
+    );
+}
+
+#[test]
+fn the_inventory_covers_every_script_binding_occurrence() {
+    // Two extractions read the same expressions; the narrower one must never
+    // know a reference the complete one misses.
+    let source = r#"<script setup>
+const list = [], fmt = (v) => v, open = 1, name = '', slot = 'a', attrs = {}
+</script>
+<template>
+  <Card v-if="open" v-bind="attrs" :title="`a${fmt(name)}`" @close="open = !open" :name>
+    <template v-for="(row, i) of list.filter((r) => r.ok && open)" :key="i" #[slot]="{ cell = fmt(row) }">
+      {{ fmt(cell) }} {{ { name, [slot]: row } }}
+      <input v-model="name" @input="(e) => { const open = e; fmt(open) }">
+    </template>
+  </Card>
+</template>"#;
+    let data = extract(source);
+    assert!(!data.has_expression_errors);
+    assert!(data.binding_occurrences.len() > 12);
+    for occurrence in &data.binding_occurrences {
+        assert!(
+            data.identifier_references
+                .iter()
+                .any(|reference| reference.span == occurrence.span
+                    && reference.name == occurrence.name),
+            "`{}` at {:?} is missing",
+            occurrence.name,
+            occurrence.span
+        );
+    }
+}

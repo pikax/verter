@@ -21,6 +21,14 @@ pub enum TsgoApiError {
     Spawn(String),
     /// Low-level transport I/O failure (pipe read/write, child exit).
     Transport(String),
+    /// The engine answered this request with an error of its own; the wire is
+    /// intact ([`crate::blocking::BlockingClient`]).
+    Engine {
+        /// The refused method.
+        method: String,
+        /// What the engine said about it.
+        message: String,
+    },
     /// The request was cancelled before (or while) it was in flight.
     Cancelled,
     /// A bounded operation exceeded its timeout before its transport round-trip
@@ -53,6 +61,9 @@ impl fmt::Display for TsgoApiError {
             }
             TsgoApiError::Spawn(m) => write!(f, "tsgo spawn error: {m}"),
             TsgoApiError::Transport(m) => write!(f, "tsgo transport error: {m}"),
+            TsgoApiError::Engine { method, message } => {
+                write!(f, "tsgo engine error for `{method}`: {message}")
+            }
             TsgoApiError::Cancelled => write!(f, "tsgo request cancelled"),
             TsgoApiError::Timeout(m) => write!(f, "tsgo operation timed out: {m}"),
             TsgoApiError::Closed => write!(f, "tsgo client closed"),

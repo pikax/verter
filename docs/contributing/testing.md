@@ -282,9 +282,11 @@ killed: on macOS nothing outside the group is within the teardown's reach,
 and a simultaneous loss of supervisor and watchdog leaves the group unowned.
 
 `VERTER_SUPERVISE_FAULT` (`containment`, `telemetry`, `telemetry-midrun`,
-`die-after-spawn`)
+`die-after-spawn`, `end-before-release`)
 injects a supervisor fault for the tests that prove each fail-closed path; it
-is never passed to the child. The crate's integration tests
+is never passed to the child. `end-before-release` holds the release until the
+child has ended: on Linux, where a program runs from `exec`, it is then still
+reported as run. The crate's integration tests
 (`cargo test -p verter_supervise`) run the real supervisor over the
 `verter-supervise-fixture` process tree. On Linux the backend-dependent cases
 are ignored by default because they need a delegated cgroup; run them with

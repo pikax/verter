@@ -8,6 +8,7 @@ use crate::ide::vue_projection::checking_fragment::{
     CheckingFragment, PlacedStatement, PreludeDeclaration,
 };
 use crate::ide::vue_projection::component_resolution::ComponentResolutionProjection;
+use crate::ide::vue_projection::generated_text::GeneratedText;
 use crate::template::vue_syntax::builtin_component;
 pub use crate::template::vue_syntax::BuiltinComponent;
 use rustc_hash::FxHashSet;
@@ -105,14 +106,19 @@ impl BuiltinProjection {
 
     /// Keep ordinary component fallbacks, excluding builtin uses whose
     /// constructors come directly from Vue's published surface.
-    #[must_use]
-    pub fn render_fallbacks(&self, resolution: &ComponentResolutionProjection) -> String {
+    pub(crate) fn write_fallbacks(
+        &self,
+        resolution: &ComponentResolutionProjection,
+        source: &str,
+        plan: &ProjectionPlan,
+        out: &mut GeneratedText,
+    ) {
         let builtin_ids: FxHashSet<_> = self.obligations.iter().map(|o| &o.use_id).collect();
         let mut ordinary = resolution.clone();
         ordinary
             .observations
             .retain(|o| !builtin_ids.contains(&o.use_id));
-        ordinary.render_fallbacks()
+        ordinary.write_fallbacks(source, plan, out);
     }
 }
 

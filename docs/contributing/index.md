@@ -10,7 +10,7 @@ How to contribute to Verter.
 
 - **Node.js** 18+ and **pnpm** 9+
 - **[rustup](https://rustup.rs/)** — `rust-toolchain.toml` pins the exact compiler plus
-  `rustfmt`, `clippy`, and the `wasm32-unknown-unknown` target, and rustup installs all of
+  `rustfmt`, `clippy`, `rust-src`, and the `wasm32-unknown-unknown` target, and rustup installs all of
   them on your first `cargo` invocation in the repo. Install `cargo-nextest` separately.
 - **VS Code** (for extension development)
 

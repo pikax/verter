@@ -205,7 +205,10 @@ a default slot moved after named slots retains its marker and authored maps.
 JavaScript runtime producers remove TypeScript ranges while emitting each retained
 expression, including loop sources and server expression segments. The shared
 expression writer also expands a renamed loop-local shorthand into its authored
-property key and rewritten value. A server default slot carries control-flow
+property key and rewritten value. A value-less binding named by a reserved word
+(`:class`) reads that member of the instance in every target, since the bare word
+is not an expression; `stands_alone` lists the names that keep their spelling.
+A server default slot carries control-flow
 closers at its exclusive source boundary in its relocation suffix.
 The carrier parser classifies text with HTML's ASCII whitespace predicate;
 non-breaking spaces, literal or entity-encoded, remain significant children.
@@ -583,6 +586,10 @@ binding contexts so an unused directive prelude is not emitted. Type tests live 
 `packages/types/src/directives/directives.spec.ts`; checking-module tests cover
 generated syntax, placement and source anchors. Keep the shared helper's source,
 compiler preludes, published declaration and provider fallbacks synchronized.
+
+### Svelte template nesting
+
+The Svelte template is parsed, walked and dropped by recursion. `MAX_TEMPLATE_NESTING` (`svelte/parser/tokenizer.rs`) bounds how many element and block bodies are open at once, so every walk of the tree fits a 2 MiB thread stack; a new walk needs no bound of its own. Past the limit the parser reports one `nesting-too-deep` error, sets `ParsedSvelte.nested_too_deep` and ends the template there. Such a tree is not the component: `compile_client` refuses it with `UnsupportedSvelteRuntimeSurface::NestingTooDeep`, and a consumer that lists what a component holds must report itself incomplete.
 
 ### Svelte IDE structural projection
 

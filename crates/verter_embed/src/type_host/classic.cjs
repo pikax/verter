@@ -1,0 +1,448 @@
+// The program a type host runs in the JavaScript runtime it is given: it loads
+// the `typescript` package it is told to and answers queries about positions.
+//
+// One JSON message per line, in turns. The host sends a request; until the
+// answer (`done` or `failed`) is written, every line written asks the host for
+// a file and the next line read is its reply. Offsets are UTF-16. The files of
+// the project come from the host alone: only TypeScript's own `lib.*.d.ts` are
+// read from disk, and, when the host allows them, language-service plugins and
+// program transformers.
+"use strict";
+const fs = require("node:fs");
+const path = require("node:path");
+
+let unread = Buffer.alloc(0);
+const chunk = Buffer.alloc(1 << 16);
+const idle = new Int32Array(new SharedArrayBuffer(4));
+
+function whenReady(operation) {
+  for (;;) {
+    try {
+      return operation();
+    } catch (error) {
+      if (error.code !== "EAGAIN") throw error;
+      Atomics.wait(idle, 0, 0, 1);
+    }
+  }
+}
+
+function receive() {
+  const parts = [];
+  for (;;) {
+    const end = unread.indexOf(10);
+    if (end >= 0) {
+      parts.push(unread.subarray(0, end));
+      unread = unread.subarray(end + 1);
+      return JSON.parse(Buffer.concat(parts).toString("utf8"));
+    }
+    parts.push(unread);
+    let length = 0;
+    try {
+      length = whenReady(() => fs.readSync(0, chunk, 0, chunk.length, null));
+    } catch (error) {
+      if (error.code !== "EOF") throw error;
+    }
+    if (length === 0) process.exit(0);
+    unread = Buffer.from(chunk.subarray(0, length));
+  }
+}
+
+function send(message) {
+  // Half a surrogate pair is no character, and the host reads none.
+  const text = JSON.stringify(message).replace(/\\(?:\\|ud[89a-f]..)/g, (escape) =>
+    escape === "\\\\" ? escape : "\\ufffd",
+  );
+  const bytes = Buffer.from(`${text}\n`, "utf8");
+  for (let sent = 0; sent < bytes.length; ) {
+    sent += whenReady(() => fs.writeSync(1, bytes, sent));
+  }
+}
+
+function ask(question) {
+  send(question);
+  return receive();
+}
+
+// Standard output carries the messages, so whatever else is loaded here must
+// not print to it, and a failure to load is one of them.
+globalThis.console = new (require("node:console").Console)(process.stderr);
+process.on("uncaughtException", (error) => {
+  send({ failed: String(error?.message ?? error) });
+  process.exit(1);
+});
+
+const start = receive();
+const libraries = path.posix.dirname(start.typescript);
+const ts = require(start.typescript);
+
+const texts = new Map();
+const stored = new Map();
+
+/** What `make` answers for `key`, kept in `map`. */
+function once(map, key, make) {
+  if (!map.has(key)) map.set(key, make());
+  return map.get(key);
+}
+
+const isLibrary = (name) =>
+  path.posix.dirname(name) === libraries && /^lib\..*\.?d\.ts$/.test(path.posix.basename(name));
+
+const readFile = (name) =>
+  once(texts, name, () => {
+    if (!isLibrary(name)) return ask({ read: name }) ?? undefined;
+    try {
+      return fs.readFileSync(name, "utf8");
+    } catch {
+      return undefined;
+    }
+  });
+const fileExists = (name) => readFile(name) !== undefined;
+const realpath = (name) =>
+  isLibrary(name) ? name : once(stored, name, () => ask({ real: name }) ?? name);
+
+/** The parts of a host no file has to be asked for. No directory is listed. */
+const directories = {
+  useCaseSensitiveFileNames: () => true,
+  // Whether a directory exists is known only from the files in it.
+  directoryExists: () => true,
+  getDirectories: () => [],
+  readDirectory: () => [],
+};
+
+/** Give virtual documents the options they need; see REQUIRED_COMPILER_OPTIONS. */
+function prepare(options) {
+  delete options.plugins;
+  options.noEmit = true;
+  options.allowJs = true;
+  options.allowNonTsExtensions = true;
+  const complete = /^lib\.(es6|es20\d\d|esnext)(\.full)?\.d\.ts$/;
+  if (options.lib) {
+    if (!options.lib.some((name) => complete.test(name))) options.lib.push("lib.es2015.d.ts");
+    if (!options.lib.includes("lib.dom.d.ts")) options.lib.push("lib.dom.d.ts");
+  } else if ((options.target ?? ts.ScriptTarget.ES5) < ts.ScriptTarget.ES2015) {
+    options.lib = ["lib.es6.d.ts"];
+  }
+  // The classic resolution finds no package, not even Vue.
+  const { Classic, Bundler, Node10 } = ts.ModuleResolutionKind;
+  if (Classic !== undefined && ts.getEmitModuleResolutionKind?.(options) === Classic) {
+    const modules = options.module ?? ts.ModuleKind.ES2015;
+    const bundles = modules >= ts.ModuleKind.ES2015 && modules <= ts.ModuleKind.ESNext;
+    options.moduleResolution = bundles ? Bundler : Node10;
+  }
+  return options;
+}
+
+function configuration(name) {
+  if (!name) {
+    const { options } = ts.convertCompilerOptionsFromJson(
+      { strict: true, target: "esnext", module: "esnext", moduleResolution: "bundler" },
+      start.root,
+    );
+    return { options: prepare(options), roots: [], plugins: [] };
+  }
+  const { config } = ts.readConfigFile(name, readFile);
+  const host = { ...directories, readFile, fileExists, realpath };
+  const directory = path.posix.dirname(name);
+  const parsed = ts.parseJsonConfigFileContent(config ?? {}, host, directory, {}, name);
+  const plugins = parsed.options.plugins ?? [];
+  return { options: prepare(parsed.options), roots: parsed.fileNames, plugins };
+}
+
+/** A file as the program names it: a component by its virtual document. */
+function programName(name) {
+  if (!start.components.some((extension) => name.endsWith(extension))) return name;
+  return [".ts", ".tsx", ".js", ".jsx"].map((end) => name + end).find(fileExists) ?? name;
+}
+
+/** The exports of a module of the project's own code, from disk. */
+function projectCode(name, directory) {
+  const module = require(require.resolve(name, { paths: [directory] }));
+  return module?.default ?? module;
+}
+
+/** How many programs with a file of their own are kept of a configuration. */
+const KEPT = 4;
+
+/** The files parsed so far. None is let go of: the programs kept share them. */
+const documents = {
+  ...ts.createDocumentRegistry(true, start.root),
+  releaseDocument() {},
+  releaseDocumentWithKey() {},
+};
+
+class Project {
+  constructor(name) {
+    const { options, roots, plugins } = configuration(name);
+    this.options = options;
+    this.roots = new Set([...roots, ...start.roots].map(programName));
+    this.added = [];
+    this.programs = new Map();
+    this.version = 0;
+    const directory = name ? path.posix.dirname(name) : start.root;
+    const cache = ts.createModuleResolutionCache(directory, (file) => file, options);
+    const host = {
+      ...directories,
+      readFile,
+      fileExists,
+      realpath,
+      getCurrentDirectory: () => directory,
+      getCompilationSettings: () => options,
+      getDefaultLibFileName: (chosen) => `${libraries}/${ts.getDefaultLibFileName(chosen)}`,
+      getScriptFileNames: () => [...new Set([...this.roots, ...this.added])],
+      getProjectVersion: () => String(this.version),
+      getScriptVersion: () => "0",
+      getScriptSnapshot: (file) => {
+        const text = readFile(file);
+        return text === undefined ? undefined : ts.ScriptSnapshot.fromString(text);
+      },
+      // A package standing in for one of TypeScript's own `lib` files is looked
+      // for only when the configuration asks, as TypeScript does from 6 on.
+      resolveLibrary: options.libReplacement
+        ? undefined
+        : () => ({ resolvedModule: undefined, failedLookupLocations: [] }),
+      resolveModuleNameLiterals: (names, importer, redirected, settings, source) =>
+        names.map((literal) => {
+          const mode = ts.getModeForUsageLocation(source, literal, settings);
+          const resolve = (specifier) =>
+            ts.resolveModuleName(specifier, importer, settings, host, cache, redirected, mode);
+          const found = resolve(literal.text);
+          if (found.resolvedModule) return found;
+          // An ES module names its files in full, so TypeScript adds nothing to
+          // a component's name; `.js` is what names a TypeScript file there.
+          const component = start.components.some((end) => literal.text.endsWith(end));
+          return component ? resolve(`${literal.text}.js`) : found;
+        }),
+    };
+    this.service = ts.createLanguageService(host, documents);
+    if (start.plugins) this.decorate(host, plugins, directory);
+    this.transforms = start.transformers
+      ? plugins.filter((entry) => entry.transform && entry.transformProgram)
+      : [];
+    this.host = host;
+    this.directory = directory;
+  }
+
+  /** Let the language-service plugins of the configuration wrap the service. */
+  decorate(host, plugins, directory) {
+    const logger = {
+      info() {},
+      msg() {},
+      close() {},
+      hasLevel: () => false,
+      loggingEnabled: () => false,
+      perftrc() {},
+      startGroup() {},
+      endGroup() {},
+      getLogFileName: () => undefined,
+    };
+    for (const config of plugins) {
+      if (typeof config.name !== "string") continue;
+      const factory = projectCode(config.name, directory);
+      const project = {
+        projectService: { logger },
+        getCompilerOptions: () => this.options,
+        getCurrentDirectory: () => directory,
+        getProjectName: () => directory,
+        getLanguageService: () => this.service,
+        fileExists,
+        readFile,
+      };
+      this.service = factory({ typescript: ts }).create({
+        config,
+        project,
+        languageService: this.service,
+        languageServiceHost: host,
+        serverHost: { ...ts.sys, readFile, fileExists },
+      });
+    }
+  }
+
+  /** The program of the configuration's files, with the file `extra` if named. */
+  program(extra) {
+    let program = this.programs.get(extra);
+    if (!program) {
+      this.added = extra === null ? [] : [extra];
+      this.version += 1;
+      program = this.service.getProgram();
+      for (const { transform, ...config } of this.transforms) {
+        const apply = projectCode(transform, this.directory);
+        program = apply(program, this.host, config, { ts }) ?? program;
+      }
+    }
+    // The last one used is the last to go.
+    this.programs.delete(extra);
+    this.programs.set(extra, program);
+    const others = [...this.programs.keys()].filter((key) => key !== null);
+    for (const old of others.slice(0, -KEPT)) this.programs.delete(old);
+    return program;
+  }
+
+  /** Which of `files` are in the program without being added to it. */
+  holds(files) {
+    if (this.roots.size === 0) return files.map(() => false);
+    const program = this.program(null);
+    return files.map((file) => program.getSourceFile(file) !== undefined);
+  }
+}
+
+/** The innermost node holding the character at `position`. */
+function nodeAt(source, position) {
+  let node = source;
+  for (;;) {
+    const holds = (child) => child.getStart(source) <= position && position < child.end;
+    const child = ts.forEachChild(node, (child) => (holds(child) ? child : undefined));
+    if (!child) return node;
+    node = child;
+  }
+}
+
+/** Whether something can be said about the type of `node` itself. */
+const isNamed = (node) =>
+  ts.isIdentifier(node) ||
+  ts.isPrivateIdentifier(node) ||
+  ts.isLiteralExpression(node) ||
+  ts.isTemplateExpression(node) ||
+  [ts.SyntaxKind.ThisKeyword, ts.SyntaxKind.SuperKeyword].includes(node.kind);
+
+function describe(declaration) {
+  const source = declaration.getSourceFile();
+  const range = (node) => [node.getStart(source), node.end];
+  if (ts.isSourceFile(declaration)) {
+    return { file: source.fileName, range: [0, source.end], name: [0, 0] };
+  }
+  const name = ts.getNameOfDeclaration(declaration) ?? declaration;
+  return { file: source.fileName, range: range(declaration), name: range(name) };
+}
+
+/** The symbol an import stands for in the end, if that can be found. */
+function followed(checker, symbol) {
+  if (!symbol || !(symbol.flags & ts.SymbolFlags.Alias)) return symbol;
+  const target = checker.getAliasedSymbol(symbol);
+  return target.declarations?.length ? target : symbol;
+}
+
+function declarations(checker, symbol) {
+  return (followed(checker, symbol)?.declarations ?? []).map((declaration) => {
+    const found = describe(declaration);
+    // `{ count }` declares a property that is another name for `count`.
+    if (ts.isShorthandPropertyAssignment(declaration)) {
+      const value = checker.getShorthandAssignmentValueSymbol(declaration);
+      found.value = (followed(checker, value)?.declarations ?? []).map(describe);
+    }
+    return found;
+  });
+}
+
+/** The property an object literal's key fills in the type expected of it. */
+function expectedProperty(checker, node) {
+  const element = node.parent;
+  if (!element || element.name !== node || !ts.isObjectLiteralElementLike(element)) return;
+  const type = checker.getContextualType(element.parent);
+  const name = ts.isIdentifier(node) || ts.isStringLiteralLike(node) ? node.text : undefined;
+  if (!type || name === undefined) return;
+  const property = checker.getPropertyOfType(checker.getNonNullableType(type), name);
+  return property?.declarations?.length ? property : undefined;
+}
+
+function definitions(checker, node) {
+  const symbol = expectedProperty(checker, node) ?? checker.getSymbolAtLocation(node);
+  return declarations(checker, symbol);
+}
+
+function typeText(checker, node) {
+  if (!isNamed(node)) return null;
+  const flags = ts.TypeFormatFlags;
+  return checker.typeToString(
+    checker.getTypeAtLocation(node),
+    node,
+    flags.NoTruncation | flags.UseAliasDefinedOutsideCurrentScope | flags.AllowUniqueESSymbolType,
+  );
+}
+
+/** What `call` calls, constructs or renders. */
+function calleeOf(call) {
+  if (ts.isCallExpression(call) || ts.isNewExpression(call)) return call.expression;
+  if (ts.isTaggedTemplateExpression(call)) return call.tag;
+  return ts.isJsxOpeningLikeElement(call) ? call.tagName : undefined;
+}
+
+/**
+ * The innermost call whose callee is or ends in `node`. A component's tag stands
+ * deeper, inside the callee of the `new` that checks its props.
+ */
+function callOf(node, component) {
+  for (; node.parent; node = node.parent) {
+    const call = node.parent;
+    const callee = calleeOf(call);
+    if (component) {
+      if (callee === node && ts.isNewExpression(call)) return call;
+    } else if (callee) {
+      return callee === node ? call : undefined;
+    }
+    if (ts.isFunctionLike(call) || ts.isStatement(call)) return undefined;
+  }
+}
+
+/**
+ * The signature the component itself has for the use `used` stands for: the only
+ * one it has, or the one that takes the same props.
+ */
+function ownSignature(checker, tag, used, call) {
+  const type = checker.getTypeAtLocation(tag);
+  const { Construct, Call } = ts.SignatureKind;
+  const constructs = checker.getSignaturesOfType(type, Construct);
+  const own = constructs.length ? constructs : checker.getSignaturesOfType(type, Call);
+  if (own.length < 2) return own[0];
+  const props = ({ parameters: [first] }) =>
+    first && checker.getTypeOfSymbolAtLocation(first, call);
+  return own.find((signature) => props(signature) === props(used));
+}
+
+function selected(checker, node, component) {
+  const call = callOf(node, component);
+  let signature = call && checker.getResolvedSignature(call);
+  if (component && signature) signature = ownSignature(checker, node, signature, call);
+  if (!signature) return null;
+  const flags = ts.TypeFormatFlags;
+  const text = checker.signatureToString(
+    signature,
+    call,
+    flags.NoTruncation | flags.UseAliasDefinedOutsideCurrentScope,
+  );
+  const { declaration } = signature;
+  return {
+    text,
+    declaration: declaration && !ts.isJSDocSignature(declaration) ? describe(declaration) : null,
+    // What the tag names, for a component whose signature nobody wrote.
+    tag: component ? definitions(checker, node) : [],
+  };
+}
+
+const projects = new Map();
+
+function answer({ config, holds, extra, queries }) {
+  const project = once(projects, config, () => new Project(config));
+  if (holds) return project.holds(holds);
+  const program = project.program(extra);
+  const checker = program.getTypeChecker();
+  return queries.map(({ file, kind, component, at }) => {
+    const source = program.getSourceFile(file);
+    if (!source) return null;
+    return at.map((position) => {
+      const node = nodeAt(source, position);
+      if (kind === "definition") return definitions(checker, node);
+      if (kind === "type") return typeText(checker, node);
+      return selected(checker, node, component);
+    });
+  });
+}
+
+send({ done: ts.version });
+for (;;) {
+  const request = receive();
+  try {
+    send({ done: answer(request) });
+  } catch (error) {
+    send({ failed: String(error?.message ?? error) });
+  }
+}

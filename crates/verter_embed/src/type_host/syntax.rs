@@ -1,0 +1,351 @@
+//! What a syntax tree of the native compiler says about positions and names.
+//! `classic.cjs` answers the same questions with the classic compiler's own
+//! functions, and the two have to agree.
+
+use std::ops::RangeInclusive;
+use std::rc::Rc;
+
+use verter_tsgo_api::node_table::{NodeId, NodeTable};
+use verter_tsgo_api::TsgoApiResult;
+
+use super::query::RawDeclaration;
+use super::sources::Source;
+
+/// The `SyntaxKind`s told apart here, as the engine numbers them.
+mod kind {
+    use std::ops::RangeInclusive;
+
+    pub(super) const NUMERIC_LITERAL: u32 = 8;
+    pub(super) const STRING_LITERAL: u32 = 10;
+    pub(super) const JSX_TEXT: u32 = 11;
+    /// From a number to a template without substitutions.
+    pub(super) const LITERALS: RangeInclusive<u32> = 8..=14;
+    pub(super) const IDENTIFIER: u32 = 79;
+    pub(super) const PRIVATE_IDENTIFIER: u32 = 80;
+    pub(super) const SUPER: u32 = 107;
+    pub(super) const THIS: u32 = 109;
+    pub(super) const COMPUTED_NAME: u32 = 169;
+    pub(super) const METHOD: u32 = 176;
+    pub(super) const GET_ACCESSOR: u32 = 179;
+    pub(super) const SET_ACCESSOR: u32 = 180;
+    pub(super) const OBJECT_PATTERN: u32 = 208;
+    pub(super) const ARRAY_PATTERN: u32 = 209;
+    pub(super) const BINDING_ELEMENT: u32 = 210;
+    pub(super) const OBJECT_LITERAL: u32 = 212;
+    pub(super) const PROPERTY_ACCESS: u32 = 213;
+    pub(super) const CALL: u32 = 215;
+    pub(super) const NEW: u32 = 216;
+    pub(super) const TAGGED_TEMPLATE: u32 = 217;
+    pub(super) const FUNCTION_EXPRESSION: u32 = 220;
+    pub(super) const ARROW_FUNCTION: u32 = 221;
+    pub(super) const BINARY: u32 = 228;
+    pub(super) const TEMPLATE: u32 = 230;
+    pub(super) const CLASS_EXPRESSION: u32 = 233;
+    pub(super) const VARIABLE: u32 = 262;
+    pub(super) const IMPORT_SPECIFIER: u32 = 278;
+    pub(super) const EXPORT_ASSIGNMENT: u32 = 279;
+    pub(super) const EXPORT_SPECIFIER: u32 = 283;
+    pub(super) const JSX_SELF_CLOSING: u32 = 287;
+    pub(super) const JSX_OPENING: u32 = 288;
+    pub(super) const PROPERTY_ASSIGNMENT: u32 = 304;
+    pub(super) const SHORTHAND_PROPERTY: u32 = 305;
+    pub(super) const SOURCE_FILE: u32 = 308;
+    pub(super) const JSDOC: RangeInclusive<u32> = 309..=344;
+    pub(super) const JSDOC_SIGNATURE: u32 = 319;
+    /// Methods, constructors, accessors, signatures, function types,
+    /// functions.
+    pub(super) const FUNCTIONS: &[RangeInclusive<u32>] =
+        &[175..=176, 178..=183, 186..=187, 220..=221, 264..=264];
+    /// Statements and the declarations that stand among them.
+    pub(super) const STATEMENTS: &[RangeInclusive<u32>] =
+        &[243..=261, 264..=269, 273..=274, 279..=279];
+}
+
+/// The `NodeFlags` bit of what the engine makes a node of a comment for.
+const REPARSED: u32 = 1 << 3;
+
+/// The syntax tree of one file of a program.
+pub(super) struct Tree {
+    file: String,
+    table: NodeTable,
+    source: Rc<Source>,
+}
+
+impl Tree {
+    pub(super) fn new(file: String, bytes: Vec<u8>, source: Rc<Source>) -> TsgoApiResult<Self> {
+        Ok(Self {
+            file,
+            table: NodeTable::new(bytes)?,
+            source,
+        })
+    }
+
+    /// The name requests have for `node`.
+    pub(super) fn handle(&self, node: NodeId) -> String {
+        self.table.handle(node, &self.file)
+    }
+
+    /// The innermost node holding the character at the UTF-16 offset
+    /// `position`.
+    pub(super) fn node_at(&self, position: u32) -> NodeId {
+        let mut node = NodeId::ROOT;
+        while let Some(child) = self.child_at(node, position) {
+            node = child;
+        }
+        node
+    }
+
+    fn child_at(&self, node: NodeId, position: u32) -> Option<NodeId> {
+        self.table.children(node).find_map(|child| {
+            if self.table.is_list(child) {
+                return self.child_at(child, position);
+            }
+            let written = !kind::JSDOC.contains(&self.table.kind(child))
+                && self.table.flags(child) & REPARSED == 0;
+            let holds = written
+                && self.table.full_start(child) <= position
+                && position < self.table.end(child)
+                && self.start(child) <= position;
+            holds.then_some(child)
+        })
+    }
+
+    /// The UTF-16 offset of the first character of `node` itself.
+    fn start(&self, node: NodeId) -> u32 {
+        let full = self.table.full_start(node);
+        // White space is part of the text between tags.
+        if self.table.kind(node) == kind::JSX_TEXT {
+            return full;
+        }
+        let start = self.source.offsets.to_byte(full as usize).and_then(|full| {
+            let start = full + trivia(&self.source.text[full..]);
+            u32::try_from(self.source.offsets.to_utf16(start)?).ok()
+        });
+        // A node the source is missing is empty, and stands before the space.
+        start.unwrap_or(full).min(self.table.end(node)).max(full)
+    }
+
+    fn range(&self, node: NodeId) -> (u32, u32) {
+        (self.start(node), self.table.end(node))
+    }
+
+    fn text(&self, node: NodeId) -> Option<&str> {
+        let (start, end) = self.range(node);
+        let range = self
+            .source
+            .offsets
+            .range_to_bytes(start as usize..end as usize)?;
+        Some(range.slice(&self.source.text))
+    }
+
+    /// Whether something can be said about the type of `node` itself.
+    pub(super) fn is_named(&self, node: NodeId) -> bool {
+        let found = self.table.kind(node);
+        kind::LITERALS.contains(&found)
+            || matches!(
+                found,
+                kind::IDENTIFIER
+                    | kind::PRIVATE_IDENTIFIER
+                    | kind::SUPER
+                    | kind::THIS
+                    | kind::TEMPLATE
+            )
+    }
+
+    /// The object literal `node` names an element of, and the name.
+    pub(super) fn key_of(&self, node: NodeId) -> Option<(NodeId, &str)> {
+        let element = self.table.parent(node)?;
+        let literal = self.table.parent(element)?;
+        let fills = matches!(
+            self.table.kind(element),
+            kind::PROPERTY_ASSIGNMENT
+                | kind::SHORTHAND_PROPERTY
+                | kind::METHOD
+                | kind::GET_ACCESSOR
+                | kind::SET_ACCESSOR
+        ) && self.table.kind(literal) == kind::OBJECT_LITERAL
+            && self.name_of(element) == Some(node);
+        if !fills {
+            return None;
+        }
+        let text = self.text(node)?;
+        let name = match self.table.kind(node) {
+            kind::IDENTIFIER => text,
+            // One with an escape in it matches no property.
+            kind::STRING_LITERAL => text.get(1..text.len().checked_sub(1)?)?,
+            _ => return None,
+        };
+        Some((literal, name))
+    }
+
+    /// The innermost call whose callee is or ends in `node`. A component's tag
+    /// stands deeper, inside the callee of the `new` that checks its props.
+    pub(super) fn call_of(&self, mut node: NodeId, component: bool) -> Option<NodeId> {
+        while let Some(call) = self.table.parent(node) {
+            let found = self.table.kind(call);
+            let callee = matches!(
+                found,
+                kind::CALL
+                    | kind::NEW
+                    | kind::TAGGED_TEMPLATE
+                    | kind::JSX_SELF_CLOSING
+                    | kind::JSX_OPENING
+            )
+            .then(|| self.table.part(call, 0))
+            .flatten();
+            if component {
+                if callee == Some(node) && found == kind::NEW {
+                    return Some(call);
+                }
+            } else if callee.is_some() {
+                return (callee == Some(node)).then_some(call);
+            }
+            if any(kind::FUNCTIONS, found) || any(kind::STATEMENTS, found) {
+                return None;
+            }
+            node = call;
+        }
+        None
+    }
+
+    /// The declaration at `index` of the tree.
+    pub(super) fn describe(&self, index: u32) -> Option<RawDeclaration> {
+        let node = self.table.node(index)?;
+        let end = self.table.end(node);
+        let (range, name) = if self.table.kind(node) == kind::SOURCE_FILE {
+            ((0, end), (0, 0))
+        } else {
+            let name = self.name_of(node).unwrap_or(node);
+            (self.range(node), self.range(name))
+        };
+        Some(RawDeclaration {
+            file: self.file.clone(),
+            range,
+            name,
+            value: Vec::new(),
+        })
+    }
+
+    /// The name the declaration `node` declares.
+    fn name_of(&self, node: NodeId) -> Option<NodeId> {
+        let last = |node| self.table.children(node).last();
+        match self.table.kind(node) {
+            kind::ARROW_FUNCTION => self.assigned_name(node),
+            kind::FUNCTION_EXPRESSION | kind::CLASS_EXPRESSION => self
+                .child_of(node, &[kind::IDENTIFIER])
+                .or_else(|| self.assigned_name(node)),
+            kind::BINDING_ELEMENT => self.table.part(node, 2),
+            kind::IMPORT_SPECIFIER | kind::EXPORT_SPECIFIER | kind::PROPERTY_ACCESS => last(node),
+            kind::EXPORT_ASSIGNMENT => self.child_of(node, &[kind::IDENTIFIER]),
+            kind::BINARY => {
+                let target = self.table.children(node).next()?;
+                match self.table.kind(target) {
+                    kind::PROPERTY_ACCESS => last(target),
+                    _ => Some(target),
+                }
+            }
+            _ => self.child_of(
+                node,
+                &[
+                    kind::IDENTIFIER,
+                    kind::PRIVATE_IDENTIFIER,
+                    kind::STRING_LITERAL,
+                    kind::NUMERIC_LITERAL,
+                    kind::COMPUTED_NAME,
+                    kind::OBJECT_PATTERN,
+                    kind::ARRAY_PATTERN,
+                ],
+            ),
+        }
+    }
+
+    /// The name of what the function or class `node` is the value of.
+    fn assigned_name(&self, node: NodeId) -> Option<NodeId> {
+        let parent = self.table.parent(node)?;
+        match self.table.kind(parent) {
+            kind::VARIABLE | kind::PROPERTY_ASSIGNMENT | kind::BINDING_ELEMENT | kind::BINARY => {
+                self.name_of(parent).filter(|name| *name != node)
+            }
+            _ => None,
+        }
+    }
+
+    /// The first part of `node` itself that is of one of `kinds`.
+    fn child_of(&self, node: NodeId, kinds: &[u32]) -> Option<NodeId> {
+        self.table
+            .children(node)
+            .find(|child| kinds.contains(&self.table.kind(*child)))
+    }
+}
+
+fn any(ranges: &[RangeInclusive<u32>], kind: u32) -> bool {
+    ranges.iter().any(|range| range.contains(&kind))
+}
+
+/// A handle of the engine in its parts.
+pub(super) struct Handle<'a> {
+    pub(super) index: u32,
+    kind: u32,
+    pub(super) file: &'a str,
+}
+
+impl<'a> Handle<'a> {
+    pub(super) fn parse(handle: &'a str) -> Option<Self> {
+        let mut parts = handle.splitn(3, '.');
+        Some(Self {
+            index: parts.next()?.parse().ok()?,
+            kind: parts.next()?.parse().ok()?,
+            file: parts.next()?,
+        })
+    }
+
+    /// Whether this is `{ name }` in an object.
+    pub(super) fn is_shorthand(&self) -> bool {
+        self.kind == kind::SHORTHAND_PROPERTY
+    }
+
+    /// Whether this is a signature written in a comment.
+    pub(super) fn is_comment(&self) -> bool {
+        self.kind == kind::JSDOC_SIGNATURE
+    }
+}
+
+/// The length of the white space and the comments `text` starts with.
+fn trivia(text: &str) -> usize {
+    let mut rest = text;
+    loop {
+        rest = rest.trim_start_matches(|character: char| {
+            character.is_whitespace() || matches!(character, '\u{feff}' | '\u{200b}' | '\u{180e}')
+        });
+        let first = rest.len() == text.len();
+        let length = if rest.starts_with("//") || (first && rest.starts_with("#!")) {
+            rest.find(['\n', '\r', '\u{2028}', '\u{2029}'])
+        } else if let Some(comment) = rest.strip_prefix("/*") {
+            comment.find("*/").map(|end| end + 4)
+        } else {
+            return text.len() - rest.len();
+        };
+        rest = &rest[length.unwrap_or(rest.len())..];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::trivia;
+
+    #[test]
+    fn space_and_comments_come_before_a_token() {
+        for (text, token) in [
+            ("a", "a"),
+            (" \r\n\t\u{a0}\u{feff}a b", "a b"),
+            ("// é\n/* 🎉 * / */ /**/a // b", "a // b"),
+            ("#!/usr/bin/env node\na", "a"),
+            (" #!a", "#!a"),
+            ("/a/", "/a/"),
+            ("/* a", ""),
+            ("// a", ""),
+        ] {
+            assert_eq!(&text[trivia(text)..], token, "{text:?}");
+        }
+    }
+}

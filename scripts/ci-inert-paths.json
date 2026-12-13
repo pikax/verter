@@ -152,12 +152,16 @@
     "reason": "Captures and inventories; the products the DX harness reads are owned by the dx filter."
   },
   {
-    "glob": "examples/*",
-    "reason": "Example application; examples/reference is the arch lane's."
+    "glob": "examples/info.ts",
+    "reason": "A script beside the example application that is run by hand."
   },
   {
-    "glob": "examples/src/**",
-    "reason": "Example application sources."
+    "glob": "examples/slow.js",
+    "reason": "A script beside the example application that is run by hand."
+  },
+  {
+    "glob": "examples/package-lock.json",
+    "reason": "The example application's own lockfile, which no CI job installs."
   },
   {
     "glob": "tools/debug/**",

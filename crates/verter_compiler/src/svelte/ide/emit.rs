@@ -2,6 +2,8 @@
 //!
 //! These are pure text/transform utilities — no type lowering, no resolution.
 
+use crate::svelte::template_inventory::SVELTE_UNSUPPORTED_CONSTRUCT;
+
 /// The reporting severity of a projector diagnostic.
 ///
 /// Most diagnostics are `Error` (an unsupported construct the projection could
@@ -37,7 +39,7 @@ impl UnsupportedKind {
     pub fn code(self) -> &'static str {
         match self {
             Self::AwaitExperimental => "svelte-await-experimental",
-            Self::Unknown => "svelte-unsupported-construct",
+            Self::Unknown => SVELTE_UNSUPPORTED_CONSTRUCT,
         }
     }
 

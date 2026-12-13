@@ -78,7 +78,8 @@ use crate::ide::vue_projection::attribute_operations::{
     RuntimeKey, RuntimePropertyKeyPlan, VueAttributeOp, VueAttributeSequence, WriteValue,
 };
 use crate::ide::vue_projection::callback_reentry::{
-    CallbackReentryPlan, EXPRESSION_HANDLER_OPEN, STATEMENTS_HANDLER_OPEN,
+    push_handler_open, CallbackReentryPlan, EXPRESSION_HANDLER_OPEN, HANDLER_PARAMETER,
+    STATEMENTS_HANDLER_OPEN,
 };
 use crate::ide::vue_projection::checking_fragment::{CheckingFragment, StatementPhase};
 use crate::ide::vue_projection::generic_interop::{
@@ -203,9 +204,12 @@ impl MemberValue {
                 spelling,
                 statements: true,
                 ..
-            } => format!("{STATEMENTS_HANDLER_OPEN}{spelling};\n}}"),
+            } => format!("({HANDLER_PARAMETER}{STATEMENTS_HANDLER_OPEN}{spelling};\n}}"),
             Self::InlineHandler { spelling, .. } => {
-                format!("{EXPRESSION_HANDLER_OPEN}{})", trim_handler_body(spelling))
+                format!(
+                    "({HANDLER_PARAMETER}{EXPRESSION_HANDLER_OPEN}{})",
+                    trim_handler_body(spelling)
+                )
             }
             Self::StaticText(text) => quote(text),
             Self::Valueless => "true".to_string(),
@@ -305,6 +309,8 @@ pub struct ValidationCheck {
     pub op_index: u32,
     /// Runtime key.
     pub key: String,
+    /// The authored attribute name the key was written as.
+    pub key_source: Option<SourceRange>,
     /// Contract the value is checked against.
     pub contract: CheckContract,
     /// Listener key the contract falls back to when `key` is not declared:
@@ -601,10 +607,17 @@ impl ComponentUseWitness {
                 CheckContract::Prop => USE_PROP,
             };
             let mut validation = CheckingFragment::synth(format!(
-                "const {}: {contract}<typeof {}, {}{}> = ",
+                "const {}: {contract}<typeof {}, ",
                 self.check_binding(ordinal),
                 self.binding,
-                quote(&check.contract_key()),
+            ));
+            let key = quote(&check.contract_key());
+            match check.key_source {
+                Some(source) => validation.push_alias(key, source),
+                None => validation.push_synth(key),
+            };
+            validation.push_synth(format!(
+                "{}> = ",
                 fallback_argument(check.fallback.as_deref())
             ));
             writer.value(&mut validation, &check.value);
@@ -678,11 +691,11 @@ impl<'w> FragmentWriter<'w> {
                 if !self.reentry.pending {
                     fragment.append(self.reentry.inline_handler(id, *statements));
                 } else if *statements {
-                    fragment.push_synth(STATEMENTS_HANDLER_OPEN);
+                    push_handler_open(fragment, id, STATEMENTS_HANDLER_OPEN);
                     self.expression(fragment, id);
                     fragment.push_synth(";\n}");
                 } else {
-                    fragment.push_synth(EXPRESSION_HANDLER_OPEN);
+                    push_handler_open(fragment, id, EXPRESSION_HANDLER_OPEN);
                     self.expression(fragment, id);
                     fragment.push_synth(")");
                 }
@@ -972,6 +985,7 @@ fn place(
         MergeRule::Accumulate => validations.push(ValidationCheck {
             op_index,
             key: key.to_string(),
+            key_source: op.key_source,
             contract: CheckContract::Listener,
             fallback,
             value,
@@ -982,6 +996,7 @@ fn place(
             validations.push(ValidationCheck {
                 op_index,
                 key: key.to_string(),
+                key_source: op.key_source,
                 contract: CheckContract::Prop,
                 fallback: None,
                 value,

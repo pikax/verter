@@ -653,6 +653,21 @@ fn no_error_x_v_slot_duplicate_slot_names_on_valid() {
     assert_no_error(&result, "XVSlotDuplicateSlotNames");
 }
 
+/// A dynamic slot name is known only at run time, so official Vue compares
+/// static names alone, even when two dynamic names are spelled alike.
+#[test]
+fn no_error_x_v_slot_duplicate_slot_names_on_dynamic_names() {
+    let src = r#"<template>
+  <MyComp>
+    <template v-for="name in ['a', 'b']" #[name]>first</template>
+    <template v-for="name in ['c', 'd']" #[name]="{ count }">{{ count }}</template>
+    <template #name>static</template>
+  </MyComp>
+</template>"#;
+    let result = compile_sfc(src);
+    assert_no_error(&result, "XVSlotDuplicateSlotNames");
+}
+
 /// Same slot name on exclusive `v-if` / `v-else` siblings is valid Vue
 /// (official `@vue/compiler-sfc` accepts it): only one branch is ever active.
 #[test]

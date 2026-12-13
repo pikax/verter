@@ -119,11 +119,14 @@ mod resolution_handoff_tests;
 mod resolution_interleaving_tests;
 pub mod resolver;
 pub mod snapshot_builder;
+mod supplied_files;
 #[cfg(test)]
 mod test_allocator;
 pub mod traits;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod tsgo_virtual_config;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod type_references;
 pub mod types;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod virtual_config;
@@ -211,6 +214,7 @@ pub use snapshot_builder::{
     build_selected_project_snapshot, build_workspace_snapshot, configured_ide_project,
     configured_project, membership_to_spec, SnapshotBuildResult,
 };
+pub use supplied_files::{SuppliedFileSource, SuppliedFiles};
 pub use traits::{
     EmptyResolverSnapshot, ResolverSnapshot, SourceLoader, WorkspaceAccess, WorkspaceRead,
     WorkspaceResourceSnapshot,

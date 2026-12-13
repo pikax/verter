@@ -682,3 +682,21 @@ fn a_capitalized_component_tag_with_is_resolves_dynamically() {
         "{code}"
     );
 }
+
+/// The default model and the one called `model` keep their modifiers apart,
+/// and a name that is no identifier is a string.
+#[test]
+fn the_modifiers_of_each_model_are_a_prop() {
+    let code = render(
+        "<template><Field v-model.trim=\"a\" v-model:model.number=\"b\" \
+         v-model:page-size.lazy=\"c\"/></template>",
+        false,
+    );
+    for expected in [
+        "modelModifiers: { trim: true }",
+        "modelModifiers$: { number: true }",
+        "\"page-sizeModifiers\": { lazy: true }",
+    ] {
+        assert!(code.contains(expected), "{expected}\n{code}");
+    }
+}

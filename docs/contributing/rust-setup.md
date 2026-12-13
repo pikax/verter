@@ -9,7 +9,7 @@ Guide for setting up Rust development for Verter.
 ## Prerequisites
 
 - **[rustup](https://rustup.rs/)**. Do not install a toolchain by hand: `rust-toolchain.toml`
-  pins the exact compiler version, plus `rustfmt`, `clippy`, and the
+  pins the exact compiler version, plus `rustfmt`, `clippy`, `rust-src`, and the
   `wasm32-unknown-unknown` target, and rustup installs all of them the first time you run
   `cargo` in the repo. The pin exists in part because compile-contract `.stderr` fixtures byte-pin
   rustc's own diagnostic text; building on any other version reports failures that are not

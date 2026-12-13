@@ -461,6 +461,45 @@ fn require_calls_name_program_files_only_in_javascript() {
     );
 }
 
+/// A JavaScript file imports types in its JSDoc; the names keep their place
+/// among the file's other imports. Prose and other comments name nothing.
+#[test]
+fn jsdoc_imports_name_program_files_only_in_javascript() {
+    let source = r#"
+/** Like import('./prose').
+ * @typedef {{ a: import('./a').A, b: reimport('./no') }} Both
+ */
+/* @type {import('./plain-comment')} */
+const lazy = import('./dynamic');
+/** @type {Map<import("./key").K, import(
+ *   './value'
+ * )>} */
+const map = /** @type {any} */ (null);
+/** @import { C } from './c'
+ * @import * as d from "./d"
+ * @import './e'
+ * @importance 'not a module' */
+/** @typedef {import('./last').Z} Z */
+"#;
+    assert_eq!(
+        program_references_of(source, SourceType::mjs()).module_names,
+        [
+            "./a",
+            "./dynamic",
+            "./key",
+            "./value",
+            "./c",
+            "./d",
+            "./e",
+            "./last"
+        ]
+    );
+    assert_eq!(
+        program_references_of(source, SourceType::ts()).module_names,
+        ["./dynamic"]
+    );
+}
+
 #[test]
 fn path_references_carry_the_range_of_their_quoted_value() {
     let source =

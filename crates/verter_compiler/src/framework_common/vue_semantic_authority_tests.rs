@@ -185,6 +185,82 @@ fn template_facts_match_the_legacy_compile_at_its_edges() {
     }
 }
 
+/// An expression written with character references says what it says without
+/// them, and its ranges cover it as it is written.
+#[test]
+fn recovered_facts_read_the_decoded_expression_at_its_written_range() {
+    let written = r#"<script setup>const foobar = 1</script><template><Child :a="foo&#98;ar === 'a&amp;b'" :b="ok +" /></template>"#;
+    let plain = written.replace("&#98;", "b").replace("&amp;", "&");
+    let facts = |source: &str| {
+        VueSemanticAuthority
+            .recovered_template_facts(source, &artifact_for(source))
+            .expect("facts")
+    };
+    let (read, expected) = (facts(written), facts(&plain));
+
+    let directive = &read.data.elements[0].directives[0];
+    assert_eq!(directive.expression.as_deref(), Some("foobar === 'a&b'"));
+    let range = directive.expression_span.expect("a value");
+    assert_eq!(range.slice(written), "foo&#98;ar === 'a&amp;b'");
+
+    let reference = &read.data.identifier_references[0];
+    assert_eq!(reference.name, "foobar");
+    assert_eq!(reference.span.slice(written), "foo&#98;ar");
+
+    // The broken expression after them is reported at the same place.
+    let reported = |facts: &TemplateFactsProduct, source: &str| -> Vec<_> {
+        facts
+            .diagnostics
+            .iter()
+            .map(|diagnostic| {
+                let rest = source[diagnostic.span.start as usize..].to_owned();
+                (diagnostic.code.clone(), diagnostic.span.len(), rest)
+            })
+            .collect()
+    };
+    assert!(!expected.diagnostics.is_empty());
+    assert_eq!(reported(&read, written), reported(&expected, &plain));
+}
+
+/// Every range of the facts, not only those a reader looks at first.
+#[test]
+fn recovered_facts_differ_from_the_plain_spelling_only_by_their_offsets() {
+    let written = r#"<script setup>
+import Child from "./Child.vue"
+const rows = [], ok = 1, props = {}
+</script>
+<template>
+  <p v-if="ok &lt; 2" title="t">{{ r&#111;ws.length }} and {{ props.a }}</p>
+  <p v-else-if="ok">x</p>
+  <Child v-for="(r&#111;w, i) in rows" :key="i" ref="child" :n="row(&#39;a&#39;, i).b" @done.once="ok" v-model:n="props.n">
+    <template #item="{ a = &#39;b&#39; }">{{ a }}</template>
+  </Child>
+  <!-- @verter:disable no-v-html -->
+  <slot name="s" :row="rows[&#48;]" />
+  <i :class="ok &gt;" />
+</template>
+"#;
+    let whole = Span::new(0, written.len() as u32);
+    let decoded = DecodedSource::new(written, [whole]).expect("references");
+    let facts = |source: &str| {
+        VueSemanticAuthority
+            .recovered_template_facts(source, &artifact_for(source))
+            .expect("facts")
+    };
+    let mut read = facts(written);
+    let plain = facts(decoded.text());
+
+    let to_decoded =
+        |span: Span| Span::new(decoded.to_decoded(span.start), decoded.to_decoded(span.end));
+    read.data.map_spans(to_decoded);
+    for diagnostic in &mut read.diagnostics {
+        diagnostic.span = to_decoded(diagnostic.span);
+    }
+    assert!(!plain.diagnostics.is_empty(), "`ok >` is an error");
+    assert_eq!(read.diagnostics, plain.diagnostics);
+    assert_eq!(format!("{:#?}", read.data), format!("{:#?}", plain.data));
+}
+
 #[test]
 fn the_authority_and_the_builder_agree() {
     let source = r#"<template><Child :n="count" /><KeepAlive /><x-y /></template>"#;

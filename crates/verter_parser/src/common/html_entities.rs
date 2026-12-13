@@ -3,6 +3,8 @@
 //! Decodes named, numeric, and hex HTML entities found in template text nodes.
 //! Used during parsing to produce decoded text content.
 
+use crate::common::Span;
+
 /// Decode a single HTML entity at the start of `s` (which must begin with `&`).
 /// Returns the decoded char and the byte length consumed (including `&` and `;`).
 fn decode_html_entity(s: &str) -> Option<(char, usize)> {
@@ -219,4 +221,185 @@ pub fn decode_html_entities_into(buf: &mut String, s: &str) {
 /// Returns true if the string contains any HTML entity (`&...;`).
 pub fn has_html_entities(s: &str) -> bool {
     s.contains('&')
+}
+
+/// One character reference: where it is written and where the character it
+/// names stands in the decoded text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DecodedReference {
+    written: Span,
+    decoded: Span,
+}
+
+/// A source whose character references are decoded in some of its ranges,
+/// with the way from offsets of the decoded text to written ones and back.
+#[derive(Debug)]
+pub struct DecodedSource {
+    text: String,
+    /// In source order.
+    references: Vec<DecodedReference>,
+}
+
+impl DecodedSource {
+    /// `source` with the references inside `ranges` decoded once each.
+    /// `None`, without allocating, when there is none to decode.
+    #[must_use]
+    pub fn new(source: &str, ranges: impl IntoIterator<Item = Span>) -> Option<Self> {
+        let mut found: Vec<(Span, char)> = Vec::new();
+        for range in ranges {
+            let Some(text) = source.get(range.start as usize..range.end as usize) else {
+                continue;
+            };
+            let mut at = 0;
+            while let Some(next) = text[at..].find('&') {
+                at += next;
+                match decode_html_entity(&text[at..]) {
+                    Some((character, length)) => {
+                        let start = range.start + at as u32;
+                        found.push((Span::new(start, start + length as u32), character));
+                        at += length;
+                    }
+                    None => at += 1,
+                }
+            }
+        }
+        if found.is_empty() {
+            return None;
+        }
+        found.sort_unstable_by_key(|(written, _)| written.start);
+        found.dedup_by_key(|(written, _)| written.start);
+
+        let mut text = String::with_capacity(source.len());
+        let mut references = Vec::with_capacity(found.len());
+        let mut copied = 0;
+        for (written, character) in found {
+            text.push_str(&source[copied..written.start as usize]);
+            let start = text.len() as u32;
+            text.push(character);
+            references.push(DecodedReference {
+                written,
+                decoded: Span::new(start, text.len() as u32),
+            });
+            copied = written.end as usize;
+        }
+        text.push_str(&source[copied..]);
+        Some(Self { text, references })
+    }
+
+    /// The decoded text.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// The decoded offset of a written one. An offset inside a reference is
+    /// where its character starts.
+    #[must_use]
+    pub fn to_decoded(&self, offset: u32) -> u32 {
+        let after = self
+            .references
+            .partition_point(|reference| reference.written.start < offset);
+        match self.references[..after].last() {
+            None => offset,
+            Some(last) if offset < last.written.end => last.decoded.start,
+            Some(last) => last.decoded.end + (offset - last.written.end),
+        }
+    }
+
+    /// The written range of a decoded one. A range that starts or ends within
+    /// a reference's character covers the whole reference.
+    #[must_use]
+    pub fn to_written(&self, span: Span) -> Span {
+        let written = |offset: u32, inside: fn(Span) -> u32| {
+            let after = self
+                .references
+                .partition_point(|reference| reference.decoded.start < offset);
+            match self.references[..after].last() {
+                None => offset,
+                Some(last) if offset < last.decoded.end => inside(last.written),
+                Some(last) => last.written.end + (offset - last.decoded.end),
+            }
+        };
+        Span::new(
+            written(span.start, |reference| reference.start),
+            written(span.end, |reference| reference.end),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DecodedSource, Span};
+
+    #[test]
+    fn a_decoded_source_leads_back_to_what_is_written() {
+        // Each row: the source, its decoded text, and pieces of the decoded
+        // text with what is written for them.
+        type Row = (
+            &'static str,
+            &'static str,
+            &'static [(&'static str, &'static str)],
+        );
+        let rows: [Row; 5] = [
+            (
+                "foo&#98;ar + baz",
+                "foobar + baz",
+                &[("foobar", "foo&#98;ar"), ("b", "&#98;"), ("baz", "baz")],
+            ),
+            (
+                "a &amp;&amp; 'b&gt;'",
+                "a && 'b>'",
+                &[("&&", "&amp;&amp;"), ("'b>'", "'b&gt;'")],
+            ),
+            (
+                "ü&eacute;x + é",
+                "üéx + é",
+                &[("é", "&eacute;"), ("üé", "ü&eacute;"), ("x + é", "x + é")],
+            ),
+            ("&amp;lt; y", "&lt; y", &[("&", "&amp;"), ("y", "y")]),
+            ("x &lt y &gt; z", "x &lt y > z", &[("> z", "&gt; z")]),
+        ];
+        for (source, text, pieces) in rows {
+            let whole = Span::new(0, source.len() as u32);
+            // A range given twice is still decoded once.
+            let decoded = DecodedSource::new(source, [whole, whole]).expect(source);
+            assert_eq!(decoded.text(), text);
+            for (piece, expected) in pieces {
+                let start = text.find(piece).expect(piece) as u32;
+                let span = Span::new(start, start + piece.len() as u32);
+                let written = decoded.to_written(span);
+                assert_eq!(written.slice(source), *expected, "{piece} in {source}");
+                assert_eq!(decoded.to_decoded(written.start), span.start, "{piece}");
+                assert_eq!(decoded.to_decoded(written.end), span.end, "{piece}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_range_within_a_reference_covers_all_of_it() {
+        let source = "(&eacute;)";
+        let decoded = DecodedSource::new(source, [Span::new(1, 9)]).expect("a reference");
+        // The character takes two bytes, from 1 to 3.
+        for (span, expected) in [
+            (Span::new(1, 2), "&eacute;"),
+            (Span::new(2, 3), "&eacute;"),
+            (Span::new(0, 2), "(&eacute;"),
+            (Span::new(2, 4), "&eacute;)"),
+            (Span::new(1, 1), ""),
+            (Span::new(3, 3), ""),
+        ] {
+            assert_eq!(decoded.to_written(span).slice(source), expected, "{span:?}");
+        }
+        assert_eq!(decoded.to_decoded(4), 1);
+    }
+
+    #[test]
+    fn only_references_inside_the_ranges_are_decoded() {
+        let source = "&lt; &gt;";
+        let decoded = DecodedSource::new(source, [Span::new(5, 9)]).expect("a reference");
+        assert_eq!(decoded.text(), "&lt; >");
+        for (source, end) in [("a && b & c", 10), ("a&b;", 4), (source, 0)] {
+            assert!(DecodedSource::new(source, [Span::new(0, end)]).is_none());
+        }
+    }
 }

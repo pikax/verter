@@ -53,12 +53,12 @@ pub(super) fn component_props(
                 resolve(start, end, parsed.and_then(|prop| prop.exp.as_ref()))
             }
             _ => match (prop.arg_start, prop.arg_end) {
-                (Some(start), Some(end)) => resolver.resolve_simple_expr(
+                (Some(start), Some(end)) => resolver.resolve_shorthand(
                     &super::props::kebab_to_camel_case(source[start as usize..end as usize].trim()),
                 ),
                 _ => match dot_key {
                     Some(key) => {
-                        resolver.resolve_simple_expr(&super::props::kebab_to_camel_case(key))
+                        resolver.resolve_shorthand(&super::props::kebab_to_camel_case(key))
                     }
                     None => continue,
                 },

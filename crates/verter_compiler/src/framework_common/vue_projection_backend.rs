@@ -52,6 +52,9 @@ pub use crate::ide::vue_projection::options_api::{
     CombinedScriptProjection, OptionsComponentProjection, OptionsTemplateBindingView,
 };
 
+/// What the text a generator synthesizes stands for in the component; see
+/// `CheckingModule::constructs`.
+pub use crate::ide::constructs::{Construct, ConstructKind, Constructs, StandsFor};
 /// Attribute-operation products: the acceptance surface of
 /// [`VueProjectionBackend::attribute_operations`]. Re-exported here (rather
 /// than through `ide`, which is crate-internal) so qualification harnesses
@@ -63,12 +66,18 @@ pub use crate::ide::vue_projection::attribute_operations::{
     RuntimePropertyKeyPlan, RuntimePropertyWrite, SpreadKind, ValidationObligation, VueAttributeOp,
     VueAttributeSequence, WriteValue,
 };
+/// What the authored ranges a checking module maps back to are for. Built by
+/// [`VueProjectionBackend::authored_roles`].
+pub use crate::ide::vue_projection::authored_roles::{AuthoredRole, AuthoredRoles};
 /// Prop-check products: caller default optionality, setup-resolved defaults,
 /// and certainty-aware spread obligations. The live Vue route remains owned
 /// by atomic activation.
 pub use crate::ide::vue_projection::props::{
     CallerAndSetupPropsContract, PropCheckObligation, PropsProjection, SpreadCertaintyPolicy,
 };
+/// What a component's public declaration repeats of the author's text; see
+/// `CheckingModule::restatements`.
+pub use crate::ide::vue_projection::restatements::Restatements;
 
 /// Component resolution and dynamic correlation products consumed by the
 /// qualified Vue projection before atomic activation.
@@ -293,6 +302,18 @@ impl VueProjectionBackend {
             }
             None => incomplete_missing_parse(canonical_id, source),
         }
+    }
+
+    /// The role of every authored range of the admitted parse.
+    pub fn authored_roles(
+        &self,
+        source: &str,
+        artifact: &FrameworkParseArtifact,
+    ) -> Result<AuthoredRoles, SetupProjectionRefusal> {
+        Ok(AuthoredRoles::of(
+            source,
+            self.admitted_parse(source, artifact)?,
+        ))
     }
 
     /// Statement-oriented script facts (module scope, setup statements,

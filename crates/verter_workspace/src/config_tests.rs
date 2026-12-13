@@ -1,42 +1,45 @@
 use super::*;
 
+/// Files that exist nowhere on disk, and what was read of them.
+struct Reader {
+    files: std::collections::BTreeMap<&'static str, &'static str>,
+    reads: std::sync::Mutex<Vec<String>>,
+}
+impl WorkspaceRead for Reader {
+    fn read_file(&self, path: &str) -> Option<std::sync::Arc<str>> {
+        self.reads.lock().unwrap().push(path.to_string());
+        self.files.get(path).map(|text| std::sync::Arc::from(*text))
+    }
+    fn file_exists(&self, path: &str) -> bool {
+        self.files.contains_key(path)
+    }
+    fn is_dir(&self, _: &str) -> bool {
+        false
+    }
+    fn realpath(&self, path: &str) -> Option<String> {
+        self.file_exists(path).then(|| {
+            if path == "/ws/link.json" {
+                "/ws/base.json".into()
+            } else {
+                path.into()
+            }
+        })
+    }
+    fn reverse_deps_for(&self, _: &str) -> Vec<String> {
+        Vec::new()
+    }
+    fn forward_deps_for(&self, _: &str) -> Vec<String> {
+        Vec::new()
+    }
+    fn dependency_snapshot(&self, _: &str) -> Option<crate::DependencySnapshotView> {
+        None
+    }
+}
+
 #[test]
 fn config_dependencies_capture_existing_reads_and_realpath_reference_targets() {
-    use std::sync::{Arc, Mutex};
-    struct Reader {
-        files: std::collections::BTreeMap<&'static str, &'static str>,
-        reads: Mutex<Vec<String>>,
-    }
-    impl WorkspaceRead for Reader {
-        fn read_file(&self, path: &str) -> Option<Arc<str>> {
-            self.reads.lock().unwrap().push(path.to_string());
-            self.files.get(path).map(|text| Arc::from(*text))
-        }
-        fn file_exists(&self, path: &str) -> bool {
-            self.files.contains_key(path)
-        }
-        fn is_dir(&self, _: &str) -> bool {
-            false
-        }
-        fn realpath(&self, path: &str) -> Option<String> {
-            self.file_exists(path).then(|| {
-                if path == "/ws/link.json" {
-                    "/ws/base.json".into()
-                } else {
-                    path.into()
-                }
-            })
-        }
-        fn reverse_deps_for(&self, _: &str) -> Vec<String> {
-            Vec::new()
-        }
-        fn forward_deps_for(&self, _: &str) -> Vec<String> {
-            Vec::new()
-        }
-        fn dependency_snapshot(&self, _: &str) -> Option<crate::DependencySnapshotView> {
-            None
-        }
-    }
+    use std::sync::Mutex;
+
     let ws = Reader {
         files: std::collections::BTreeMap::from([
             (
@@ -95,10 +98,15 @@ fn config_dependencies_capture_existing_reads_and_realpath_reference_targets() {
     );
     assert_eq!(
         dependencies.missing_probes,
-        ["/shared/missing.json", "/ws/new", "/ws/new.json"]
-            .into_iter()
-            .map(String::from)
-            .collect()
+        [
+            "/shared/missing.json",
+            "/ws/new",
+            "/ws/new.json",
+            "/ws/new/tsconfig.json"
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect()
     );
 }
 
@@ -385,6 +393,163 @@ fn parse_extends_inherits_options() {
         "should inherit baseUrl from extends"
     );
     assert_eq!(opts.paths.len(), 1, "should inherit paths from extends");
+}
+
+#[test]
+fn type_packages_are_inherited_until_a_configuration_names_its_own() {
+    let ws = crate::filesystem::FilesystemWorkspace::new(
+        crate::filesystem::FilesystemOptions::default(),
+    );
+    let tmp = tempfile::TempDir::new().unwrap();
+    let configurations: [(&str, &str, &[&str]); 7] = [
+        (
+            "silent",
+            r#"{ "compilerOptions": { "strict": true } }"#,
+            &[],
+        ),
+        (
+            "base",
+            r#"{ "compilerOptions": { /* used */ "types": ["node", "vite/client"] } }"#,
+            &["node", "vite/client"],
+        ),
+        (
+            "other",
+            r#"{ "compilerOptions": { "types": ["vitest"] } }"#,
+            &["vitest"],
+        ),
+        (
+            "inherits",
+            r#"{ "extends": "./base.json", "compilerOptions": { "strict": true } }"#,
+            &["node", "vite/client"],
+        ),
+        (
+            "last-base-wins",
+            r#"{ "extends": ["./base.json", "./other.json"] }"#,
+            &["vitest"],
+        ),
+        (
+            "a-silent-base-does-not-count",
+            r#"{ "extends": ["./base.json", "./silent.json"] }"#,
+            &["node", "vite/client"],
+        ),
+        (
+            "names-none",
+            r#"{ "extends": "./base.json", "compilerOptions": { "types": [] } }"#,
+            &[],
+        ),
+    ];
+    let path = |name: &str| tmp.path().join(format!("{name}.json"));
+    for (name, text, _) in configurations {
+        std::fs::write(path(name), text).unwrap();
+    }
+    for (name, _, expected) in configurations {
+        let config = path(name).to_string_lossy().replace('\\', "/");
+        assert_eq!(load_type_packages(&ws, &config), expected, "{name}");
+    }
+}
+
+/// A configuration that many others extend is read and parsed once, whether or
+/// not it sets the option, and what its own depth leaves out on a long way to it
+/// is found on a short one.
+#[test]
+fn a_lookup_reads_each_configuration_once() {
+    use std::sync::Mutex;
+
+    let mut files = std::collections::BTreeMap::new();
+    // 11,111 ways lead from the first of these to the others.
+    for at in 0..5 {
+        let next = vec![format!("\"./wide{}.json\"", at + 1); 10].join(",");
+        let text = format!(r#"{{ "extends": [{next}] }}"#);
+        files.insert(&*format!("/ws/wide{at}.json").leak(), &*text.leak());
+    }
+    files.insert("/ws/wide5.json", "{}");
+    // The last base is looked at first, and leads to `low` at the last depth.
+    files.insert(
+        "/ws/deep0.json",
+        r#"{ "extends": ["./low.json", "./deep1.json"] }"#,
+    );
+    for at in 1..MAX_TSCONFIG_EXTENDS_DEPTH {
+        let next = match at + 1 {
+            MAX_TSCONFIG_EXTENDS_DEPTH => "low".to_owned(),
+            next => format!("deep{next}"),
+        };
+        let text = format!(r#"{{ "extends": "./{next}.json" }}"#);
+        files.insert(&*format!("/ws/deep{at}.json").leak(), &*text.leak());
+    }
+    files.insert("/ws/low.json", r#"{ "extends": "./base.json" }"#);
+    files.insert(
+        "/ws/base.json",
+        r#"{ "compilerOptions": { "types": ["node"] } }"#,
+    );
+    let ws = Reader {
+        files,
+        reads: Mutex::default(),
+    };
+    let expected: [(&str, &[&str], usize); 2] = [("wide0", &[], 6), ("deep0", &["node"], 10)];
+    for (name, packages, configurations) in expected {
+        let found = load_type_packages(&ws, &format!("/ws/{name}.json"));
+        assert_eq!(found, packages, "{name}");
+        let mut reads = std::mem::take(&mut *ws.reads.lock().unwrap());
+        reads.sort();
+        let all = reads.len();
+        reads.dedup();
+        assert_eq!(
+            (all, reads.len()),
+            (configurations, configurations),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn only_the_oldest_module_resolutions_prefer_declarations_to_aliased_code() {
+    let ws = crate::filesystem::FilesystemWorkspace::new(
+        crate::filesystem::FilesystemOptions::default(),
+    );
+    let tmp = tempfile::TempDir::new().unwrap();
+    let configurations = [
+        (
+            "node",
+            r#"{ "compilerOptions": { "moduleResolution": "Node" } }"#,
+            true,
+        ),
+        ("inherits", r#"{ "extends": "./node.json" }"#, true),
+        (
+            "names-its-own",
+            r#"{ "extends": "./node.json", "compilerOptions": { "moduleResolution": "bundler" } }"#,
+            false,
+        ),
+        ("names-none", "{}", false),
+        (
+            "follows-its-module",
+            r#"{ "compilerOptions": { "module": "AMD" } }"#,
+            true,
+        ),
+        (
+            "inherits-its-module",
+            r#"{ "extends": "./follows-its-module.json" }"#,
+            true,
+        ),
+        (
+            "has-a-newer-module",
+            r#"{ "compilerOptions": { "module": "commonjs" } }"#,
+            false,
+        ),
+        (
+            "names-both",
+            r#"{ "compilerOptions": { "module": "amd", "moduleResolution": "bundler" } }"#,
+            false,
+        ),
+    ];
+    let path = |name: &str| tmp.path().join(format!("{name}.json"));
+    for (name, text, _) in configurations {
+        std::fs::write(path(name), text).unwrap();
+    }
+    for (name, _, expected) in configurations {
+        let config = path(name).to_string_lossy().replace('\\', "/");
+        let found = prefers_declarations_to_aliased_code(&ws, &config);
+        assert_eq!(found, expected, "{name}");
+    }
 }
 
 #[test]

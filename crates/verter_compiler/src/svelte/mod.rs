@@ -32,6 +32,7 @@ pub mod semantic_authority;
 pub mod svelte_projection_backend;
 pub mod svelte_runtime_backend;
 pub mod template_facts;
+pub mod template_inventory;
 
 pub use carrier_frontend::{
     svelte_carrier_frontend_registration, svelte_grammar_config, SvelteCarrierFrontend, SvelteSfc5,

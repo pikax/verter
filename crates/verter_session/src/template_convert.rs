@@ -6,6 +6,9 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use verter_compiler::compile::template_data::RawTemplateData;
+use verter_compiler::compile::{
+    RawIdentifierAccess, RawIdentifierReference, RawTemplateDeclaration, RawTemplateDeclarationKind,
+};
 use verter_compiler::framework_common::carrier_compiler::{
     RuntimeDiagnostic, RuntimeDiagnosticSeverity,
 };
@@ -16,10 +19,12 @@ use verter_session_query::analysis::template::{
     CommentDirective, CommentDirectiveKind, DefinedSlot, ElementNamespace, IfChain,
     PropValueConstness, SnippetDefinition, SvelteDirectiveInfo, TemplateAnalysisSnapshot,
     TemplateAttribute, TemplateBindingOccurrence, TemplateComponentBinding, TemplateComponentEvent,
-    TemplateComponentUsage, TemplateComponentVModel, TemplateDiagnosticSeverity, TemplateDirective,
-    TemplateElement, TemplateEventHandler, TemplateExpressionDiagnostic, TemplateExpressionLocator,
-    TemplateExpressionRecord, TemplateMemberRead, TemplatePropUsage, TemplateRef,
-    TemplateTextSegment, UnresolvedBinding, VForDirective, VModelDirective,
+    TemplateComponentUsage, TemplateComponentVModel, TemplateDeclarationKind,
+    TemplateDiagnosticSeverity, TemplateDirective, TemplateElement, TemplateEventHandler,
+    TemplateExpressionDiagnostic, TemplateExpressionLocator, TemplateExpressionRecord,
+    TemplateIdentifierAccess, TemplateIdentifierDeclaration, TemplateIdentifierReference,
+    TemplateMemberRead, TemplatePropUsage, TemplateRef, TemplateTextSegment, UnresolvedBinding,
+    VForDirective, VModelDirective,
 };
 use verter_session_query::analysis::types::{
     AnalyzedBinding, AnalyzedMacro, AnalyzedMacroKind, VueApiCallSite, VueApiClassification,
@@ -111,6 +116,34 @@ fn expression_diagnostics_from_runtime(
             span: d.span,
         })
         .collect()
+}
+
+pub(crate) fn identifier_reference(raw: &RawIdentifierReference) -> TemplateIdentifierReference {
+    TemplateIdentifierReference {
+        name: raw.name.clone(),
+        span: raw.span,
+        access: match raw.access {
+            RawIdentifierAccess::Read => TemplateIdentifierAccess::Read,
+            RawIdentifierAccess::Write => TemplateIdentifierAccess::Write,
+            RawIdentifierAccess::Call => TemplateIdentifierAccess::Call,
+            RawIdentifierAccess::Type => TemplateIdentifierAccess::Type,
+        },
+        declaration: raw.declaration.as_ref().map(identifier_declaration),
+    }
+}
+
+pub(crate) fn identifier_declaration(
+    raw: &RawTemplateDeclaration,
+) -> TemplateIdentifierDeclaration {
+    TemplateIdentifierDeclaration {
+        kind: match raw.kind {
+            RawTemplateDeclarationKind::ForAlias => TemplateDeclarationKind::ForAlias,
+            RawTemplateDeclarationKind::SlotParameter => TemplateDeclarationKind::SlotParameter,
+            RawTemplateDeclarationKind::Markup => TemplateDeclarationKind::Markup,
+            RawTemplateDeclarationKind::ExpressionLocal => TemplateDeclarationKind::ExpressionLocal,
+        },
+        span: raw.span,
+    }
 }
 
 /// Convert the template-facts product from `verter_compiler` into
@@ -650,6 +683,11 @@ pub(crate) fn convert_raw_to_analysis(
             })
             .collect(),
         expression_records,
+        identifier_references: raw
+            .identifier_references
+            .iter()
+            .map(identifier_reference)
+            .collect(),
         // prop/emit definitions and type_enhancements come from script analysis.
         ..Default::default()
     };

@@ -32,11 +32,13 @@ pub use module_reference_resolution::{
     ResolvableModuleReference,
 };
 pub use module_resolver_core::ModuleResolverCore;
-pub use node_modules_resolution::{ancestor_dirs, ancestor_dirs_from_dir};
+pub use node_modules_resolution::{ancestor_dirs, ancestor_dirs_from_dir, split_package_specifier};
 pub use observation::ResolverObservation;
+pub use package_target_resolution::exported_paths;
 pub use path_utils::resolve_known_dependency_id;
 pub use resolve_frame::ResolveFrame;
 pub use resolver_attempt_view::ResolverAttemptView;
+pub use tsconfig_paths_resolution::tsconfig_path_candidates;
 
 #[must_use]
 pub fn probe_extensions() -> &'static [&'static str] {

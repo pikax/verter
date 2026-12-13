@@ -54,6 +54,44 @@ pub enum ReadFileResult {
     FallThrough,
 }
 
+/// What answers the engine's file callbacks. `None` and
+/// [`ReadFileResult::FallThrough`] leave a path to the engine, which then reads
+/// it from disk itself; a source that never answers so keeps it off the disk.
+pub trait EngineFiles {
+    /// The content of the file at `path`.
+    fn read_file(&self, path: &str) -> ReadFileResult;
+    /// Whether there is a file at `path`.
+    fn file_exists(&self, path: &str) -> Option<bool>;
+    /// Whether there is a directory at `path`.
+    fn directory_exists(&self, path: &str) -> Option<bool>;
+    /// `path` with every link in it followed.
+    fn realpath(&self, path: &str) -> Option<String>;
+    /// What the directory `dir` holds.
+    fn get_accessible_entries(&self, dir: &str) -> Option<AccessibleEntries>;
+}
+
+impl EngineFiles for OverlaySnapshot {
+    fn read_file(&self, path: &str) -> ReadFileResult {
+        self.read_file(path)
+    }
+
+    fn file_exists(&self, path: &str) -> Option<bool> {
+        self.file_exists(path)
+    }
+
+    fn directory_exists(&self, path: &str) -> Option<bool> {
+        self.directory_exists(path)
+    }
+
+    fn realpath(&self, path: &str) -> Option<String> {
+        self.realpath(path)
+    }
+
+    fn get_accessible_entries(&self, dir: &str) -> Option<AccessibleEntries> {
+        self.get_accessible_entries(dir)
+    }
+}
+
 /// A source of REAL directory entries, supplied by the consumer. S1 keeps the
 /// crate decoupled from `verter_session` by taking this as a trait: the consumer
 /// (S3) backs it with Verter's VFS; tests back it with an in-memory map. The

@@ -341,13 +341,11 @@ fn attribute_ops_dynamic_component_is_selects_instead_of_writing() {
     assert!(plan.effective("title").is_some());
 }
 
-/// `v-model:model` and `v-model:model-value` use the raw arg spelling
-/// plus `Modifiers` (`modelModifiers`, `model-valueModifiers`), matching
-/// `transformModel` in `@vue/compiler-core`: no `$` suffix, and
-/// `model-value` keeps its hyphen instead of colliding with the
-/// default-model key.
+/// The modifiers prop of `v-model:model` is `modelModifiers$`, and that of
+/// `v-model:model-value` is the default model's `modelModifiers`, as
+/// `getModifierPropName` in `@vue/shared` names them.
 #[test]
-fn attribute_ops_model_modifier_key_uses_raw_arg_spelling() {
+fn attribute_ops_model_modifier_key_is_the_one_vue_reads() {
     let projection =
         project("  <Foo v-model:model.trim=\"a\" />\n  <Foo v-model:model-value.trim=\"b\" />");
     assert!(projection.complete);
@@ -360,14 +358,14 @@ fn attribute_ops_model_modifier_key_uses_raw_arg_spelling() {
     let key = |k: &str| RuntimeKey::Static(k.to_string());
     assert_eq!(
         keys(&projection.key_plans[0]),
-        vec![key("model"), key("onUpdate:model"), key("modelModifiers"),]
+        vec![key("model"), key("onUpdate:model"), key("modelModifiers$")]
     );
     assert_eq!(
         keys(&projection.key_plans[1]),
         vec![
             key("model-value"),
             key("onUpdate:modelValue"),
-            key("model-valueModifiers"),
+            key("modelModifiers"),
         ]
     );
 }

@@ -16,6 +16,14 @@ thread_local! {
     static CODE_TRANSFORM_CONSTRUCTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CODE_TRANSFORM_BUILD_STRING_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CODE_TRANSFORM_CHUNK_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static GENERATED_CONTENT_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Contents registered and chunks looked up to place generated contents on
+/// this thread.
+#[cfg(test)]
+pub(crate) fn take_generated_content_lookups() -> usize {
+    GENERATED_CONTENT_LOOKUPS.with(|count| count.replace(0))
 }
 
 #[cfg(test)]
@@ -644,15 +652,17 @@ impl<'a, M: verter_audit::observe::ObserveExec> CodeTransform<'a, M> {
     /// Prepend content before a specific position (inserts before the position).
     /// Multiple prepend_left calls at the same index stack in reverse order (last call first).
     pub fn prepend_left(&mut self, index: u32, content: &str) -> &mut Self {
-        self.record_audit_op();
-        if !content.is_empty() {
-            let content_ref = self.allocator.alloc_str(content);
-            self.prepend_left_allocated(index, content_ref);
-        }
+        let content = self.allocator.alloc_str(content);
+        self.prepend_left_allocated(index, content);
         self
     }
 
-    fn prepend_left_allocated(&mut self, index: u32, content: &'a str) {
+    /// [`Self::prepend_left`] of a content this transform allocated.
+    pub(crate) fn prepend_left_allocated(&mut self, index: u32, content: &'a str) {
+        self.record_audit_op();
+        if content.is_empty() {
+            return;
+        }
         let insert_idx = self.find_insert_position_for_prepend(index, false);
         self.chunks.insert(insert_idx, Chunk::inserted(content));
         if insert_idx <= self.cursor_hint {
@@ -676,7 +686,6 @@ impl<'a, M: verter_audit::observe::ObserveExec> CodeTransform<'a, M> {
         {
             return None;
         }
-        self.record_audit_op();
         let content = self.allocator.alloc_str(content);
         self.prepend_left_allocated(index, content);
         Some(GeneratedContentMarker {
@@ -689,11 +698,16 @@ impl<'a, M: verter_audit::observe::ObserveExec> CodeTransform<'a, M> {
     /// Append content before a specific position (inserts before the position).
     /// Multiple append_left calls at the same index stack in order (first call first).
     pub fn append_left(&mut self, index: u32, content: &str) -> &mut Self {
+        let content = self.allocator.alloc_str(content);
+        self.append_left_allocated(index, content)
+    }
+
+    /// [`Self::append_left`] of a content this transform allocated.
+    pub(crate) fn append_left_allocated(&mut self, index: u32, content: &'a str) -> &mut Self {
         self.record_audit_op();
         if !content.is_empty() {
-            let content_ref = self.allocator.alloc_str(content);
             let insert_idx = self.find_insert_position_for_append(index, false);
-            self.chunks.insert(insert_idx, Chunk::inserted(content_ref));
+            self.chunks.insert(insert_idx, Chunk::inserted(content));
             if insert_idx <= self.cursor_hint {
                 self.cursor_hint += 1;
             }
@@ -1454,7 +1468,7 @@ impl<'a, M: verter_audit::observe::ObserveExec> CodeTransform<'a, M> {
         self.move_wrapped_allocated(start, end, target_index, prefix, suffix)
     }
 
-    pub(super) fn move_wrapped_allocated(
+    pub(crate) fn move_wrapped_allocated(
         &mut self,
         start: u32,
         end: u32,
@@ -1799,8 +1813,24 @@ impl<'a, M: verter_audit::observe::ObserveExec> CodeTransform<'a, M> {
         &self,
         marker: GeneratedContentMarker<'a>,
     ) -> Option<std::ops::Range<u32>> {
+        let start = self.generated_content_starts(&[marker.content])[0]?;
+        Some(start + marker.local_start..start + marker.local_end)
+    }
+
+    /// Where each of `contents` starts in the built output, in one walk;
+    /// `None` for a content that stands nowhere or more than once. Pointer
+    /// identity joins a content to its chunk, as for a marker.
+    pub(crate) fn generated_content_starts(&self, contents: &[&'a str]) -> Vec<Option<u32>> {
+        // Where the content stands, and whether it stands somewhere else too.
+        let mut places: FxHashMap<(*const u8, usize), (Option<u32>, bool)> = contents
+            .iter()
+            .map(|content| {
+                #[cfg(test)]
+                GENERATED_CONTENT_LOOKUPS.with(|count| count.set(count.get() + 1));
+                ((content.as_ptr(), content.len()), (None, false))
+            })
+            .collect();
         let mut generated = self.intro_len as u32;
-        let mut found = None;
         for (chunk, _) in self.leaf_chunks() {
             let content = match chunk {
                 Chunk::Original { start, end } => {
@@ -1814,17 +1844,20 @@ impl<'a, M: verter_audit::observe::ObserveExec> CodeTransform<'a, M> {
                 | Chunk::InsertedAnchored { content, .. } => *content,
                 Chunk::Relocated { .. } => unreachable!("leaf walk"),
             };
-            if std::ptr::eq(content.as_ptr(), marker.content.as_ptr())
-                && content.len() == marker.content.len()
-            {
-                let range = generated + marker.local_start..generated + marker.local_end;
-                if found.replace(range).is_some() {
-                    return None;
-                }
+            #[cfg(test)]
+            GENERATED_CONTENT_LOOKUPS.with(|count| count.set(count.get() + 1));
+            if let Some((start, repeated)) = places.get_mut(&(content.as_ptr(), content.len())) {
+                *repeated |= start.replace(generated).is_some();
             }
             generated += content.len() as u32;
         }
-        found
+        contents
+            .iter()
+            .map(|content| {
+                let (start, repeated) = places[&(content.as_ptr(), content.len())];
+                start.filter(|_| !repeated)
+            })
+            .collect()
     }
 
     /// Mint an additional marker over a local sub-range of `content` a

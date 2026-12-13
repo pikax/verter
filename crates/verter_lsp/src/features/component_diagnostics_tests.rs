@@ -654,6 +654,7 @@ fn make_child_with_models(model_names: &[Option<&str>]) -> FileAnalysisSnapshot 
                 binding_name: None,
                 model_name: name.map(|s| s.to_string()),
                 has_inherit_attrs_false: false,
+                component_name: None,
                 prop_fields: vec![],
                 emit_fields: vec![],
                 slot_fields: vec![],
@@ -819,6 +820,7 @@ fn make_child_with_prop_emit_pair(props: &[&str], emits: &[&str]) -> FileAnalysi
             binding_name: None,
             model_name: None,
             has_inherit_attrs_false: false,
+            component_name: None,
             prop_fields: vec![],
             emit_fields: vec![],
             slot_fields: vec![],
@@ -1398,6 +1400,7 @@ fn make_child_with_macro_props(prop_names: &[&str]) -> FileAnalysisSnapshot {
             binding_name: None,
             model_name: None,
             has_inherit_attrs_false: false,
+            component_name: None,
             prop_fields: prop_names
                 .iter()
                 .map(|name| AnalyzedPropField {
@@ -1489,6 +1492,7 @@ fn macro_fallback_with_defaults_pattern() {
                 binding_name: None,
                 model_name: None,
                 has_inherit_attrs_false: false,
+                component_name: None,
                 prop_fields: vec![],
                 emit_fields: vec![],
                 slot_fields: vec![],
@@ -1510,6 +1514,7 @@ fn macro_fallback_with_defaults_pattern() {
                 binding_name: None,
                 model_name: None,
                 has_inherit_attrs_false: false,
+                component_name: None,
                 prop_fields: vec![
                     AnalyzedPropField {
                         name: "msg".to_string(),
@@ -1641,6 +1646,7 @@ fn make_child_with_required_slots(slot_names: &[(&str, bool)]) -> FileAnalysisSn
             binding_name: None,
             model_name: None,
             has_inherit_attrs_false: false,
+            component_name: None,
             prop_fields: vec![],
             emit_fields: vec![],
             slot_fields: slot_names

@@ -7,9 +7,10 @@ use crate::framework_common::projection_plan::{
     AdmittedExpressionId, BinderKind, BindingOriginId, ExpressionKind, ExpressionOccurrence,
     LexicalScopeId, PlanSnapshotId, ProjectionPlan,
 };
+use crate::ide::constructs::ConstructKind;
 use crate::ide::vue_projection::branches::{TemplateBlockKind, TemplateBranchProjection};
 use crate::ide::vue_projection::checking_fragment::{
-    BlockHead, CheckingFragment, PreludeDeclaration, TemplateBlockId,
+    BlockHead, CheckingFragment, Named, PreludeDeclaration, TemplateBlockId,
 };
 use crate::ide::vue_projection::script_setup::SourceRange;
 use crate::utils::oxc::vue::parse_vfor_with_bindings;
@@ -125,10 +126,12 @@ impl IterationProjection {
         let contract = self.contract(block)?;
         let mut before = CheckingFragment::new();
         before
-            .push_synth(format!(
-                "const {} = __VerterIterate((",
-                contract.source_binding
-            ))
+            .push_synth("const ")
+            .push_named(
+                contract.source_binding.as_str(),
+                Named::Expression(ConstructKind::TemplateExpression, contract.source.clone()),
+            )
+            .push_synth(" = __VerterIterate((")
             .push_expression(contract.source.clone())
             .push_synth("));\n");
         let mut open = CheckingFragment::synth("for (const [");

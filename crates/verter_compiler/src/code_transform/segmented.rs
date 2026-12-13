@@ -10,7 +10,7 @@
 //! is the only way to obtain a [`SegmentedCorrespondence`], and it refuses
 //! anchors that are out of order, out of bounds, off a character boundary,
 //! or that claim exact bytes the source does not hold. The target range of
-//! [`CodeTransform::try_overwrite_segmented`] must lie in one live,
+//! [`CodeTransform::try_overwrite_segmented_allocated`] must lie in one live,
 //! unedited `Original` chunk with no affinity-anchored insertion — otherwise
 //! a typed refusal, not a best-effort splice.
 
@@ -145,11 +145,14 @@ impl<'a, M: verter_audit::observe::ObserveExec> CodeTransform<'a, M> {
     /// malformed/empty range, a target not entirely in one live unedited
     /// `Original` chunk, or any affinity-anchored insertion. A
     /// correspondence checked against another source is checked again here.
-    pub(crate) fn try_overwrite_segmented(
+    ///
+    /// The content is kept as it was allocated, so a producer can find it in
+    /// the output with [`CodeTransform::generated_content_starts`].
+    pub(crate) fn try_overwrite_segmented_allocated(
         &mut self,
         start: u32,
         end: u32,
-        correspondence: SegmentedCorrespondence<'_>,
+        correspondence: SegmentedCorrespondence<'a>,
     ) -> Result<&mut Self, CodeTransformError> {
         self.record_audit_op();
         self.check_range(start, end)?;
@@ -179,20 +182,31 @@ impl<'a, M: verter_audit::observe::ObserveExec> CodeTransform<'a, M> {
             return Err(not_live);
         };
 
-        let content_ref = if content.is_empty() {
-            ""
-        } else {
-            self.allocator.alloc_str(content)
-        };
-        let anchors_ref: &'a [SegmentAnchor] = if anchors.is_empty() {
-            &[]
-        } else {
-            self.allocator.alloc_slice_copy(anchors)
-        };
-
-        self.splice_segmented_fast(chunk_index, start, end, content_ref, anchors_ref);
-        self.output_delta += content_ref.len() as i64 - (end - start) as i64;
+        self.splice_segmented_fast(chunk_index, start, end, content, anchors);
+        self.output_delta += content.len() as i64 - (end - start) as i64;
         Ok(self)
+    }
+
+    /// [`Self::try_overwrite_segmented_allocated`] over content that lives
+    /// outside the transform's arena.
+    #[cfg(test)]
+    pub(crate) fn try_overwrite_segmented(
+        &mut self,
+        start: u32,
+        end: u32,
+        correspondence: SegmentedCorrespondence<'_>,
+    ) -> Result<&mut Self, CodeTransformError> {
+        let allocated = SegmentedCorrespondence {
+            content: self.allocator.alloc_str(correspondence.content),
+            anchors: self.allocator.alloc_slice_copy(correspondence.anchors),
+            // Checked again unless it was checked against this very source.
+            checked_against: if std::ptr::eq(correspondence.checked_against, self.original) {
+                self.original
+            } else {
+                ""
+            },
+        };
+        self.try_overwrite_segmented_allocated(start, end, allocated)
     }
 
     /// Read-only classification mirroring `try_fast_overwrite`'s own

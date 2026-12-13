@@ -488,6 +488,24 @@ const title = ref('')
     );
 }
 
+/// The default model and the one called `model` keep their modifiers apart,
+/// and a name that is no identifier is a string.
+#[test]
+fn ssr_component_modifiers_of_each_model_are_a_prop() {
+    let source = r#"<script setup>
+import MyComp from './MyComp.vue'
+</script>
+<template><MyComp v-model.trim="a" v-model:model.number="b" v-model:page-size.lazy="c" /></template>"#;
+    let code = gen_ssr_template(source);
+    for expected in [
+        "modelModifiers: { trim: true }",
+        "modelModifiers$: { number: true }",
+        "\"page-sizeModifiers\": { lazy: true }",
+    ] {
+        assert!(code.contains(expected), "{expected}\n{code}");
+    }
+}
+
 /// @ai-generated — v-model with modifiers emits modelModifiers.
 #[test]
 fn ssr_component_v_model_with_modifiers() {

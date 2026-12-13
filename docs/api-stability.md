@@ -129,6 +129,22 @@ artifact, basis, source-space, and hash stamps.
 | `host.remove(canonicalOrAlias)`      | Stable |
 | `host.applyBlockOverrides(request)`  | Stable |
 
+### Rust library (`verter_embed`)
+
+Every item the `verter_embed` crate exports is Stable; what it returns for
+`.svelte` files is Experimental. See
+[Embedding Verter](/embedding).
+
+- A breaking change ships only in a new version, as the policy above describes,
+  and its commit is marked as breaking (`feat(core)!: …`), which gives it a
+  changelog entry.
+- Result types and enums are `#[non_exhaustive]`. A new field, variant,
+  diagnostic or diagnostic code is not a breaking change; renaming or removing a
+  diagnostic code is.
+- Finding more in a component, such as a declaration style that was not
+  understood before, is not a breaking change.
+- The other `verter_*` crates are internal and have no stability guarantee.
+
 ## Experimental APIs
 
 These features are behind opt-in flags and may change or be removed in any release without prior notice.

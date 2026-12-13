@@ -64,12 +64,15 @@ use payload::*;
 #[path = "svelte_ordinal.rs"]
 mod ordinal;
 use ordinal::{capture_ordinal_macro_call, MacroOrdinalWalk, OrdinalMacroCall};
+#[path = "svelte_written_types.rs"]
+mod written_types;
 use verter_type_expr::locators::{
     AuthoredAnchor, AuthoredBodyLocator, AuthoredTypePayloadRef, LocatorSymbolSpace,
     MacroPayloadLocator, MacroPayloadPosition,
 };
 use verter_type_expr::TypeExpr;
 use verter_type_expr_oxc::lower_ts_type;
+use written_types::WrittenTypes;
 
 use crate::analysis::jsdoc::extract_jsdoc_type_at_offset;
 use verter_session_query::analysis::types::AnalyzedDefaultValue;
@@ -279,8 +282,20 @@ pub struct SvelteLegacyProp {
     pub name: String,
     /// Exact SFC-absolute span of the exported prop name token.
     pub name_span: Span,
-    /// Whether the declaration carries an initializer (an optional prop).
-    pub has_default: bool,
+    /// Source text of the initializer, which makes the prop optional.
+    pub default_value: Option<String>,
+    /// The type written on the declaration, for display only.
+    pub type_text: Option<String>,
+}
+
+/// One instance-script variable a `$:` statement declares by assigning to a
+/// name nothing else declares.
+#[derive(Debug, Clone, NoTypeExpr)]
+pub struct SvelteImplicitDeclaration {
+    /// The variable's name.
+    pub name: String,
+    /// Exact SFC-absolute span of the name in its first such assignment.
+    pub name_span: Span,
 }
 
 /// One public instance-script export.
@@ -301,6 +316,9 @@ pub struct SvelteInstanceExport {
     pub binding_key: verter_type_expr::DeclBindingKey,
     /// The authored export-name token span in the owning Svelte file.
     pub source_span: Span,
+    /// The type written on the local declaration, for display only. A function
+    /// with a written result type reads `(id: number) => void`.
+    pub type_text: Option<String>,
 }
 
 /// One public module-script export with its exact owner-qualified binding.
@@ -341,6 +359,8 @@ pub struct SvelteScriptCandidates {
     pub module_exports: Vec<SvelteModuleExport>,
     /// Legacy `export let` props (legacy-mode components).
     pub legacy_props: Vec<SvelteLegacyProp>,
+    /// Variables declared by `$:` assignments (legacy-mode components).
+    pub implicit_declarations: Vec<SvelteImplicitDeclaration>,
     /// The `createEventDispatcher<E>()` type-argument authored PAYLOAD REF
     /// (legacy emits) — `Some` whenever a type argument is authored: a bare
     /// named reference, an inline event-map literal, and an instantiation all
@@ -372,6 +392,7 @@ impl SvelteScriptCandidates {
             && self.instance_exports.is_empty()
             && self.module_exports.is_empty()
             && self.legacy_props.is_empty()
+            && self.implicit_declarations.is_empty()
             && self.dispatcher_events.is_none()
             && self.dispatcher_import_source.is_none()
     }
@@ -414,6 +435,8 @@ pub struct SvelteScriptSyntaxFacts {
     props_calls: ExactSveltePropsCalls,
     /// The legacy `export let` props (legacy-mode PROPS).
     pub legacy_props: Arc<[SvelteLegacyProp]>,
+    /// Variables declared by `$:` assignments (legacy-mode components).
+    pub implicit_declarations: Arc<[SvelteImplicitDeclaration]>,
     /// The exported instance-script members (the EXPOSE surface).
     pub instance_exports: Arc<[SvelteInstanceExport]>,
     /// Module-script exports with exact owner-qualified local bindings.
@@ -480,7 +503,7 @@ impl SvelteScriptFacts {
                 .iter()
                 .map(|prop| SvelteLegacyPropFact {
                     name: prop.name.clone(),
-                    has_default: prop.has_default,
+                    has_default: prop.default_value.is_some(),
                 })
                 .collect(),
             dispatcher_events: self.resolution.dispatcher_events.clone(),
@@ -558,7 +581,14 @@ impl SvelteScriptProvider {
     /// exact-empty evidence, syntax/resolution provenance, and both statement
     /// and inline snippet-import identities. Old candidate and resolved-fact
     /// keys intentionally miss.
-    pub const VERSION: u32 = 12;
+    ///
+    /// `13` — the schemas carry the variables `$:` assignments declare, and a
+    /// legacy prop's initializer text. Old candidate and resolved-fact keys
+    /// intentionally miss.
+    ///
+    /// `14` — legacy props and instance exports carry the type written on their
+    /// declaration. Old candidate and resolved-fact keys intentionally miss.
+    pub const VERSION: u32 = 14;
 }
 
 impl ScriptFactProvider for SvelteScriptProvider {
@@ -787,6 +817,7 @@ impl ScriptFactProvider for SvelteScriptProvider {
                 .into(),
             props_calls: ExactSveltePropsCalls::captured(candidates.props_calls.clone()),
             legacy_props: candidates.legacy_props.clone().into(),
+            implicit_declarations: candidates.implicit_declarations.clone().into(),
             instance_exports: candidates.instance_exports.clone().into(),
             module_exports: candidates
                 .module_exports
@@ -888,6 +919,15 @@ fn capture_svelte_candidates(
     // its source-order ordinal; the candidate builders below only CONSUME the
     // yielded `(ordinal, call)` pairs.
     let mut walk = MacroOrdinalWalk::new();
+    // A specifier may name a declaration that follows it, so the declarations
+    // are indexed before the export walk.
+    let mut written_types = WrittenTypes::default();
+    for (statement_index, stmt) in program.body.iter().enumerate() {
+        let owner = top_level_owners.statement(statement_index).owner;
+        if matches!(owner.kind(), verter_type_expr::TopLevelOwnerKind::Instance) {
+            written_types.add_statement(stmt);
+        }
+    }
 
     for (statement_index, stmt) in program.body.iter().enumerate() {
         let owner = top_level_owners.statement(statement_index).owner;
@@ -957,12 +997,14 @@ fn capture_svelte_candidates(
                         }
                     } else {
                         for (name, source_span) in declaration_names {
+                            let type_text = written_types.text(&name, source);
                             push_instance_export(
                                 &mut out.instance_exports,
                                 name.clone(),
                                 name,
                                 owner,
                                 source_span,
+                                type_text,
                             );
                         }
                     }
@@ -979,7 +1021,13 @@ fn capture_svelte_candidates(
                     // (and record it as a legacy prop below). `const` / function /
                     // class re-exports ARE instance EXPOSE members.
                     let local_name = spec.local.name();
-                    if !in_module_block && prop_kind_locals.contains(local_name.as_ref()) {
+                    // What another module exports is no binding of this one, also
+                    // when one here has the same name.
+                    let of_this_module = export.source.is_none();
+                    if of_this_module
+                        && !in_module_block
+                        && prop_kind_locals.contains(local_name.as_ref())
+                    {
                         if !out
                             .legacy_props
                             .iter()
@@ -992,7 +1040,8 @@ fn capture_svelte_candidates(
                                 // optionality follows the underlying binding,
                                 // which this layer does not resolve — default to
                                 // required (a conservative, non-optional prop).
-                                has_default: false,
+                                default_value: None,
+                                type_text: written_types.text(local_name.as_ref(), source),
                             });
                         }
                         continue;
@@ -1015,12 +1064,17 @@ fn capture_svelte_candidates(
                         // A source re-export has no same-file local binding. Its
                         // exported name is the shallow export root the shared
                         // `typeof` resolver follows through the re-export edge.
+                        let type_text = match export.source {
+                            Some(_) => None,
+                            None => written_types.text(local_name.as_ref(), source),
+                        };
                         push_instance_export(
                             &mut out.instance_exports,
                             exported_name,
                             value_root,
                             owner,
                             oxc_span_to_verter(spec.exported.span()),
+                            type_text,
                         );
                     }
                 }
@@ -1032,7 +1086,7 @@ fn capture_svelte_candidates(
                 // by the shared ordinal walk above (same instance-only gate).
                 if in_instance_block && !runes_mode {
                     if let Some(decl) = export.declaration {
-                        capture_legacy_export_let(decl, &mut out, true);
+                        capture_legacy_export_let(decl, source, &written_types, &mut out, true);
                     }
                 }
             }
@@ -1046,6 +1100,16 @@ fn capture_svelte_candidates(
     // Binding-less inline `import("…").Snippet` type references are snippet
     // candidates too (the statement loop above only sees `ImportDeclaration`s).
     collect_snippet_import_type_references(program, &mut out.snippet_imports);
+    if !runes_mode {
+        out.implicit_declarations =
+            verter_parser::svelte_reactivity::implicit_declarations(program, module_region)
+                .into_iter()
+                .map(|identifier| SvelteImplicitDeclaration {
+                    name: identifier.name.to_string(),
+                    name_span: oxc_span_to_verter(identifier.span),
+                })
+                .collect();
+    }
     out
 }
 
@@ -1066,6 +1130,7 @@ fn push_instance_export(
     local_name: String,
     owner: verter_type_expr::TopLevelOwnerId,
     source_span: Span,
+    type_text: Option<String>,
 ) {
     if exports
         .iter()
@@ -1079,6 +1144,7 @@ fn push_instance_export(
         local_name,
         owner,
         source_span,
+        type_text,
     });
 }
 
@@ -1570,6 +1636,8 @@ fn collect_dispatcher_imports(
 /// prop, so it is NOT captured here.
 fn capture_legacy_export_let(
     decl: &Declaration<'_>,
+    source: &str,
+    written_types: &WrittenTypes<'_, '_>,
     out: &mut SvelteScriptCandidates,
     is_export: bool,
 ) {
@@ -1591,9 +1659,13 @@ fn capture_legacy_export_let(
             }
             if let Some(name) = binding_name(&d.id) {
                 out.legacy_props.push(SvelteLegacyProp {
+                    type_text: written_types.text(&name, source),
                     name,
                     name_span: oxc_span_to_verter(d.id.span()),
-                    has_default: d.init.is_some(),
+                    default_value: d.init.as_ref().map(|init| {
+                        let span = init.span();
+                        source[span.start as usize..span.end as usize].to_owned()
+                    }),
                 });
             }
         }

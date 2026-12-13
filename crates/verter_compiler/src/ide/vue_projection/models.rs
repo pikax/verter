@@ -13,7 +13,6 @@ use crate::framework_common::projection_plan::{
     AdmittedExpressionId, AttributeOpKind, ComponentUseId, OrderedAttributeOp, PlanSnapshotId,
     ProjectionPlan,
 };
-use crate::ide::vue_projection::attribute_operations::modifier_prop_name;
 use crate::ide::vue_projection::binding_views::{
     BindingViewsProjection, WriteDomain, WriteRejection,
 };
@@ -29,6 +28,7 @@ use crate::ide::vue_projection::component_use::{
 use crate::ide::vue_projection::script_setup::SourceRange;
 use crate::ide::vue_projection::template_context::TEMPLATE_CONTEXT;
 use crate::template::vue_syntax::camelize;
+use verter_macro_dto::model_modifiers_prop_name;
 
 /// Assigns through a readonly view of the template context.
 const MODEL_WRITE: &str = "__VerterModelWrite";
@@ -336,19 +336,14 @@ pub(super) fn write_statement(
 }
 
 /// The authored modifiers as an object literal against the child's declared
-/// modifiers, so an undeclared one is an excess property. The key the
-/// modifiers are passed under is the runtime's own rule: an argument-less
-/// `v-model` is named `modelValue` by the plan and passes `modelModifiers`.
+/// modifiers, so an undeclared one is an excess property. The plan names an
+/// argument-less `v-model` `modelValue`.
 fn modifier_statement(
     witness: &ComponentUseWitness,
     model_arg: &str,
     modifiers: &[String],
 ) -> CheckingFragment {
-    let key = modifier_prop_name(if model_arg == "modelValue" {
-        "model"
-    } else {
-        model_arg
-    });
+    let key = model_modifiers_prop_name(model_arg);
     let members: Vec<String> = modifiers
         .iter()
         .map(|modifier| format!("{}: true", quote(modifier)))

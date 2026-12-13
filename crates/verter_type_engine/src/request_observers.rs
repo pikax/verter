@@ -48,7 +48,12 @@ impl CaptureTargets {
     }
 }
 
+/// Tracing switch of an instrumentation build. Every other build reads no
+/// environment here.
 pub fn component_meta_debug_enabled() -> bool {
+    if !cfg!(feature = "semantic-observe") {
+        return false;
+    }
     static ENABLED: OnceLock<bool> = OnceLock::new();
 
     *ENABLED.get_or_init(|| {

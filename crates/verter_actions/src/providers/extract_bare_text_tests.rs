@@ -1023,6 +1023,7 @@ fn make_macro(
         binding_name: binding_name.map(|s| s.to_string()),
         model_name: None,
         has_inherit_attrs_false: false,
+        component_name: None,
         prop_fields: prop_names
             .iter()
             .map(|n| AnalyzedPropField {

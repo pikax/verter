@@ -3749,6 +3749,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "verter_embed"
+version = "0.0.1-beta.7"
+dependencies = [
+ "oxc_allocator",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "verter_compiler",
+ "verter_execution",
+ "verter_language",
+ "verter_macro_dto",
+ "verter_parser",
+ "verter_scheduler",
+ "verter_semantic",
+ "verter_session",
+ "verter_session_query",
+ "verter_span",
+ "verter_tsgo_api",
+ "verter_type_expr",
+ "verter_workspace",
+]
+
+[[package]]
 name = "verter_execution"
 version = "0.0.1-beta.7"
 dependencies = [

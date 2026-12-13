@@ -3,7 +3,7 @@ use crate::analysis::types::is_false;
 use crate::analysis::types::serialize_analysis_flags;
 use crate::analysis::types::{
     AnalysisFlags, AnalyzedBinding, AnalyzedExportedFunction, AnalyzedImport, AnalyzedMacro,
-    AnalyzedModuleReference, AnalyzedOptionsApi, CssVarManipulation, DomQueryKind,
+    AnalyzedModuleReference, AnalyzedOptionsApi, CssVarManipulation, DomQueryKind, ExportedBinding,
     LocalDeclarationEntry, MacroTypeDep, NestedMacroCall, ScriptBindingOccurrence,
     ScriptTypeEnhancements, StoreDefinition, StoreUsage, VueApiCallSite,
 };
@@ -43,6 +43,11 @@ pub struct ScriptAnalysisSnapshot {
 
     /// Top-level bindings (variables, functions, classes).
     pub bindings: Vec<AnalyzedBinding>,
+
+    /// Values declared by an `export <declaration>` at the top level, which
+    /// [`Self::bindings`] leaves out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exported_bindings: Vec<ExportedBinding>,
 
     /// Vue macro calls detected in script setup.
     pub macros: Vec<AnalyzedMacro>,
@@ -324,6 +329,7 @@ mod analyzed_macro_serde_tests {
             binding_name: None,
             model_name: None,
             has_inherit_attrs_false: false,
+            component_name: None,
             prop_fields: Vec::new(),
             emit_fields: Vec::new(),
             slot_fields: Vec::new(),

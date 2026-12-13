@@ -131,7 +131,7 @@ pub(crate) fn supervise(launch: Launch<'_>, report: &mut Report) {
             return;
         }
     };
-    let pid = match link.spawn(&SpawnRequest::new(spec, None)) {
+    let pid = match link.spawn(&SpawnRequest::new(spec, None, launch.fault)) {
         Ok(pid) => pid,
         Err(error) => {
             report.errors.push(error);
@@ -415,6 +415,11 @@ impl Workload {
             .filter_map(|pid| usage(pid).ok().map(|r| cpu_reading(pid, &r)))
             .collect()
     }
+
+    /// The program is suspended until it is released: a child that ended
+    /// before that was killed and never ran.
+    pub(crate) const RUNS_BEFORE_RELEASE: bool = false;
+
     pub(crate) fn spawn(request: &SpawnRequest) -> Result<Workload, String> {
         Ok(Workload {
             pid: spawn_suspended(request)?,

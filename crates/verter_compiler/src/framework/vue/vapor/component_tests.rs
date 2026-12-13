@@ -241,10 +241,11 @@ fn a_hoisted_handler_never_shadows_the_component_loop_alias() {
 #[test]
 fn a_component_model_passes_its_prop_listener_and_modifiers() {
     // Vue 3.6.0-rc.15: `title: () => (_ctx.title)`, `"onUpdate:title": () =>
-    // _on_update_title`, `titleModifiers: { trim: true }`, and the default
-    // model as `modelValue` with `modelModifiers`.
+    // _on_update_title`, `titleModifiers: { trim: true }`, the default model as
+    // `modelValue` with `modelModifiers`, and `model` with `modelModifiers$`.
     let code = super::test_support::render(
-        "<template><Field v-model:title.trim=\"title\" v-model.number=\"name\"/></template>",
+        "<template><Field v-model:title.trim=\"title\" v-model.number=\"name\" \
+         v-model:model.lazy=\"other\"/></template>",
     )
     .code;
     for expected in [
@@ -254,6 +255,7 @@ fn a_component_model_passes_its_prop_listener_and_modifiers() {
          titleModifiers: { trim: true }",
         "modelValue: () => (_ctx.name), \"onUpdate:modelValue\": () => _on_update_modelValue, \
          modelModifiers: { number: true }",
+        "modelModifiers$: { lazy: true }",
     ] {
         assert!(code.contains(expected), "{expected}\n{code}");
     }

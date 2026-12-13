@@ -5,7 +5,6 @@ use oxc_span::{GetSpan, SourceType};
 use verter_parser::oxc_parse::Parser;
 use verter_session_query::analysis::types::AnalysisFlags;
 use verter_session_query::analysis::types::AnalyzedBinding;
-use verter_session_query::analysis::types::AnalyzedBindingKind;
 use verter_session_query::analysis::types::AnalyzedExportedFunction;
 use verter_session_query::analysis::types::AnalyzedImport;
 use verter_session_query::analysis::types::AnalyzedMacro;
@@ -40,6 +39,7 @@ use verter_session_query::analysis::types::StoreUsage;
 use verter_session_query::analysis::types::VueApiCallSite;
 use verter_session_query::analysis::types::VueApiCallbackParam;
 use verter_session_query::analysis::types::VueApiClassification;
+use verter_session_query::analysis::types::{AnalyzedBindingKind, ExportedBinding};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use verter_span::Span;
@@ -566,14 +566,7 @@ fn build_script_analysis_inner(
             }
 
             Statement::VariableDeclaration(var_decl) => {
-                let kind = match var_decl.kind {
-                    VariableDeclarationKind::Const => AnalyzedBindingKind::Const,
-                    VariableDeclarationKind::Let => AnalyzedBindingKind::Let,
-                    VariableDeclarationKind::Var => AnalyzedBindingKind::Var,
-                    VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing => {
-                        AnalyzedBindingKind::Const
-                    }
-                };
+                let kind = variable_binding_kind(var_decl.kind);
 
                 for decl in &var_decl.declarations {
                     if let (BindingPattern::BindingIdentifier(id), Some(init)) =
@@ -827,6 +820,7 @@ fn build_script_analysis_inner(
 
     let nested_macro_calls = collect_nested_macro_calls(program, 0);
     let declaration_entries = collect_declaration_entries(content, program, owners);
+    let exported_bindings = collect_exported_bindings(program);
 
     // Script-side usage facts for macro-declared members (unused-declaration
     // diagnostics). One extra typed pass, only for files that use Vue macros.
@@ -881,6 +875,7 @@ fn build_script_analysis_inner(
         store_definitions,
         is_typescript: source_type.is_typescript(),
         declaration_entries,
+        exported_bindings,
         // Filled by the session-side style cross-reference
         // (`mark_bindings_used_in_style`) when style blocks are analyzed.
         style_vbind_roots: Vec::new(),
@@ -3053,67 +3048,37 @@ fn collect_declaration_entries(
 ) -> Vec<LocalDeclarationEntry> {
     use verter_session_query::analysis::types::{LocalDeclarationEntry, LocalDeclarationKind};
 
-    fn entry_from_span(
-        content: &str,
-        name: String,
+    fn named(
+        id: &oxc_ast::ast::BindingIdentifier<'_>,
         kind: LocalDeclarationKind,
-        span: Span,
-    ) -> (String, LocalDeclarationKind, &str, Span) {
-        let body_text = content
-            .get(span.start as usize..span.end as usize)
-            .unwrap_or("");
-        (name, kind, body_text, span)
+    ) -> (String, LocalDeclarationKind, Span) {
+        let name_span = Span::new(id.span.start, id.span.end);
+        (id.name.to_string(), kind, name_span)
     }
 
-    fn extract_from_declaration<'a>(
-        content: &'a str,
+    fn extract_from_declaration(
         decl: &Declaration<'_>,
-    ) -> Vec<(String, LocalDeclarationKind, &'a str, Span)> {
+    ) -> Vec<(String, LocalDeclarationKind, Span)> {
         match decl {
             Declaration::TSInterfaceDeclaration(d) => {
-                vec![entry_from_span(
-                    content,
-                    d.id.name.to_string(),
-                    LocalDeclarationKind::Type,
-                    verter_span::Span::new(d.span.start, d.span.end),
-                )]
+                vec![named(&d.id, LocalDeclarationKind::Type)]
             }
             Declaration::TSTypeAliasDeclaration(d) => {
-                vec![entry_from_span(
-                    content,
-                    d.id.name.to_string(),
-                    LocalDeclarationKind::Type,
-                    verter_span::Span::new(d.span.start, d.span.end),
-                )]
+                vec![named(&d.id, LocalDeclarationKind::Type)]
             }
             Declaration::TSEnumDeclaration(d) => {
-                vec![entry_from_span(
-                    content,
-                    d.id.name.to_string(),
-                    LocalDeclarationKind::TypeAndValue,
-                    verter_span::Span::new(d.span.start, d.span.end),
-                )]
+                vec![named(&d.id, LocalDeclarationKind::TypeAndValue)]
             }
             Declaration::ClassDeclaration(d) => {
                 if let Some(id) = &d.id {
-                    vec![entry_from_span(
-                        content,
-                        id.name.to_string(),
-                        LocalDeclarationKind::TypeAndValue,
-                        verter_span::Span::new(d.span.start, d.span.end),
-                    )]
+                    vec![named(id, LocalDeclarationKind::TypeAndValue)]
                 } else {
                     vec![]
                 }
             }
             Declaration::FunctionDeclaration(d) => {
                 if let Some(id) = &d.id {
-                    vec![entry_from_span(
-                        content,
-                        id.name.to_string(),
-                        LocalDeclarationKind::Value,
-                        verter_span::Span::new(d.span.start, d.span.end),
-                    )]
+                    vec![named(id, LocalDeclarationKind::Value)]
                 } else {
                     vec![]
                 }
@@ -3122,12 +3087,7 @@ fn collect_declaration_entries(
                 let mut items = Vec::new();
                 for declarator in &d.declarations {
                     if let BindingPattern::BindingIdentifier(id) = &declarator.id {
-                        items.push(entry_from_span(
-                            content,
-                            id.name.to_string(),
-                            LocalDeclarationKind::Value,
-                            verter_span::Span::new(declarator.span.start, declarator.span.end),
-                        ));
+                        items.push(named(id, LocalDeclarationKind::Value));
                     }
                 }
                 items
@@ -3141,51 +3101,21 @@ fn collect_declaration_entries(
     /// and mirrors its logic for `Statement` variants that share the same inner
     /// OXC types (Statement ↔ Declaration share the underlying AST nodes, but
     /// OXC doesn't expose a Statement→Declaration cast, so we match through).
-    fn extract_from_statement<'a>(
-        content: &'a str,
-        stmt: &Statement<'_>,
-    ) -> Vec<(String, LocalDeclarationKind, &'a str, Span)> {
+    fn extract_from_statement(stmt: &Statement<'_>) -> Vec<(String, LocalDeclarationKind, Span)> {
         match stmt {
-            Statement::TSInterfaceDeclaration(d) => vec![entry_from_span(
-                content,
-                d.id.name.to_string(),
-                LocalDeclarationKind::Type,
-                verter_span::Span::new(d.span.start, d.span.end),
-            )],
-            Statement::TSTypeAliasDeclaration(d) => vec![entry_from_span(
-                content,
-                d.id.name.to_string(),
-                LocalDeclarationKind::Type,
-                verter_span::Span::new(d.span.start, d.span.end),
-            )],
-            Statement::TSEnumDeclaration(d) => vec![entry_from_span(
-                content,
-                d.id.name.to_string(),
-                LocalDeclarationKind::TypeAndValue,
-                verter_span::Span::new(d.span.start, d.span.end),
-            )],
+            Statement::TSInterfaceDeclaration(d) => vec![named(&d.id, LocalDeclarationKind::Type)],
+            Statement::TSTypeAliasDeclaration(d) => vec![named(&d.id, LocalDeclarationKind::Type)],
+            Statement::TSEnumDeclaration(d) => {
+                vec![named(&d.id, LocalDeclarationKind::TypeAndValue)]
+            }
             Statement::ClassDeclaration(d) => {
                 d.id.as_ref()
-                    .map(|id| {
-                        vec![entry_from_span(
-                            content,
-                            id.name.to_string(),
-                            LocalDeclarationKind::TypeAndValue,
-                            verter_span::Span::new(d.span.start, d.span.end),
-                        )]
-                    })
+                    .map(|id| vec![named(id, LocalDeclarationKind::TypeAndValue)])
                     .unwrap_or_default()
             }
             Statement::FunctionDeclaration(d) => {
                 d.id.as_ref()
-                    .map(|id| {
-                        vec![entry_from_span(
-                            content,
-                            id.name.to_string(),
-                            LocalDeclarationKind::Value,
-                            verter_span::Span::new(d.span.start, d.span.end),
-                        )]
-                    })
+                    .map(|id| vec![named(id, LocalDeclarationKind::Value)])
                     .unwrap_or_default()
             }
             Statement::VariableDeclaration(d) => d
@@ -3193,51 +3123,25 @@ fn collect_declaration_entries(
                 .iter()
                 .filter_map(|declarator| {
                     if let BindingPattern::BindingIdentifier(id) = &declarator.id {
-                        Some(entry_from_span(
-                            content,
-                            id.name.to_string(),
-                            LocalDeclarationKind::Value,
-                            verter_span::Span::new(declarator.span.start, declarator.span.end),
-                        ))
+                        Some(named(id, LocalDeclarationKind::Value))
                     } else {
                         None
                     }
                 })
                 .collect(),
-            Statement::ExportDeclaration(export) => {
-                extract_from_declaration(content, &export.declaration)
-            }
+            Statement::ExportDeclaration(export) => extract_from_declaration(&export.declaration),
             Statement::ExportDefaultDeclaration(export) => match &export.declaration {
                 ExportDefaultDeclarationKind::TSInterfaceDeclaration(d) => {
-                    vec![entry_from_span(
-                        content,
-                        d.id.name.to_string(),
-                        LocalDeclarationKind::Type,
-                        verter_span::Span::new(d.span.start, d.span.end),
-                    )]
+                    vec![named(&d.id, LocalDeclarationKind::Type)]
                 }
                 ExportDefaultDeclarationKind::ClassDeclaration(d) => {
                     d.id.as_ref()
-                        .map(|id| {
-                            vec![entry_from_span(
-                                content,
-                                id.name.to_string(),
-                                LocalDeclarationKind::TypeAndValue,
-                                verter_span::Span::new(d.span.start, d.span.end),
-                            )]
-                        })
+                        .map(|id| vec![named(id, LocalDeclarationKind::TypeAndValue)])
                         .unwrap_or_default()
                 }
                 ExportDefaultDeclarationKind::FunctionDeclaration(d) => {
                     d.id.as_ref()
-                        .map(|id| {
-                            vec![entry_from_span(
-                                content,
-                                id.name.to_string(),
-                                LocalDeclarationKind::Value,
-                                verter_span::Span::new(d.span.start, d.span.end),
-                            )]
-                        })
+                        .map(|id| vec![named(id, LocalDeclarationKind::Value)])
                         .unwrap_or_default()
                 }
                 _ => vec![],
@@ -3250,7 +3154,7 @@ fn collect_declaration_entries(
 
     for (statement_index, stmt) in program.body.iter().enumerate() {
         let owner = owners.statement(statement_index).owner;
-        let items = extract_from_statement(content, stmt);
+        let items = extract_from_statement(stmt);
         let statement_span = Span::new(stmt.span().start, stmt.span().end);
         let statement_span = extend_declaration_span_to_leading_jsdoc(
             statement_span,
@@ -3258,7 +3162,7 @@ fn collect_declaration_entries(
             &program.comments,
         );
 
-        for (name, kind, _body_text, _span) in items {
+        for (name, kind, name_span) in items {
             let span = statement_span;
             let body_text = content
                 .get(span.start as usize..span.end as usize)
@@ -3269,11 +3173,71 @@ fn collect_declaration_entries(
                 kind,
                 content_hash: hash_owned_declaration(owner, body_text),
                 span,
+                name_span,
             });
         }
     }
 
     entries
+}
+
+/// The values the top-level `export <declaration>` statements bind, in source
+/// order.
+fn collect_exported_bindings(program: &Program<'_>) -> Vec<ExportedBinding> {
+    let mut exported = Vec::new();
+    for statement in &program.body {
+        let Statement::ExportDeclaration(export) = statement else {
+            continue;
+        };
+        let (id, kind) = match &export.declaration {
+            Declaration::VariableDeclaration(declaration) => {
+                let kind = variable_binding_kind(declaration.kind);
+                let mut bindings = Vec::new();
+                for declarator in &declaration.declarations {
+                    extract_destructured_binding_leaves(
+                        &declarator.id,
+                        kind,
+                        false,
+                        ReactivityKind::None,
+                        &None,
+                        &mut bindings,
+                    );
+                }
+                exported.extend(bindings.into_iter().map(|binding| ExportedBinding {
+                    name: binding.name,
+                    kind: binding.kind,
+                    span: binding.span,
+                }));
+                continue;
+            }
+            Declaration::FunctionDeclaration(function) => (
+                &function.id,
+                if function.r#async {
+                    AnalyzedBindingKind::AsyncFunction
+                } else {
+                    AnalyzedBindingKind::Function
+                },
+            ),
+            Declaration::ClassDeclaration(class) => (&class.id, AnalyzedBindingKind::Class),
+            _ => continue,
+        };
+        exported.extend(id.iter().map(|id| ExportedBinding {
+            name: id.name.to_string(),
+            kind,
+            span: Span::new(id.span.start, id.span.end),
+        }));
+    }
+    exported
+}
+
+fn variable_binding_kind(kind: VariableDeclarationKind) -> AnalyzedBindingKind {
+    match kind {
+        VariableDeclarationKind::Let => AnalyzedBindingKind::Let,
+        VariableDeclarationKind::Var => AnalyzedBindingKind::Var,
+        VariableDeclarationKind::Const
+        | VariableDeclarationKind::Using
+        | VariableDeclarationKind::AwaitUsing => AnalyzedBindingKind::Const,
+    }
 }
 
 fn hash_owned_declaration(owner: verter_type_expr::TopLevelOwnerId, body: &str) -> Hash16 {

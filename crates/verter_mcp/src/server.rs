@@ -281,6 +281,7 @@ pub(crate) fn build_script_snapshot(
         nested_macro_calls: Vec::new(),
         is_typescript: analysis.is_typescript,
         declaration_entries: Vec::new(),
+        exported_bindings: Vec::new(),
     }
 }
 
@@ -3306,6 +3307,7 @@ const count = ref(0)
                 binding_name: None,
                 model_name: None,
                 has_inherit_attrs_false: false,
+                component_name: None,
                 prop_fields: vec![
                     // Only 3 actual props — should NOT be penalized
                     verter_session_query::analysis::types::AnalyzedPropField {
@@ -3380,6 +3382,7 @@ const count = ref(0)
             nested_macro_calls: Vec::new(),
             is_typescript: false,
             declaration_entries: Vec::new(),
+            exported_bindings: Vec::new(),
             style_vbind_roots: Vec::new(),
         };
 

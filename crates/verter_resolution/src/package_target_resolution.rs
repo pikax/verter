@@ -142,10 +142,42 @@ pub(crate) fn resolve_package_path(
     }
 }
 
+/// The targets `paths` give for `specifier`, each with what the wildcard of its
+/// pattern stands for.
+///
+/// As TypeScript does it, only the best pattern counts: the one that is the
+/// specifier itself, or else the one with the longest text before its wildcard.
+/// What the others lead to is not looked at, even when nothing is found at the
+/// targets of that one. Of equally good patterns TypeScript takes the one
+/// written first; a parsed configuration does not keep that order, so the
+/// targets of all of them are given.
+pub(crate) fn path_mapping_targets<'a>(
+    paths: &'a [(String, Vec<String>)],
+    specifier: &'a str,
+) -> impl Iterator<Item = (&'a str, &'a str)> + 'a {
+    let rank = |pattern: &str| pattern.find('*').unwrap_or(usize::MAX);
+    let matching = move |(pattern, targets): &'a (String, Vec<String>)| {
+        let captured = capture_tsconfig_pattern(pattern, specifier)?;
+        Some((rank(pattern), targets, captured))
+    };
+    let best = paths
+        .iter()
+        .filter_map(matching)
+        .map(|(rank, ..)| rank)
+        .max();
+    paths
+        .iter()
+        .filter_map(matching)
+        .filter(move |(rank, ..)| Some(*rank) == best)
+        .flat_map(|(_, targets, captured)| {
+            targets
+                .iter()
+                .map(move |target| (target.as_str(), captured))
+        })
+}
+
 /// Captures the wildcard segment of a tsconfig path pattern using pure string
-/// logic and no I/O. Kept crate-private and reused by
-/// `tsconfig_paths_resolution`'s
-/// `paths`-pattern matching, which needs the identical algorithm.
+/// logic and no I/O.
 pub(crate) fn capture_tsconfig_pattern<'a>(
     pattern: &'a str,
     specifier: &'a str,
@@ -348,6 +380,55 @@ pub(crate) fn resolve_package_exports(
         }
         _ => miss(),
     }
+}
+
+/// The paths a package in `package_dir` with these `exports` gives for what
+/// follows its name in a specifier (nothing, or `inside/it`) when its types are
+/// asked for, in the order they are tried. Pure string logic, no I/O.
+pub fn exported_paths(package_dir: &str, exports: &serde_json::Value, inside: &str) -> Vec<String> {
+    use serde_json::Value;
+    use verter_session_query::resolution::{ResolutionContext, ResolvePhase, ResolveRequestKind};
+
+    fn targets(package_dir: &str, value: &Value, captured: Option<&str>, paths: &mut Vec<String>) {
+        match value {
+            Value::String(target) => {
+                paths.push(resolve_package_path(package_dir, target, captured));
+            }
+            Value::Array(items) => {
+                for item in items {
+                    targets(package_dir, item, captured, paths);
+                }
+            }
+            Value::Object(map) => {
+                let context = ResolutionContext {
+                    phase: ResolvePhase::ProviderGraph,
+                    kind: ResolveRequestKind::TypeImport,
+                };
+                for condition in package_conditions(context) {
+                    if let Some(value) = map.get(*condition) {
+                        targets(package_dir, value, captured, paths);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut paths = Vec::new();
+    match exports {
+        Value::Object(map) if map.keys().any(|key| key.starts_with('.')) => {
+            let key = match inside {
+                "" => ".".to_owned(),
+                inside => format!("./{inside}"),
+            };
+            if let Some((value, captured)) = match_package_mapping(map, &key) {
+                targets(package_dir, value, captured.as_deref(), &mut paths);
+            }
+        }
+        _ if inside.is_empty() => targets(package_dir, exports, None, &mut paths),
+        _ => {}
+    }
+    paths
 }
 
 pub(crate) fn resolve_package_exports_with_memo(

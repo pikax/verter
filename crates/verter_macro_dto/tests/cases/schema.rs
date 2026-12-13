@@ -8,6 +8,21 @@ use verter_macro_dto::{
     TscSemanticInferenceUnavailableReason, TscSpliceText, UnresolvedReason, UnsupportedReason,
 };
 
+/// Each name as `getModifierPropName` of Vue 3.6.0-rc.15 answers it. Vue reads
+/// the modifiers of a model from the prop with this name and no other.
+#[test]
+fn the_modifiers_prop_of_a_model_has_the_name_vue_reads() {
+    for (model, prop) in [
+        ("modelValue", "modelModifiers"),
+        ("model-value", "modelModifiers"),
+        ("model", "modelModifiers$"),
+        ("title", "titleModifiers"),
+        ("max-size", "max-sizeModifiers"),
+    ] {
+        assert_eq!(verter_macro_dto::model_modifiers_prop_name(model), prop);
+    }
+}
+
 fn authored(macro_index: u32, ordinal: Option<u32>) -> MacroAnchor {
     match ordinal {
         Some(ordinal) => MacroAnchor::Authored {

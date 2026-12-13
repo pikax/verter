@@ -98,6 +98,8 @@ const LAYER_6_ADAPTERS: &[&str] = &[
     "verter_tsc",
     "verter_relay_shim",
     "verter-editor-client",
+    // The library surface other Rust programs depend on.
+    "verter_embed",
 ];
 
 const LAYER_7_HARNESSES: &[&str] = &[
@@ -519,6 +521,28 @@ fn verter_scheduler_closure_excludes_verter_session() {
         "`verter_scheduler`'s production closure must not contain `verter_session` — the \
          dependency direction is `verter_session -> verter_scheduler`, never the reverse"
     );
+}
+
+/// A program that embeds Verter links none of its servers, language bindings
+/// or command-line tools.
+#[test]
+fn the_embedding_library_reaches_no_other_adapter() {
+    let metadata = workspace_metadata();
+    let graph = ResolveGraph::from_metadata(&metadata);
+    let closure = graph.production_closure_names("verter_embed");
+    assert!(closure.contains("verter_session"), "{closure:?}");
+    for &adapter in LAYER_6_ADAPTERS {
+        assert!(
+            !closure.contains(adapter),
+            "`verter_embed` reaches `{adapter}`"
+        );
+    }
+    for bindings in ["napi", "tower-lsp-server"] {
+        assert!(
+            !closure.contains(bindings),
+            "`verter_embed` reaches `{bindings}`"
+        );
+    }
 }
 
 /// Pin the exception edges' target cfgs so a wasm32-only resolve cannot

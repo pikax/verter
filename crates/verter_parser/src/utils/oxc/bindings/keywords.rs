@@ -185,6 +185,16 @@ pub fn is_global(name: &[u8]) -> bool {
     }
 }
 
+/// Whether a simple identifier is emitted as it is written: a global,
+/// `$event`, or an unbound word that is an expression by itself (`true`).
+///
+/// Every other reserved word needs a prefix, because `class` alone is not an
+/// expression. A template reads one through the same-name shorthand `:class`.
+pub fn stands_alone(ident: &str, is_bound: bool) -> bool {
+    let is_value = matches!(ident, "true" | "false" | "null" | "undefined" | "this");
+    (is_value && !is_bound) || is_global(ident.as_bytes()) || ident == "$event"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
