@@ -71,30 +71,30 @@ flowchart LR
 
 ## Repository Structure
 
-| Directory                      | Purpose                                                                                                            |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
-| `crates/verter_parser/`        | Framework-neutral parser and syntax facts                                                                          |
-| `crates/verter_compiler/`      | Runtime and IDE code generation                                                                                    |
-| `crates/verter_semantic/`      | Reusable semantic facts and typed IR                                                                               |
-| `crates/verter_session_query/` | Session query contracts and owned resolution inputs/answers                                                        |
+| Directory                    | Purpose                                                                  |
+| ---------------------------- | ------------------------------------------------------------------------ |
+| `crates/verter_parser/`      | Framework-neutral parser and syntax facts                                |
+| `crates/verter_compiler/`    | Runtime and IDE code generation                                          |
+| `crates/verter_semantic/`    | Reusable semantic facts and typed IR                                     |
+| `crates/verter_session_query/` | Session query contracts and owned resolution inputs/answers            |
 | `crates/verter_analyzer_mint/` | Restricted construction authorities, held by `verter_semantic` and `verter_session_query` via the dependency graph |
-| `crates/verter_resolution/`    | Parser-free implementation of workspace module-resolution authority                                                |
-| `crates/verter_session/`       | Host-backed resolution, semantic graph, caches, and compilation sessions                                           |
-| `crates/verter_type_runtime/`  | Shared runtime support for native type evaluation                                                                  |
-| `crates/verter_workspace/`     | Virtual filesystem and import-resolution authority                                                                 |
-| `crates/verter_diagnostics/`   | Diagnostic engine: 22+ lint rules, visitor, DiagnosticSet                                                          |
-| `crates/verter_actions/`       | Code actions engine: quick fixes, refactoring                                                                      |
-| `crates/verter_lsp/`           | Rust LSP server binary (stdio)                                                                                     |
-| `crates/verter_embed/`         | Verter as a Rust library: component analysis over caller-supplied files                                            |
-| `crates/verter_ffi/`           | FFI types for NAPI/WASM boundaries                                                                                 |
-| `crates/verter_napi/`          | Native Node.js bindings (NAPI-RS)                                                                                  |
-| `crates/verter_wasm/`          | WASM bindings (wasm-bindgen)                                                                                       |
-| `packages/types/`              | `@verter/types` -- TypeScript utility types                                                                        |
-| `packages/native/`             | `@verter/native` -- Native binding loader                                                                          |
-| `packages/wasm/`               | `@verter/wasm` -- WASM binding wrapper                                                                             |
-| `packages/unplugin/`           | `@verter/unplugin` -- Universal bundler plugin                                                                     |
-| `packages/component-meta/`     | `@verter/component-meta` -- Component metadata extraction + Type IR                                                |
-| `packages/vue-vscode/`         | VS Code extension                                                                                                  |
+| `crates/verter_resolution/`  | Parser-free implementation of workspace module-resolution authority     |
+| `crates/verter_session/`     | Host-backed resolution, semantic graph, caches, and compilation sessions |
+| `crates/verter_type_runtime/` | Shared runtime support for native type evaluation                       |
+| `crates/verter_workspace/`   | Virtual filesystem and import-resolution authority                       |
+| `crates/verter_diagnostics/` | Diagnostic engine: 22+ lint rules, visitor, DiagnosticSet                |
+| `crates/verter_actions/`     | Code actions engine: quick fixes, refactoring                            |
+| `crates/verter_lsp/`         | Rust LSP server binary (stdio)                                           |
+| `crates/verter_embed/`       | Verter as a Rust library: component analysis over caller-supplied files  |
+| `crates/verter_ffi/`         | FFI types for NAPI/WASM boundaries                                       |
+| `crates/verter_napi/`        | Native Node.js bindings (NAPI-RS)                                        |
+| `crates/verter_wasm/`        | WASM bindings (wasm-bindgen)                                             |
+| `packages/types/`            | `@verter/types` -- TypeScript utility types                              |
+| `packages/native/`           | `@verter/native` -- Native binding loader                                |
+| `packages/wasm/`             | `@verter/wasm` -- WASM binding wrapper                                   |
+| `packages/unplugin/`         | `@verter/unplugin` -- Universal bundler plugin                           |
+| `packages/component-meta/`   | `@verter/component-meta` -- Component metadata extraction + Type IR      |
+| `packages/vue-vscode/`       | VS Code extension                                                        |
 
 ## Async File Scheduler
 
