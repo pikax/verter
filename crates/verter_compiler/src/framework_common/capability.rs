@@ -186,6 +186,18 @@ pub trait FrameworkSemanticAuthority<E: FrameworkEpoch>: Send + Sync + 'static {
 
     /// Template facts over an admitted parse artifact. Does not re-parse.
     fn template_facts(&self, source: &str, artifact: &Self::ParseArtifact) -> Self::TemplateFacts;
+
+    /// Template facts of a parse that may have recovered from errors: what
+    /// the parser kept of a broken template, marked as incomplete. An
+    /// authority whose facts already stand on a recovered parse has no
+    /// second answer.
+    fn recovered_template_facts(
+        &self,
+        source: &str,
+        artifact: &Self::ParseArtifact,
+    ) -> Self::TemplateFacts {
+        self.template_facts(source, artifact)
+    }
 }
 
 /// IDE companion, public-API, and declarations (TSC / `.d.ts`) projection.

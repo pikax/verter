@@ -504,6 +504,7 @@ mod tests {
             binding_name: None,
             model_name: None,
             has_inherit_attrs_false: false,
+            component_name: None,
             prop_fields: props,
             emit_fields: Vec::new(),
             slot_fields: Vec::new(),
@@ -722,6 +723,7 @@ mod tests {
             edit_anchors: Default::default(),
             kind: AnalyzedMacroKind::DefineOptions,
             has_inherit_attrs_false: true,
+            component_name: None,
             ..make_props_macro(vec![])
         };
         let snapshot = make_snapshot(vec![mac]);
@@ -761,6 +763,7 @@ mod tests {
             binding_name: None,
             model_name: None,
             has_inherit_attrs_false: false,
+            component_name: None,
             prop_fields: vec![make_prop("color", false)],
             emit_fields: Vec::new(),
             slot_fields: Vec::new(),

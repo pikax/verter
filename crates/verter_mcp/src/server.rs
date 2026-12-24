@@ -3306,6 +3306,7 @@ const count = ref(0)
                 binding_name: None,
                 model_name: None,
                 has_inherit_attrs_false: false,
+                component_name: None,
                 prop_fields: vec![
                     // Only 3 actual props — should NOT be penalized
                     verter_session_query::analysis::types::AnalyzedPropField {

@@ -21,7 +21,8 @@ use crate::framework_common::vue_projection_backend::VueProjectionBackend;
 use crate::framework_common::FrameworkParseArtifact;
 use crate::ide::projection_declarations::DeclarationProjectionProduct;
 use crate::ide::projection_recovery::{
-    recover_script_regions, IncompleteProjectionState, ProjectionRegion, RecoveryBlock, RegionState,
+    recover_script_regions, IncompleteProjectionState, ProjectionRegion, RecoveredSyntaxDiagnostic,
+    RecoveryBlock, RegionState,
 };
 use crate::ide::template::emit::{emit_op, trim_span, EmitOp, EmitText};
 use crate::ide::vue_projection::attribute_operations::{
@@ -535,6 +536,57 @@ fn emit_module(
         .map_err(CheckingModuleRefusal::Emission)
 }
 
+/// The syntax errors of a carrier's script blocks and `generic` attribute, in
+/// carrier offsets. Empty for a foreign artifact or other bytes than its own.
+#[must_use]
+pub fn script_syntax_errors(
+    source: &str,
+    artifact: &FrameworkParseArtifact,
+) -> Vec<RecoveredSyntaxDiagnostic> {
+    let Ok(parsed) = VueProjectionBackend.admitted_parse(source, artifact) else {
+        return Vec::new();
+    };
+    let (_, recovery) = script_recovery(source, artifact, parsed);
+    recovery.syntax_diagnostics().into_iter().cloned().collect()
+}
+
+/// The carrier's script blocks and what recovery makes of them.
+fn script_recovery<'s>(
+    source: &'s str,
+    artifact: &FrameworkParseArtifact,
+    parsed: &ParsedSfc,
+) -> (Vec<RecoveryBlock<'s>>, IncompleteProjectionState) {
+    let regions = artifact.script_regions();
+    let blocks: Vec<RecoveryBlock<'_>> = regions
+        .iter()
+        .filter_map(|region| {
+            let region_kind = match region.kind {
+                ScriptRegionKind::Module => ProjectionRegion::ModuleScope,
+                ScriptRegionKind::Instance => ProjectionRegion::InstanceScope,
+                _ => return None,
+            };
+            Some(RecoveryBlock {
+                region: region_kind,
+                content: source.get(region.span.start as usize..region.span.end as usize)?,
+                content_start: region.span.start,
+                // JavaScript, like TSX, admits JSX.
+                tsx: dialect_of(parsed) != CheckingDialect::Ts,
+            })
+        })
+        .collect();
+    let generic = parsed
+        .script_setup()
+        .and_then(|setup| setup.generic)
+        .and_then(|span| {
+            Some((
+                source.get(span.start as usize..span.end as usize)?,
+                span.start,
+            ))
+        });
+    let recovery = recover_script_regions(&blocks, generic);
+    (blocks, recovery)
+}
+
 /// Compose a carrier whose script blocks do not parse cleanly. The recovery
 /// state owns the syntax diagnostics and the checking text inserted at the
 /// holes and block ends; the blocks are otherwise projected verbatim. The
@@ -555,34 +607,7 @@ fn compose_recovered_script(
         .admitted_parse(source, artifact)
         .map_err(CheckingModuleRefusal::Script)?;
     let dialect = dialect_of(parsed);
-    let regions = artifact.script_regions();
-    let blocks: Vec<RecoveryBlock<'_>> = regions
-        .iter()
-        .filter_map(|region| {
-            let region_kind = match region.kind {
-                ScriptRegionKind::Module => ProjectionRegion::ModuleScope,
-                ScriptRegionKind::Instance => ProjectionRegion::InstanceScope,
-                _ => return None,
-            };
-            Some(RecoveryBlock {
-                region: region_kind,
-                content: source.get(region.span.start as usize..region.span.end as usize)?,
-                content_start: region.span.start,
-                // JavaScript, like TSX, admits JSX.
-                tsx: dialect != CheckingDialect::Ts,
-            })
-        })
-        .collect();
-    let generic = parsed
-        .script_setup()
-        .and_then(|setup| setup.generic)
-        .and_then(|span| {
-            Some((
-                source.get(span.start as usize..span.end as usize)?,
-                span.start,
-            ))
-        });
-    let recovery = recover_script_regions(&blocks, generic);
+    let (blocks, recovery) = script_recovery(source, artifact, parsed);
     if recovery.is_complete() {
         // The script owners refused what recovery finds clean: there is no
         // recovered text to check, so the refusal stands.

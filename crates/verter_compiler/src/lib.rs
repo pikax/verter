@@ -95,12 +95,17 @@ pub(crate) mod ide;
 pub mod tsc;
 
 // Re-export the @verter/types declarations for the LSP and verter-tsc
+pub use ide::projection_recovery::RecoveredSyntaxDiagnostic;
 pub use ide::script::global_component_nav_probe_offset;
 pub use ide::script::VERTER_TYPES_AMBIENT_MODULE;
 pub use ide::script::VERTER_TYPES_STANDALONE_DTS;
 pub use ide::script::VUE_GLOBAL_COMPONENTS_AUGMENTATION;
 pub use ide::script::VUE_JSX_RUNTIME_AUGMENTATION;
+pub use ide::vue_projection::checking_module::script_syntax_errors;
 pub use tsc::script::FALLTHROUGH_VUE_INTRINSIC_MAP_AUGMENTATION;
+
+/// Vue's component-name rules: tag spellings and built-in components.
+pub use template::vue_syntax::{builtin_component, camelize, to_pascal_case, BuiltinComponent};
 
 // Test-only re-export: `template` stays `pub(crate)` in production (see its
 // `bench`-gated declaration above), so the A17 routing proof

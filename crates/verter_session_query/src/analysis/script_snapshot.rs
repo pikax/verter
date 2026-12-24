@@ -324,6 +324,7 @@ mod analyzed_macro_serde_tests {
             binding_name: None,
             model_name: None,
             has_inherit_attrs_false: false,
+            component_name: None,
             prop_fields: Vec::new(),
             emit_fields: Vec::new(),
             slot_fields: Vec::new(),

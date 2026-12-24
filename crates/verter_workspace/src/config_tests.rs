@@ -95,10 +95,15 @@ fn config_dependencies_capture_existing_reads_and_realpath_reference_targets() {
     );
     assert_eq!(
         dependencies.missing_probes,
-        ["/shared/missing.json", "/ws/new", "/ws/new.json"]
-            .into_iter()
-            .map(String::from)
-            .collect()
+        [
+            "/shared/missing.json",
+            "/ws/new",
+            "/ws/new.json",
+            "/ws/new/tsconfig.json"
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect()
     );
 }
 

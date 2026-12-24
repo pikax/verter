@@ -10,8 +10,8 @@ use verter_session_query::analysis::top_level_owners::TopLevelOwnerTable;
 
 use verter_session_query::analysis::types::{
     AnalyzedDefaultValue, AnalyzedEmitField, AnalyzedExposeField, AnalyzedMacro, AnalyzedMacroKind,
-    AnalyzedPropField, AnalyzedSlotField, AnalyzedSlotFieldBinding, JsdocTag, MacroAnchor,
-    MacroAnchorUnsupported, MacroEditAnchors, MacroTypeDepUsage, MemberListAnchor,
+    AnalyzedOptionsField, AnalyzedPropField, AnalyzedSlotField, AnalyzedSlotFieldBinding, JsdocTag,
+    MacroAnchor, MacroAnchorUnsupported, MacroEditAnchors, MacroTypeDepUsage, MemberListAnchor,
     ResolvedLocalType, TypeResolutionSource,
 };
 
@@ -3219,19 +3219,18 @@ fn try_extract_macro(
                 None
             };
 
-            let (has_inherit_attrs_false, options_member_free) =
-                if kind == AnalyzedMacroKind::DefineOptions {
-                    extract_define_options(call)
-                } else {
-                    (false, false)
-                };
+            let options = if kind == AnalyzedMacroKind::DefineOptions {
+                extract_define_options(call)
+            } else {
+                DefineOptionsFacts::default()
+            };
 
             let prop_extraction = if kind == AnalyzedMacroKind::DefineProps {
                 extract_prop_fields(call, source, comments, binding_index)
             } else if kind == AnalyzedMacroKind::DefineModel {
                 PropFieldExtraction {
                     fully_enumerated: false,
-                    fields: extract_define_model_type(call, source, &model_name),
+                    fields: extract_define_model_type(call, source, &model_name, binding_index),
                     default_keys: Vec::new(),
                     default_values: Vec::new(),
                 }
@@ -3298,7 +3297,8 @@ fn try_extract_macro(
                 type_references,
                 binding_name,
                 model_name,
-                has_inherit_attrs_false,
+                has_inherit_attrs_false: options.has_inherit_attrs_false,
+                component_name: options.component_name,
                 prop_fields,
                 emit_fields,
                 slot_fields,
@@ -3315,7 +3315,7 @@ fn try_extract_macro(
                     AnalyzedMacroKind::DefineProps => prop_extraction.fully_enumerated,
                     AnalyzedMacroKind::DefineEmits => emits_fully_enumerated,
                     AnalyzedMacroKind::DefineExpose => runtime_members_fully_enumerated,
-                    AnalyzedMacroKind::DefineOptions => options_member_free,
+                    AnalyzedMacroKind::DefineOptions => options.member_free,
                     _ => false,
                 },
                 default_values,
@@ -3334,6 +3334,7 @@ fn extract_define_model_type(
     call: &CallExpression<'_>,
     source: &str,
     model_name: &Option<String>,
+    binding_index: Option<&crate::analysis::root_binding_index::RootBindingIndex>,
 ) -> Vec<AnalyzedPropField> {
     let first = call
         .type_arguments
@@ -3376,7 +3377,12 @@ fn extract_define_model_type(
             // `defineModel<T>()` declares the model prop name explicitly at the
             // macro site.
             declared_in_macro_type_arg: true,
-            constructor_bindings: Vec::new(),
+            // A type argument is the model's type; the runtime `type` option
+            // beside it only restates it.
+            constructor_bindings: match (first, binding_index) {
+                (None, Some(index)) => define_model_runtime_type(call, index),
+                _ => Vec::new(),
+            },
         },
         AnalyzedPropField {
             name: modifiers_name,
@@ -3522,16 +3528,42 @@ fn extract_define_model_default_values(
         .collect()
 }
 
-fn define_model_is_required(call: &CallExpression<'_>) -> bool {
-    let options_obj = call.arguments.iter().find_map(|arg| {
-        if let Argument::ObjectExpression(obj) = arg {
-            Some(obj)
-        } else {
-            None
-        }
-    });
+/// The options object of a `defineModel` call, after its optional name.
+fn define_model_options<'c, 'a>(call: &'c CallExpression<'a>) -> Option<&'c ObjectExpression<'a>> {
+    call.arguments.iter().find_map(|arg| match arg {
+        Argument::ObjectExpression(obj) => Some(&**obj),
+        _ => None,
+    })
+}
 
-    let Some(obj) = options_obj else {
+/// The constructors of `defineModel({ type: … })`, in authored order.
+fn define_model_runtime_type(
+    call: &CallExpression<'_>,
+    binding_index: &crate::analysis::root_binding_index::RootBindingIndex,
+) -> Vec<verter_type_expr::ConstructorBindingEntry> {
+    let value = define_model_options(call).and_then(|options| {
+        options.properties.iter().find_map(|prop| match prop {
+            ObjectPropertyKind::ObjectProperty(p)
+                if matches!(&p.key, PropertyKey::StaticIdentifier(id) if id.name == "type") =>
+            {
+                Some(&p.value)
+            }
+            _ => None,
+        })
+    });
+    match value {
+        Some(Expression::Identifier(id)) => {
+            vec![resolve_runtime_constructor_identifier(id, binding_index).1]
+        }
+        Some(Expression::ArrayExpression(arr)) => {
+            resolve_runtime_constructor_array(arr, binding_index)
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn define_model_is_required(call: &CallExpression<'_>) -> bool {
+    let Some(obj) = define_model_options(call) else {
         return false;
     };
 
@@ -4830,9 +4862,18 @@ fn extract_slot_bindings_from_pick_ast(
 /// Options that add no props, emits, exposed members or slots.
 const MEMBER_FREE_DEFINE_OPTIONS_KEYS: &[&str] = &["name", "inheritAttrs"];
 
-/// Extract inheritance flags and certify member-free options in one traversal.
-fn extract_define_options(call: &CallExpression<'_>) -> (bool, bool) {
+#[derive(Default)]
+struct DefineOptionsFacts {
+    has_inherit_attrs_false: bool,
+    component_name: Option<AnalyzedOptionsField>,
+    member_free: bool,
+}
+
+/// Extract the name and inheritance flag, and certify member-free options, in
+/// one traversal.
+fn extract_define_options(call: &CallExpression<'_>) -> DefineOptionsFacts {
     let mut has_inherit_attrs_false = None;
+    let mut component_name = None;
     let mut member_free = true;
     for (index, arg) in call.arguments.iter().enumerate() {
         let Some(Expression::ObjectExpression(obj)) = arg.as_expression() else {
@@ -4856,9 +4897,16 @@ fn extract_define_options(call: &CallExpression<'_>) -> (bool, bool) {
                     has_inherit_attrs_false = Some(!b.value);
                 }
             }
+            if index == 0 && key == Some("name") && component_name.is_none() {
+                component_name = crate::analysis::options::extract_string_as_field(&p.value);
+            }
         }
     }
-    (has_inherit_attrs_false.unwrap_or(false), member_free)
+    DefineOptionsFacts {
+        has_inherit_attrs_false: has_inherit_attrs_false.unwrap_or(false),
+        component_name,
+        member_free,
+    }
 }
 
 // ── JSDoc extraction helpers ─────────────────────────────────────────

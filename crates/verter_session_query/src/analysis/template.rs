@@ -128,6 +128,56 @@ pub struct TemplateAnalysisSnapshot {
     /// the public template-analysis wire remains source-analysis only.
     #[serde(skip)]
     pub expression_records: Vec<TemplateExpressionRecord>,
+
+    /// Every identifier reference of every template expression in source
+    /// order: script bindings, template locals, expression locals, globals
+    /// and unresolved names. In-process only, like `expression_records`.
+    #[serde(skip)]
+    pub identifier_references: Vec<TemplateIdentifierReference>,
+}
+
+/// How a template expression uses an identifier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, verter_retention::heap_size::HeapSize)]
+pub enum TemplateIdentifierAccess {
+    Read,
+    /// Assigned, updated (`n++`) or bound by `v-model="name"`.
+    Write,
+    /// The callee of a call, a `new` or a tagged template.
+    Call,
+    /// Named in a type position.
+    Type,
+}
+
+/// The kind of template scope that declares an identifier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, verter_retention::heap_size::HeapSize)]
+pub enum TemplateDeclarationKind {
+    /// An alias of a `v-for`.
+    ForAlias,
+    /// A parameter of a `v-slot`.
+    SlotParameter,
+    /// A name declared inside the expression itself.
+    ExpressionLocal,
+}
+
+/// Where the template declares an identifier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, verter_retention::heap_size::HeapSize)]
+pub struct TemplateIdentifierDeclaration {
+    pub kind: TemplateDeclarationKind,
+    /// Byte span in the component source.
+    pub span: Span,
+}
+
+/// One identifier reference of a template expression.
+#[derive(Debug, Clone, PartialEq, Eq, verter_retention::heap_size::HeapSize)]
+pub struct TemplateIdentifierReference {
+    /// The referenced name; for the shorthand `:foo-bar` it is `fooBar`.
+    pub name: String,
+    /// Byte span of the authored identifier in the component source.
+    pub span: Span,
+    pub access: TemplateIdentifierAccess,
+    /// `None` when no scope of the template declares the name: it belongs to
+    /// the component instance, is a global, or does not resolve.
+    pub declaration: Option<TemplateIdentifierDeclaration>,
 }
 
 /// Severity of a [`TemplateExpressionDiagnostic`].

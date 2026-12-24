@@ -25,25 +25,25 @@ Bug or slowdown in one surface → fix in shared substrate so other consumers be
 
 ## TypeScript Packages
 
-| Package | Purpose | Entry Point |
-| ------- | ------- | ----------- |
-| **`@verter/types`** | TypeScript utility types (`PatchHidden`, `ExtractHidden`, `EmitsToProps`, etc.). Has `/string` export with `$V_` prefixed types for LSP injection | `src/index.ts` |
-| **`@verter/language-shared`** | Shared custom protocol types between VS Code client and Rust LSP binary | `src/index.ts` |
-| **`@verter/typescript-plugin`** | TypeScript plugin resolving `.vue` imports in TS/JS files. Intercepts module resolution to return transformed TSX | `src/index.ts` |
-| **`verter-vscode`** | VS Code extension. Launches Rust `verter-lsp` binary over stdio, bundles TS plugin, handles extension activation | `src/extension.ts` |
-| **`@verter/unplugin`** | Universal bundler plugin (Vite, Rollup, webpack, esbuild, rspack, Rolldown, Farm). Compiles `.vue` files via `@verter/native`. Supports `preCompile` for build-start cache warming. Design: `docs/arch/bundler-host.md` | `src/index.ts` |
+| Package                         | Purpose                                                                                                                                                                                                                 | Entry Point        |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------ |
+| **`@verter/types`**             | TypeScript utility types (`PatchHidden`, `ExtractHidden`, `EmitsToProps`, etc.). Has `/string` export with `$V_` prefixed types for LSP injection                                                                       | `src/index.ts`     |
+| **`@verter/language-shared`**   | Shared custom protocol types between VS Code client and Rust LSP binary                                                                                                                                                 | `src/index.ts`     |
+| **`@verter/typescript-plugin`** | TypeScript plugin resolving `.vue` imports in TS/JS files. Intercepts module resolution to return transformed TSX                                                                                                       | `src/index.ts`     |
+| **`verter-vscode`**             | VS Code extension. Launches Rust `verter-lsp` binary over stdio, bundles TS plugin, handles extension activation                                                                                                        | `src/extension.ts` |
+| **`@verter/unplugin`**          | Universal bundler plugin (Vite, Rollup, webpack, esbuild, rspack, Rolldown, Farm). Compiles `.vue` files via `@verter/native`. Supports `preCompile` for build-start cache warming. Design: `docs/arch/bundler-host.md` | `src/index.ts`     |
 
 ## Unplugin Configuration (`packages/unplugin/`)
 
 `@verter/unplugin` provides a `VerterPluginOptions` interface:
 
-| Option | Type | Default | Description |
-| ------ | ---- | ------- | ----------- |
-| `componentId` | `(filename, source, isProd) => string` | hash-based | Custom component ID generator |
-| `include` | `string \| RegExp \| (string \| RegExp)[]` | `[/\.vue$/]` | File patterns to include |
-| `preCompile` | `boolean` | `false` | Pre-compile all `.vue` files during `buildStart`. Scans project root, upserts files into host cache (including type dependencies for macros), and compiles them. When `transform()` later receives same content, host returns cached result instantly. `node_modules` excluded from scanning. |
-| `crossFileOptimize` | `boolean` | `false` | Cross-file prop constness optimization. Requires `preCompile: true`. After pre-compilation, analyzes render tree to determine which props are always passed constant values, skipping dynamic tracking in compiled output. |
-| `template` | `object` | — | Template compiler options (compat with `@vitejs/plugin-vue`) |
+| Option              | Type                                       | Default      | Description                                                                                                                                                                                                                                                                                   |
+| ------------------- | ------------------------------------------ | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `componentId`       | `(filename, source, isProd) => string`     | hash-based   | Custom component ID generator                                                                                                                                                                                                                                                                 |
+| `include`           | `string \| RegExp \| (string \| RegExp)[]` | `[/\.vue$/]` | File patterns to include                                                                                                                                                                                                                                                                      |
+| `preCompile`        | `boolean`                                  | `false`      | Pre-compile all `.vue` files during `buildStart`. Scans project root, upserts files into host cache (including type dependencies for macros), and compiles them. When `transform()` later receives same content, host returns cached result instantly. `node_modules` excluded from scanning. |
+| `crossFileOptimize` | `boolean`                                  | `false`      | Cross-file prop constness optimization. Requires `preCompile: true`. After pre-compilation, analyzes render tree to determine which props are always passed constant values, skipping dynamic tracking in compiled output.                                                                    |
+| `template`          | `object`                                   | —            | Template compiler options (compat with `@vitejs/plugin-vue`)                                                                                                                                                                                                                                  |
 
 **`preCompile` architecture:** During `buildStart()`, scans project root for `.vue` files (excluding `node_modules` and dot-directories). For each file: upserts into host, resolves external `src` attributes and macro type dependencies (e.g., `import type { Props } from './types'` used in `defineProps<Props>()`), then triggers compilation. When another plugin modifies the file before `transform()`, host detects content change via internal hashing and recompiles. Third-party `.vue` files in `node_modules` compile on-demand during `transform()` — no pre-compilation overhead.
 
@@ -70,21 +70,21 @@ template.rs           # Template element analysis, dynamic class extraction, :st
 
 **Key types:**
 
-| Type | Location | Purpose |
-| ---- | -------- | ------- |
-| `StructuredSelector` | `style.rs` | Parsed CSS selector (compounds + combinators) |
-| `CompoundSelector` | `style.rs` | Single compound: element, classes, id, attributes, pseudo-classes |
-| `SelectorCombinator` | `style.rs` | Descendant / Child / NextSibling / LaterSibling |
-| `MatchResult` | `selector_match.rs` | Three-valued: `Matches`, `MaybeMatches`, `NoMatch` |
-| `DomQueryCallSite` | `types.rs` | DOM query call with parsed selector and spans |
-| `StyleBlockAnalysis` | `style.rs` | Per-`<style>` block analysis with nested `CssAnalysis` |
-| `AnalyzedCustomProperty` | `style.rs` | CSS custom property with name/value spans, var references, selector index |
-| `CssVarReference` | `style.rs` | `var()` call with name, span, optional fallback (recursive) |
-| `AnalyzedVarUsage` | `style.rs` | Regular CSS property using `var()` with property name and selector index |
-| `CssVarManipulation` | `types.rs` | Script-side CSS variable manipulation via DOM APIs |
-| `DynamicStyleVar` | `template.rs` | CSS variable set via `:style` binding in template |
-| `StaticStyleVar` | `template.rs` | CSS variable set via static `style` attribute in template |
-| `CssVarFlow` | `style.rs` | Cross-component CSS variable flow (definitions + usages + manipulations), filled by the host from workspace-index candidates |
+| Type                     | Location            | Purpose                                                                                                                      |
+| ------------------------ | ------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `StructuredSelector`     | `style.rs`          | Parsed CSS selector (compounds + combinators)                                                                                |
+| `CompoundSelector`       | `style.rs`          | Single compound: element, classes, id, attributes, pseudo-classes                                                            |
+| `SelectorCombinator`     | `style.rs`          | Descendant / Child / NextSibling / LaterSibling                                                                              |
+| `MatchResult`            | `selector_match.rs` | Three-valued: `Matches`, `MaybeMatches`, `NoMatch`                                                                           |
+| `DomQueryCallSite`       | `types.rs`          | DOM query call with parsed selector and spans                                                                                |
+| `StyleBlockAnalysis`     | `style.rs`          | Per-`<style>` block analysis with nested `CssAnalysis`                                                                       |
+| `AnalyzedCustomProperty` | `style.rs`          | CSS custom property with name/value spans, var references, selector index                                                    |
+| `CssVarReference`        | `style.rs`          | `var()` call with name, span, optional fallback (recursive)                                                                  |
+| `AnalyzedVarUsage`       | `style.rs`          | Regular CSS property using `var()` with property name and selector index                                                     |
+| `CssVarManipulation`     | `types.rs`          | Script-side CSS variable manipulation via DOM APIs                                                                           |
+| `DynamicStyleVar`        | `template.rs`       | CSS variable set via `:style` binding in template                                                                            |
+| `StaticStyleVar`         | `template.rs`       | CSS variable set via static `style` attribute in template                                                                    |
+| `CssVarFlow`             | `style.rs`          | Cross-component CSS variable flow (definitions + usages + manipulations), filled by the host from workspace-index candidates |
 
 **CSS Variable Analysis (three-block tracking):**
 
@@ -117,6 +117,15 @@ Typed, snapshot-qualified candidate storage on `ProjectTypeStore::workspace_inde
 
 New fact families add a producer-local schema row and partition; they do not edit the index.
 
+## Embedding Library (`verter_embed`)
+
+The Rust library other programs depend on (`docs/embedding.md`, example in `examples/embedding`). It is an adapter: it owns the public model and no semantics.
+
+- One call opens one small `VerterHost` (`session.rs`) over a `MemoryWorkspace` whose misses go to the caller's `FileAccess` through `verter_workspace::SuppliedFiles`, which memoises and records every path asked. Nothing is shared between calls.
+- Facts come from the shared owners: script facts from `VerterHost::get_analysis`, the surface from component-meta, template identifiers from the compiler's template inventory (`compile/template_identifiers.rs`), usages from the analysed template. `VerterHost::own_template_analysis` and `script_syntax_errors` serve a component whose template or script does not fully parse.
+- A gap in what it reports is fixed in the owner, never in this crate. Its model types are framework-neutral, `#[non_exhaustive]`, and carry byte ranges into the original file.
+- `the_embedding_library_reaches_no_other_adapter` keeps the LSP, MCP, NAPI and WASM crates out of its dependency tree.
+
 ## Analysis MCP Server (`verter_mcp`)
 
 `verter-mcp` binary exposes Verter's full analysis, diagnostics, compilation, and scoring pipeline via MCP for AI agents. `VerterMcpServer` wraps `VerterHost` (with `AnalysisScope::LSP`), `Linter`, and `ActionEngine`. Tools auto-load via `ensure_loaded()`; template analysis triggers `ensure_template_analysis()` transparently. Cross-file tools iterate all loaded files; their move to workspace-index candidates is listed in the inventory of the atomic semantic contributions decision. Scoring engine computes composite 0-100 quality scores from a11y, lint, template complexity, API surface, CSS health, and reactivity dimensions.
@@ -142,66 +151,66 @@ Bitflags (`u32`) controlling which analysis passes run during file upsert.
 
 **Script (bits 0-7)**
 
-| Flag | Bit | Description |
-| ---- | --- | ----------- |
-| `IMPORTS` | 0 | Import declarations |
-| `BINDINGS` | 1 | Variable/function/class declarations |
-| `REACTIVITY` | 2 | Ref/reactive/computed classification |
-| `MACROS` | 3 | defineProps/Emits/Model/Slots/Expose |
-| `MACRO_TYPE_DEPS` | 4 | Cross-file type references in macros |
-| `VUE_API_USAGE` | 5 | Track provide/inject/lifecycle/watcher calls |
-| `EXPORT_SIGNATURES` | 6 | Per-export hashes for smart invalidation |
-| `FUNC_RETURNS` | 7 | Analyze function return reactivity (for composables) |
+| Flag                | Bit | Description                                          |
+| ------------------- | --- | ---------------------------------------------------- |
+| `IMPORTS`           | 0   | Import declarations                                  |
+| `BINDINGS`          | 1   | Variable/function/class declarations                 |
+| `REACTIVITY`        | 2   | Ref/reactive/computed classification                 |
+| `MACROS`            | 3   | defineProps/Emits/Model/Slots/Expose                 |
+| `MACRO_TYPE_DEPS`   | 4   | Cross-file type references in macros                 |
+| `VUE_API_USAGE`     | 5   | Track provide/inject/lifecycle/watcher calls         |
+| `EXPORT_SIGNATURES` | 6   | Per-export hashes for smart invalidation             |
+| `FUNC_RETURNS`      | 7   | Analyze function return reactivity (for composables) |
 
 **Template (bits 8-15)**
 
-| Flag | Bit | Description |
-| ---- | --- | ----------- |
-| `TPL_COMPONENTS` | 8 | Component usages + prop expressions |
-| `TPL_BINDINGS` | 9 | Which script bindings are used in template |
-| `TPL_SLOTS` | 10 | Slot definitions + usages |
-| `TPL_REFS` | 11 | Template ref attributes |
-| `TPL_EVENTS` | 12 | Event handler bindings |
-| `TPL_CONSTNESS` | 13 | Prop constness classification |
+| Flag             | Bit | Description                                |
+| ---------------- | --- | ------------------------------------------ |
+| `TPL_COMPONENTS` | 8   | Component usages + prop expressions        |
+| `TPL_BINDINGS`   | 9   | Which script bindings are used in template |
+| `TPL_SLOTS`      | 10  | Slot definitions + usages                  |
+| `TPL_REFS`       | 11  | Template ref attributes                    |
+| `TPL_EVENTS`     | 12  | Event handler bindings                     |
+| `TPL_CONSTNESS`  | 13  | Prop constness classification              |
 
 **Style (bits 16-19)**
 
-| Flag | Bit | Description |
-| ---- | --- | ----------- |
-| `STYLE_CSS` | 16 | Full CSS analysis (selectors, classes, IDs) |
-| `STYLE_VBIND` | 17 | v-bind() in styles |
-| `STYLE_SCOPED` | 18 | Scoped/module metadata |
-| `STYLE_PSEUDOS` | 19 | :deep/:global/:slotted |
+| Flag            | Bit | Description                                 |
+| --------------- | --- | ------------------------------------------- |
+| `STYLE_CSS`     | 16  | Full CSS analysis (selectors, classes, IDs) |
+| `STYLE_VBIND`   | 17  | v-bind() in styles                          |
+| `STYLE_SCOPED`  | 18  | Scoped/module metadata                      |
+| `STYLE_PSEUDOS` | 19  | :deep/:global/:slotted                      |
 
 **Cross-file (bits 24-26)**
 
-| Flag | Bit | Description |
-| ---- | --- | ----------- |
-| `CROSS_RENDER_TREE` | 24 | Build render tree from template analysis |
-| `CROSS_PROVIDE` | 25 | Provide/inject chain validation |
-| `CROSS_PROP_CONST` | 26 | Prop constness optimization |
+| Flag                | Bit | Description                              |
+| ------------------- | --- | ---------------------------------------- |
+| `CROSS_RENDER_TREE` | 24  | Build render tree from template analysis |
+| `CROSS_PROVIDE`     | 25  | Provide/inject chain validation          |
+| `CROSS_PROP_CONST`  | 26  | Prop constness optimization              |
 
 **Presets:**
 
-| Preset | Flags | Use Case |
-| ------ | ----- | -------- |
-| `BUILD` | IMPORTS, BINDINGS, MACROS, MACRO_TYPE_DEPS, EXPORT_SIGNATURES, STYLE_VBIND, STYLE_SCOPED | Minimal overhead for compilation + smart invalidation |
-| `BUILD_OPTIMIZED` | BUILD + REACTIVITY, VUE_API_USAGE, TPL_COMPONENTS, TPL_BINDINGS, TPL_CONSTNESS, CROSS_RENDER_TREE, CROSS_PROVIDE, CROSS_PROP_CONST | Build with cross-file optimization |
-| `LSP` | All flags | Full analysis for completions, hover, diagnostics |
-| `LINTER` | IMPORTS, BINDINGS, REACTIVITY, MACROS, VUE_API_USAGE, TPL_COMPONENTS, TPL_BINDINGS, TPL_SLOTS, TPL_REFS, TPL_EVENTS | Script + template for lint rules |
-| `ESSENTIAL` | IMPORTS, BINDINGS, MACROS, MACRO_TYPE_DEPS, EXPORT_SIGNATURES | Script-only (legacy compat) |
+| Preset            | Flags                                                                                                                              | Use Case                                              |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| `BUILD`           | IMPORTS, BINDINGS, MACROS, MACRO_TYPE_DEPS, EXPORT_SIGNATURES, STYLE_VBIND, STYLE_SCOPED                                           | Minimal overhead for compilation + smart invalidation |
+| `BUILD_OPTIMIZED` | BUILD + REACTIVITY, VUE_API_USAGE, TPL_COMPONENTS, TPL_BINDINGS, TPL_CONSTNESS, CROSS_RENDER_TREE, CROSS_PROVIDE, CROSS_PROP_CONST | Build with cross-file optimization                    |
+| `LSP`             | All flags                                                                                                                          | Full analysis for completions, hover, diagnostics     |
+| `LINTER`          | IMPORTS, BINDINGS, REACTIVITY, MACROS, VUE_API_USAGE, TPL_COMPONENTS, TPL_BINDINGS, TPL_SLOTS, TPL_REFS, TPL_EVENTS                | Script + template for lint rules                      |
+| `ESSENTIAL`       | IMPORTS, BINDINGS, MACROS, MACRO_TYPE_DEPS, EXPORT_SIGNATURES                                                                      | Script-only (legacy compat)                           |
 
 ### ScriptAnalysisSnapshot
 
 Primary output of `build_script_analysis()`. Produced by a single OXC parse + AST walk.
 
-| Field | Type | Description |
-| ----- | ---- | ----------- |
-| `imports` | `Vec<AnalyzedImport>` | All import declarations with source, bindings, spans |
-| `bindings` | `Vec<AnalyzedBinding>` | Top-level variable/function/class declarations |
-| `macros` | `Vec<AnalyzedMacro>` | Vue macro calls (defineProps, defineEmits, etc.) |
-| `macro_type_deps` | `Vec<MacroTypeDep>` | Cross-file type references used by macros, tiered by structural position (`usage: MacroTypeDepUsage` — `Surface` = argument root / intersection-union arms / extends heritage / alias chains, missing ⇒ error; `Member` = top-level member annotation, missing ⇒ warning + `null` degrade). References nested deeper are never collected (runtime codegen does not need them) |
-| `flags` | `AnalysisFlags` | Bitwise flags for O(1) queries |
+| Field                | Type                            | Description                                                                                                                                                                                                                                                                                                                                                                                                            |
+| -------------------- | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `imports`            | `Vec<AnalyzedImport>`           | All import declarations with source, bindings, spans                                                                                                                                                                                                                                                                                                                                                                   |
+| `bindings`           | `Vec<AnalyzedBinding>`          | Top-level variable/function/class declarations                                                                                                                                                                                                                                                                                                                                                                         |
+| `macros`             | `Vec<AnalyzedMacro>`            | Vue macro calls (defineProps, defineEmits, etc.)                                                                                                                                                                                                                                                                                                                                                                       |
+| `macro_type_deps`    | `Vec<MacroTypeDep>`             | Cross-file type references used by macros, tiered by structural position (`usage: MacroTypeDepUsage` — `Surface` = argument root / intersection-union arms / extends heritage / alias chains, missing ⇒ error; `Member` = top-level member annotation, missing ⇒ warning + `null` degrade). References nested deeper are never collected (runtime codegen does not need them)                                          |
+| `flags`              | `AnalysisFlags`                 | Bitwise flags for O(1) queries                                                                                                                                                                                                                                                                                                                                                                                         |
 | `exported_functions` | `Vec<AnalyzedExportedFunction>` | Non-SFC exported functions (composable analysis). Carries `name` / `is_default` / `params` / `is_async` / `composable` only. It carries NO return-type field: the declared return type's reactive-wrapper identity is a resolution decision answered at demand time from the lowered typed IR plus a package-backed route proof (`/type-resolution` → Reactive-wrapper demand), never from annotation text on this DTO |
 
 **ReactivityKind**: None | Ref | Computed | Reactive | MaybeRef | Mutable
@@ -210,18 +219,18 @@ Primary output of `build_script_analysis()`. Produced by a single OXC parse + AS
 
 Populated after compilation by converting `RawTemplateData` from `verter_compiler`.
 
-| Field | Type | Description |
-| ----- | ---- | ----------- |
-| `components` | `Vec<TemplateComponentUsage>` | Components used in template with props and slots |
+| Field                 | Type                             | Description                                       |
+| --------------------- | -------------------------------- | ------------------------------------------------- |
+| `components`          | `Vec<TemplateComponentUsage>`    | Components used in template with props and slots  |
 | `binding_occurrences` | `Vec<TemplateBindingOccurrence>` | Script bindings referenced in template with spans |
-| `defined_slots` | `Vec<DefinedSlot>` | `<slot>` elements defined in template |
-| `template_refs` | `Vec<TemplateRef>` | `ref="foo"` attributes |
-| `event_handlers` | `Vec<TemplateEventHandler>` | `@click`, `@input`, etc. |
-| `elements` | `Vec<TemplateElement>` | Full element tree for linter traversal |
-| `if_chains` | `Vec<IfChain>` | v-if/v-else-if chains for duplicate detection |
-| `prop_definitions` | `Vec<AnalyzedPropDefinition>` | Props from defineProps |
-| `emit_definitions` | `Vec<AnalyzedEmitDefinition>` | Emits from defineEmits |
-| `comment_directives` | `Vec<CommentDirective>` | `@verter:disable`, `@verter:todo`, etc. |
+| `defined_slots`       | `Vec<DefinedSlot>`               | `<slot>` elements defined in template             |
+| `template_refs`       | `Vec<TemplateRef>`               | `ref="foo"` attributes                            |
+| `event_handlers`      | `Vec<TemplateEventHandler>`      | `@click`, `@input`, etc.                          |
+| `elements`            | `Vec<TemplateElement>`           | Full element tree for linter traversal            |
+| `if_chains`           | `Vec<IfChain>`                   | v-if/v-else-if chains for duplicate detection     |
+| `prop_definitions`    | `Vec<AnalyzedPropDefinition>`    | Props from defineProps                            |
+| `emit_definitions`    | `Vec<AnalyzedEmitDefinition>`    | Emits from defineEmits                            |
+| `comment_directives`  | `Vec<CommentDirective>`          | `@verter:disable`, `@verter:todo`, etc.           |
 
 ### Cross-file candidates
 
@@ -323,9 +332,9 @@ Edits are the private authored-domain geometry; position maps, range expansion,
 cursor projection and public DTO conversion are later owners. Focused proof:
 `cargo nextest run -p verter_formatter -E 'test(/cases::edit::/)'`.
 
-| Mechanism                                    | concern     | prevents                                                                                                                                                 | notCoveredBecause                                                                                                      |
-| -------------------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| Anchor verification before trust             | correctness | A binding whose bytes moved or changed would otherwise be treated as retained and yield edits that do not reproduce the rendered bytes.                 | The renderer proves segments carry bindings, not that a printer's binding still equals the authored bytes.             |
-| Per-gap edge stripping with CRLF back-off    | correctness | A whole-gap replacement would churn unchanged prefixes and suffixes; a boundary between `\r` and `\n` would violate the `maps.crlf` law.                 | Application-only oracles accept any set that reproduces the bytes, including the maximal one.                          |
-| Sealed set with checked construction/apply   | correctness | A hand-built unsorted, overlapping, out-of-bounds or no-op set, or a set whose edits do not fit the applied text, would corrupt or panic at application.  | Coordinate checks validate one range against one text, not the ordering of a set or its fit to the applied source.     |
-| Linear anchor pass without interior search   | performance | Repeated near-equal content invites a quadratic alignment search; the lock forbids any global diff fallback.                                             | Text-output assertions cannot observe comparison growth; the work counter and scale adversaries do.                    |
+| Mechanism                                  | concern     | prevents                                                                                                                                                 | notCoveredBecause                                                                                                  |
+| ------------------------------------------ | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| Anchor verification before trust           | correctness | A binding whose bytes moved or changed would otherwise be treated as retained and yield edits that do not reproduce the rendered bytes.                  | The renderer proves segments carry bindings, not that a printer's binding still equals the authored bytes.         |
+| Per-gap edge stripping with CRLF back-off  | correctness | A whole-gap replacement would churn unchanged prefixes and suffixes; a boundary between `\r` and `\n` would violate the `maps.crlf` law.                 | Application-only oracles accept any set that reproduces the bytes, including the maximal one.                      |
+| Sealed set with checked construction/apply | correctness | A hand-built unsorted, overlapping, out-of-bounds or no-op set, or a set whose edits do not fit the applied text, would corrupt or panic at application. | Coordinate checks validate one range against one text, not the ordering of a set or its fit to the applied source. |
+| Linear anchor pass without interior search | performance | Repeated near-equal content invites a quadratic alignment search; the lock forbids any global diff fallback.                                             | Text-output assertions cannot observe comparison growth; the work counter and scale adversaries do.                |

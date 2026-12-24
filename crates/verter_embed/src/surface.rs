@@ -1,0 +1,510 @@
+//! The component's public surface.
+//!
+//! Which members exist, and whether they are required or have a default, is
+//! the shared component metadata's answer. That answer has no source
+//! positions, so each member is paired here with the place the script
+//! analysis or the type resolver found it declared at.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use oxc_allocator::Allocator;
+use verter_macro_dto::model_modifiers_prop_name;
+use verter_parser::utils::oxc::vue::parse_generic;
+use verter_session::typeinfo::{
+    CanonicalSpan, TypeInfoQueryLevel, TypeInfoSurfaceMember, VueMacroSurfaceRequest,
+};
+use verter_session_query::analysis::component_meta::ComponentMetaAnalysis;
+use verter_session_query::analysis::file_analysis::FileAnalysisSnapshot;
+use verter_session_query::analysis::template::{DefinedSlot, TemplateAnalysisSnapshot};
+use verter_session_query::analysis::types::{
+    AnalyzedMacro, AnalyzedMacroKind, AnalyzedPropField, AnalyzedSlotField,
+};
+use verter_span::{RelativeSpan, Span};
+use verter_type_expr::facts::{ConstructorBindingEntry, RuntimeConstructorIdentity};
+use verter_type_expr::MemberVisibility;
+
+use crate::input::AnalyzeError;
+use crate::model::{
+    Block, BlockKind, ComponentName, ComponentSurface, DefaultValue, Event, Exposed, Generic,
+    Location, Model, Prop, Slot, SlotProp,
+};
+use crate::session::{internal, Session};
+
+pub(crate) fn surface(
+    session: &Session,
+    facts: &FileAnalysisSnapshot,
+    blocks: &[Block],
+    template: Option<&TemplateAnalysisSnapshot>,
+) -> Result<ComponentSurface, AnalyzeError> {
+    let delivery = session
+        .host
+        .try_get_component_meta(&session.paths.file)
+        .map_err(|abort| internal(format!("component metadata: {abort:?}")))?;
+    let mut surface = ComponentSurface {
+        name: name(session, facts),
+        models: models(session, facts),
+        generics: generics(session, blocks),
+        ..ComponentSurface::default()
+    };
+    let Some(delivery) = delivery else {
+        return Ok(surface);
+    };
+    let meta: &ComponentMetaAnalysis = delivery.analysis();
+    let outlets = template.map_or(&[][..], |template| &template.defined_slots);
+    let sites = Sites::collect(session, facts, outlets);
+
+    surface.complete = delivery.is_complete();
+    surface.props = meta
+        .props
+        .iter()
+        .filter(|prop| !is_model_modifiers(&prop.name, &surface.models, &sites))
+        .map(|prop| {
+            let site = sites.props.get(&prop.name);
+            Prop {
+                name: prop.name.clone(),
+                type_text: site.and_then(|site| site.type_text.clone()),
+                required: prop.required,
+                default: prop.has_default.then(|| DefaultValue {
+                    text: prop.default_value.clone(),
+                }),
+                declaration: site.and_then(|site| site.location.clone()),
+            }
+        })
+        .collect();
+    surface.events = meta
+        .events
+        .iter()
+        .map(|event| {
+            let site = sites.events.get(&event.name);
+            Event {
+                name: event.name.clone(),
+                type_text: site.and_then(|site| site.type_text.clone()),
+                declaration: site.and_then(|site| site.location.clone()),
+            }
+        })
+        .collect();
+    surface.slots = meta
+        .slots
+        .iter()
+        .map(|slot| {
+            let site = sites.slots.get(&slot.name);
+            let types = sites.slot_props.get(&slot.name);
+            Slot {
+                name: slot.name.clone(),
+                type_text: site.and_then(|site| site.type_text.clone()),
+                required: slot.is_required,
+                props: slot
+                    .bindings
+                    .iter()
+                    .map(|binding| SlotProp {
+                        name: binding.name.clone(),
+                        type_text: types.and_then(|types| types.get(&binding.name).cloned()),
+                    })
+                    .collect(),
+                declaration: site.and_then(|site| site.location.clone()),
+            }
+        })
+        .collect();
+    add_outlets(session, outlets, &mut surface.slots);
+    surface.exposed = meta
+        .exposed
+        .iter()
+        .map(|member| {
+            let site = sites.exposed.get(&member.name);
+            Exposed {
+                name: member.name.clone(),
+                type_text: site.and_then(|site| site.type_text.clone()),
+                declaration: site.and_then(|site| site.location.clone()),
+            }
+        })
+        .collect();
+    if surface.exposed.is_empty() {
+        // The metadata lists `defineExpose` members only.
+        surface.exposed = facts
+            .options_api
+            .iter()
+            .flat_map(|options| &options.expose)
+            .map(|field| Exposed {
+                name: field.name.clone(),
+                type_text: None,
+                declaration: Some(session.own_location(field.span)),
+            })
+            .collect();
+    }
+    Ok(surface)
+}
+
+/// Whether a prop is the record of modifiers Vue adds beside a model, which
+/// nobody declared.
+fn is_model_modifiers(prop: &str, models: &[Model], sites: &Sites) -> bool {
+    !sites.props.contains_key(prop)
+        && models
+            .iter()
+            .any(|model| model_modifiers_prop_name(&model.name) == prop)
+}
+
+/// The `<slot>` elements: slots nothing else declares, and what an undeclared
+/// slot hands to its content.
+fn add_outlets(session: &Session, outlets: &[DefinedSlot], slots: &mut Vec<Slot>) {
+    for outlet in outlets {
+        let index = slots
+            .iter()
+            .position(|slot| slot.name == outlet.name)
+            .unwrap_or_else(|| {
+                slots.push(Slot {
+                    name: outlet.name.clone(),
+                    type_text: None,
+                    required: false,
+                    props: Vec::new(),
+                    declaration: Some(session.own_location(outlet.span)),
+                });
+                slots.len() - 1
+            });
+        let slot = &mut slots[index];
+        for name in &outlet.binding_names {
+            if !slot.props.iter().any(|prop| prop.name == *name) {
+                slot.props.push(SlotProp {
+                    name: name.clone(),
+                    type_text: None,
+                });
+            }
+        }
+    }
+}
+
+/// The file's base name, by which Vue names a component without a name.
+pub(crate) fn file_name(session: &Session) -> Option<&str> {
+    let file = session.path().rsplit('/').next()?;
+    let (stem, _) = file.rsplit_once('.')?;
+    (!stem.is_empty()).then_some(stem)
+}
+
+fn name(session: &Session, facts: &FileAnalysisSnapshot) -> Option<ComponentName> {
+    let declared = facts
+        .macros
+        .iter()
+        .find_map(|call| call.component_name.as_ref())
+        .or_else(|| facts.options_api.as_ref()?.name.as_ref());
+    match declared {
+        Some(field) => Some(ComponentName {
+            name: field.name.clone(),
+            declaration: Some(session.own_location(field.span)),
+        }),
+        None => Some(ComponentName {
+            name: file_name(session)?.to_owned(),
+            declaration: None,
+        }),
+    }
+}
+
+const DEFAULT_MODEL: &str = "modelValue";
+
+fn models(session: &Session, facts: &FileAnalysisSnapshot) -> Vec<Model> {
+    facts
+        .macros
+        .iter()
+        .filter(|call| call.kind == AnalyzedMacroKind::DefineModel)
+        .map(|call| {
+            let value = call.prop_fields.first();
+            Model {
+                name: model_name(call).to_owned(),
+                type_text: value.and_then(prop_type),
+                required: value.is_some_and(|value| !value.is_optional),
+                default: (!call.default_keys.is_empty() || !call.default_values.is_empty()).then(
+                    || DefaultValue {
+                        text: call
+                            .default_values
+                            .first()
+                            .map(|default| default.value.clone()),
+                    },
+                ),
+                declaration: session.own_location(call.span),
+            }
+        })
+        .collect()
+}
+
+fn model_name(call: &AnalyzedMacro) -> &str {
+    call.model_name.as_deref().unwrap_or(DEFAULT_MODEL)
+}
+
+fn generics(session: &Session, blocks: &[Block]) -> Vec<Generic> {
+    let Some(range) = blocks
+        .iter()
+        .find(|block| block.kind == BlockKind::ScriptSetup)
+        .and_then(|block| block.attribute("generic")?.value_range)
+    else {
+        return Vec::new();
+    };
+    let text = range.slice(&session.source);
+    let allocator = Allocator::default();
+    let slice = |span: RelativeSpan| text[span.start as usize..span.end as usize].to_owned();
+    let offset = u32::try_from(range.start).expect("the source is smaller than 4 GiB");
+    parse_generic(&allocator, text, offset)
+        .params
+        .iter()
+        .map(|parameter| Generic {
+            name: slice(parameter.name_span),
+            constraint: parameter.constraint_span.map(slice),
+            default: parameter.default_span.map(slice),
+            declaration: session.own_location(Span::new(
+                offset + parameter.name_span.start,
+                offset + parameter.name_span.end,
+            )),
+        })
+        .collect()
+}
+
+/// Where a member is written and with which type.
+#[derive(Default)]
+struct Site {
+    location: Option<Location>,
+    type_text: Option<String>,
+}
+
+type SiteMap = HashMap<String, Site>;
+
+#[derive(Default)]
+struct Sites {
+    props: SiteMap,
+    events: SiteMap,
+    slots: SiteMap,
+    exposed: SiteMap,
+    /// Slot name to slot prop name to the prop's type.
+    slot_props: HashMap<String, HashMap<String, String>>,
+}
+
+/// Earlier sources win; later ones fill what is still missing.
+fn add(sites: &mut SiteMap, name: &str, site: Site) {
+    let known = sites.entry(name.to_owned()).or_default();
+    if known.location.is_none() {
+        known.location = site.location;
+    }
+    if known.type_text.is_none() {
+        known.type_text = site.type_text;
+    }
+}
+
+impl Sites {
+    fn collect(session: &Session, facts: &FileAnalysisSnapshot, outlets: &[DefinedSlot]) -> Self {
+        let mut sites = Self::default();
+        for call in facts.macros.iter() {
+            sites.add_written_members(session, call);
+        }
+        for (index, call) in facts.macros.iter().enumerate() {
+            if call.is_type_based {
+                sites.add_resolved_members(session, index, call);
+            }
+        }
+        if let Some(options) = &facts.options_api {
+            for prop in &options.props {
+                let type_text = prop
+                    .type_annotation
+                    .clone()
+                    .or_else(|| constructors(&prop.constructor_bindings))
+                    .or_else(|| prop.type_constructor.clone());
+                add(
+                    &mut sites.props,
+                    &prop.name,
+                    here(session, prop.span, type_text),
+                );
+            }
+            for event in &options.emits {
+                let site = here(session, event.span, event.payload_type.clone());
+                add(&mut sites.events, &event.name, site);
+            }
+        }
+        // A model declares its prop and event at its call.
+        for call in facts.macros.iter() {
+            if call.kind == AnalyzedMacroKind::DefineModel {
+                let name = model_name(call);
+                let type_text = call.prop_fields.first().and_then(prop_type);
+                add(&mut sites.props, name, here(session, call.span, type_text));
+                add(
+                    &mut sites.events,
+                    &format!("update:{name}"),
+                    here(session, call.span, None),
+                );
+            }
+        }
+        for outlet in outlets {
+            add(
+                &mut sites.slots,
+                &outlet.name,
+                here(session, outlet.span, None),
+            );
+        }
+        sites
+    }
+
+    /// Members spelled out in the macro call or in a type of the same file.
+    fn add_written_members(&mut self, session: &Session, call: &AnalyzedMacro) {
+        if call.kind == AnalyzedMacroKind::DefineProps {
+            for prop in &call.prop_fields {
+                let site = here(session, prop.span, prop_type(prop));
+                add(&mut self.props, &prop.name, site);
+            }
+        }
+        for event in &call.emit_fields {
+            let site = here(session, event.span, event.payload_type.clone());
+            add(&mut self.events, &event.name, site);
+        }
+        for slot in &call.slot_fields {
+            add(&mut self.slots, &slot.name, here(session, slot.span, None));
+        }
+        self.add_slot_props(&call.slot_fields);
+        for member in &call.expose_fields {
+            let site = here(session, member.span.unwrap_or_default(), None);
+            add(&mut self.exposed, &member.name, site);
+        }
+    }
+
+    /// Members the type resolver finds, in this file or another.
+    fn add_resolved_members(&mut self, session: &Session, index: usize, call: &AnalyzedMacro) {
+        let request = VueMacroSurfaceRequest {
+            owner_canonical: Arc::from(session.paths.file.as_str()),
+            macro_index: index,
+            macro_kind: call.kind,
+            root_identity: Default::default(),
+            level: TypeInfoQueryLevel::FullMetadata,
+        };
+        let sites = match call.kind {
+            AnalyzedMacroKind::DefineProps => &mut self.props,
+            AnalyzedMacroKind::DefineEmits => &mut self.events,
+            AnalyzedMacroKind::DefineSlots => &mut self.slots,
+            AnalyzedMacroKind::DefineExpose => &mut self.exposed,
+            _ => return,
+        };
+        let Ok(Some(resolved)) = session.host.resolve_vue_macro_surface(&request) else {
+            return;
+        };
+        for member in resolved.surface.members.iter() {
+            if member.visibility != MemberVisibility::Public {
+                continue;
+            }
+            if let Some(name) = member.published_name() {
+                add(sites, &name, member_site(session, member));
+            }
+        }
+        match call.kind {
+            AnalyzedMacroKind::DefineEmits => {
+                let Ok(rows) = session.host.vue_macro_dtos(&request) else {
+                    return;
+                };
+                for event in rows.emit_fields() {
+                    // A row names its signature by span only; the signature
+                    // says which file that is.
+                    let signature = resolved
+                        .surface
+                        .call_signatures
+                        .iter()
+                        .filter_map(|signature| signature.signature_span.as_ref())
+                        .find(|signature| signature.span == event.span);
+                    let site = Site {
+                        location: signature.and_then(|at| session.location(&at.file, at.span)),
+                        type_text: event.payload_type.clone(),
+                    };
+                    add(&mut self.events, &event.name, site);
+                }
+            }
+            AnalyzedMacroKind::DefineSlots => {
+                if let Ok(rows) = session.host.vue_macro_dtos(&request) {
+                    self.add_slot_props(rows.slot_fields());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn add_slot_props(&mut self, slots: &[AnalyzedSlotField]) {
+        for slot in slots {
+            for binding in &slot.bindings {
+                if let Some(text) = &binding.type_annotation {
+                    self.slot_props
+                        .entry(slot.name.clone())
+                        .or_default()
+                        .entry(binding.name.clone())
+                        .or_insert_with(|| text.clone());
+                }
+            }
+        }
+    }
+}
+
+fn here(session: &Session, span: Span, type_text: Option<String>) -> Site {
+    Site {
+        // The empty default span stands for "not written in this file".
+        location: (span != Span::default()).then(|| session.own_location(span)),
+        type_text,
+    }
+}
+
+fn member_site(session: &Session, member: &TypeInfoSurfaceMember) -> Site {
+    let text = |at: &CanonicalSpan| {
+        let text = session.text_of(&at.file)?;
+        text.get(at.span.start as usize..at.span.end as usize)
+            .map(str::to_owned)
+    };
+    let type_text = match &member.type_annotation_span {
+        Some(at) => text(at),
+        None => method_signature(member).as_ref().and_then(text),
+    };
+    Site {
+        location: member
+            .name_span
+            .as_ref()
+            .and_then(|at| session.location(&at.file, at.span)),
+        type_text: type_text.map(|text| {
+            let text = text.trim();
+            let text = text.strip_prefix('?').unwrap_or(text);
+            text.trim_end_matches([';', ',']).trim().to_owned()
+        }),
+    }
+}
+
+/// `(id: number): void` of the method member `select(id: number): void`.
+fn method_signature(member: &TypeInfoSurfaceMember) -> Option<CanonicalSpan> {
+    member.method_kind.as_ref()?;
+    let name = member.name_span.as_ref()?;
+    let whole = member.origin.declaration_span.as_ref()?;
+    (name.file == whole.file && name.span.end < whole.span.end).then(|| CanonicalSpan {
+        file: Arc::clone(&whole.file),
+        span: Span::new(name.span.end, whole.span.end),
+    })
+}
+
+fn prop_type(prop: &AnalyzedPropField) -> Option<String> {
+    // Beside constructors, the annotation is their TypeScript equivalent and
+    // not what the author wrote.
+    constructors(&prop.constructor_bindings).or_else(|| prop.type_annotation.clone())
+}
+
+/// `String` or `[String, Number]`; `None` unless every entry is a name.
+fn constructors(entries: &[ConstructorBindingEntry]) -> Option<String> {
+    let names = entries
+        .iter()
+        .map(|entry| {
+            Some(match &entry.identity {
+                RuntimeConstructorIdentity::String => "String",
+                RuntimeConstructorIdentity::Number => "Number",
+                RuntimeConstructorIdentity::Boolean => "Boolean",
+                RuntimeConstructorIdentity::Array => "Array",
+                RuntimeConstructorIdentity::Object => "Object",
+                RuntimeConstructorIdentity::Function => "Function",
+                RuntimeConstructorIdentity::Symbol => "Symbol",
+                RuntimeConstructorIdentity::Date => "Date",
+                RuntimeConstructorIdentity::RegExp => "RegExp",
+                RuntimeConstructorIdentity::Promise => "Promise",
+                RuntimeConstructorIdentity::NullLiteral => "null",
+                RuntimeConstructorIdentity::Other(name) => name,
+                RuntimeConstructorIdentity::Unclassifiable => return None,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    match names.as_slice() {
+        [] => None,
+        [name] => Some((*name).to_owned()),
+        names => Some(format!("[{}]", names.join(", "))),
+    }
+}

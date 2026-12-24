@@ -672,6 +672,7 @@ mod tests {
             binding_name: None,
             model_name: None,
             has_inherit_attrs_false: false,
+            component_name: None,
             prop_fields: vec![verter_session_query::analysis::types::AnalyzedPropField {
                 name: "title".into(),
                 is_optional: false,
@@ -742,6 +743,7 @@ mod tests {
             binding_name: None,
             model_name: None,
             has_inherit_attrs_false: false,
+            component_name: None,
             prop_fields: vec![verter_session_query::analysis::types::AnalyzedPropField {
                 name: "label".into(),
                 is_optional: true,
@@ -1098,6 +1100,7 @@ mod tests {
             binding_name: None,
             model_name: None,
             has_inherit_attrs_false: false,
+            component_name: None,
             prop_fields: vec![AnalyzedPropField {
                 name: "color".into(),
                 is_optional: false,

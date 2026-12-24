@@ -1313,7 +1313,10 @@ fn resolve_tsconfig_reference_with_reads(
         return Some(resolved);
     }
 
-    if ws.is_dir(&resolved) {
+    // A reference to a directory names its `tsconfig.json`. A workspace that
+    // answers only for files cannot say what is a directory, so a path not
+    // spelled like a file is taken for one.
+    if !resolved.ends_with(".json") || ws.is_dir(&resolved) {
         let tsconfig = join_paths(&resolved, "tsconfig.json");
         if ws.file_exists(&tsconfig) {
             return Some(tsconfig);

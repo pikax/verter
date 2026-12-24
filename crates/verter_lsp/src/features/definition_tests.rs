@@ -1011,6 +1011,7 @@ fn test_go_to_macro_binding_from_template() {
             binding_name: Some("props".to_string()),
             model_name: None,
             has_inherit_attrs_false: false,
+            component_name: None,
             prop_fields: vec![],
             emit_fields: vec![],
             slot_fields: vec![],
@@ -2967,6 +2968,7 @@ fn test_go_to_definition_dollar_props() {
             binding_name: Some("props".into()),
             model_name: None,
             has_inherit_attrs_false: false,
+            component_name: None,
             prop_fields: vec![],
             emit_fields: vec![],
             slot_fields: vec![],
@@ -3038,6 +3040,7 @@ fn test_go_to_definition_dollar_emit() {
             binding_name: Some("emit".into()),
             model_name: None,
             has_inherit_attrs_false: false,
+            component_name: None,
             prop_fields: vec![],
             emit_fields: vec![],
             slot_fields: vec![],
@@ -3159,6 +3162,7 @@ fn definition_prop_field_type_based() {
             binding_name: Some("props".to_string()),
             model_name: None,
             has_inherit_attrs_false: false,
+            component_name: None,
             prop_fields: vec![AnalyzedPropField {
                 name: "count".to_string(),
                 span: verter_span::Span::new(type_count_offset as u32, type_count_end as u32),
@@ -3251,6 +3255,7 @@ fn definition_prop_field_runtime() {
             binding_name: None,
             model_name: None,
             has_inherit_attrs_false: false,
+            component_name: None,
             prop_fields: vec![AnalyzedPropField {
                 name: "name".to_string(),
                 span: verter_span::Span::new(runtime_name_offset as u32, runtime_name_end as u32),
@@ -3349,6 +3354,7 @@ fn definition_binding_takes_precedence_over_prop_field() {
             binding_name: Some("props".to_string()),
             model_name: None,
             has_inherit_attrs_false: false,
+            component_name: None,
             prop_fields: vec![AnalyzedPropField {
                 name: "count".to_string(),
                 span: verter_span::Span::new(100, 105),

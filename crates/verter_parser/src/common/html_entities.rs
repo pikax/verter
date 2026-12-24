@@ -220,3 +220,65 @@ pub fn decode_html_entities_into(buf: &mut String, s: &str) {
 pub fn has_html_entities(s: &str) -> bool {
     s.contains('&')
 }
+
+/// Decode the character references of `s` without moving the text around
+/// them: each run of references is replaced by its characters and padded with
+/// spaces to the run's length. `None` when `s` has no reference to decode.
+///
+/// An expression decoded this way parses as Vue parses it, and every name in
+/// it stays at its written offset.
+#[must_use]
+pub fn decode_html_entities_aligned(s: &str) -> Option<String> {
+    let mut decoded = String::new();
+    let mut copied = 0;
+    let mut at = s.find('&')?;
+    loop {
+        let run = at;
+        let mut characters = String::new();
+        while let Some((character, length)) = decode_html_entity(&s[at..]) {
+            characters.push(character);
+            at += length;
+        }
+        if at == run {
+            at += 1;
+        } else {
+            decoded.push_str(&s[copied..run]);
+            // A reference is never shorter than the character it names.
+            let padding = (at - run).saturating_sub(characters.len());
+            decoded.push_str(&characters);
+            decoded.extend(std::iter::repeat_n(' ', padding));
+            copied = at;
+        }
+        match s[at..].find('&') {
+            Some(next) => at += next,
+            None => break,
+        }
+    }
+    if copied == 0 {
+        return None;
+    }
+    decoded.push_str(&s[copied..]);
+    Some(decoded)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_html_entities_aligned;
+
+    #[test]
+    fn aligned_decoding_keeps_the_text_around_a_reference_in_place() {
+        for (written, expected) in [
+            ("a &amp;&amp; b", Some("a &&         b")),
+            ("&quot;x&#34; + é", Some("\"     x\"     + é")),
+            ("a && b & c", None),
+            ("a&b;", None),
+            ("x &lt y &gt; z", Some("x &lt y >    z")),
+        ] {
+            let decoded = decode_html_entities_aligned(written);
+            assert_eq!(decoded.as_deref(), expected, "{written}");
+            if let Some(decoded) = decoded {
+                assert_eq!(decoded.len(), written.len(), "{written}");
+            }
+        }
+    }
+}

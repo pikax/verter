@@ -157,7 +157,12 @@ fn member_of_evaluated_value<'a>(
     }
 }
 
+/// Tracing switch of an instrumentation build. Every other build reads no
+/// environment here.
 fn type_expand_debug_enabled() -> bool {
+    if !cfg!(feature = "semantic-observe") {
+        return false;
+    }
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| {
         std::env::var_os("VERTER_COMPONENT_META_DEBUG").is_some()

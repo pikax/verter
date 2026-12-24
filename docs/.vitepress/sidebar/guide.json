@@ -64,6 +64,10 @@
       {
         "text": "Template Compilation",
         "link": "/guide/advanced/template-compilation"
+      },
+      {
+        "text": "Embedding Verter",
+        "link": "/embedding"
       }
     ]
   }

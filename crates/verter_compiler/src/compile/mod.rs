@@ -12,10 +12,14 @@ mod macro_semantic_diagnostics;
 pub mod style_usage;
 pub mod template_data;
 pub(crate) mod template_expr_overlay;
+mod template_identifiers;
 pub mod types;
 
 pub use helpers::*;
 pub use template_data::*;
+pub use template_identifiers::{
+    RawIdentifierAccess, RawIdentifierReference, RawTemplateDeclaration, RawTemplateDeclarationKind,
+};
 pub use types::*;
 // The macro-codegen DTO vocabulary is owned by the dependency-neutral
 // `verter_macro_dto` leaf (shared with the resolution-side producer);
@@ -301,6 +305,35 @@ pub(crate) fn collect_expression_errors(
                 // (e.g., `&quot;`) that haven't been decoded yet, causing false OXC errors.
             }
             OxcNodeData::None => {}
+        }
+    }
+}
+
+/// The syntax errors of directive values and arguments, which
+/// [`collect_expression_errors`] leaves out. `oxc_ast` must come from decoded
+/// expressions: a character reference (`&quot;`) does not parse as written.
+pub(crate) fn collect_directive_expression_errors(
+    oxc_ast: &OxcParsedAst<'_>,
+    source: &str,
+    diagnostics: &mut Vec<Diagnostic>,
+    compile_failures: &mut Vec<CompileDiagnostic>,
+) {
+    for node in &oxc_ast.data {
+        let crate::template::oxc::types::OxcNodeData::Element(element) = node else {
+            continue;
+        };
+        let slot_name = element
+            .v_slot
+            .as_ref()
+            .and_then(|slot| slot.dynamic_name.as_ref());
+        let expressions = element
+            .props
+            .iter()
+            .flat_map(|prop| [prop.arg.as_ref(), prop.exp.as_ref()])
+            .chain([slot_name])
+            .flatten();
+        for expression in expressions {
+            push_expression_errors(expression, source, diagnostics, compile_failures);
         }
     }
 }

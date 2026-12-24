@@ -172,6 +172,9 @@ pub struct LocalDeclarationEntry {
     pub content_hash: Hash16,
     /// SFC-absolute span of the full declaration.
     pub span: Span,
+    /// SFC-absolute span of the declared name.
+    #[serde(default)]
+    pub name_span: Span,
 }
 
 /// Compute a truncated SHA-256 hash (first 16 bytes).
@@ -1524,6 +1527,9 @@ pub struct AnalyzedOptionsApi {
     pub is_define_component: bool,
     /// SFC-absolute byte span of the options object.
     pub object_span: Span,
+    /// The component name of `name: 'X'`, with the span of its string literal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<AnalyzedOptionsField>,
     /// Props declared via `props: [...]` or `props: { ... }`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub props: Vec<AnalyzedOptionsProp>,
@@ -1533,6 +1539,9 @@ pub struct AnalyzedOptionsApi {
     /// Fields returned from `data()`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub data_fields: Vec<AnalyzedOptionsField>,
+    /// Fields of the object literal returned from `setup()`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub setup_fields: Vec<AnalyzedOptionsField>,
     /// Computed properties from `computed: { ... }`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub computed_fields: Vec<AnalyzedOptionsField>,
@@ -1826,6 +1835,9 @@ pub struct AnalyzedMacro {
     pub model_name: Option<String>,
     /// For `defineOptions({ inheritAttrs: false })`: whether `inheritAttrs` is set to `false`.
     pub has_inherit_attrs_false: bool,
+    /// For `defineOptions({ name: 'X' })`: the declared component name, with
+    /// the SFC-absolute span of its string literal.
+    pub component_name: Option<AnalyzedOptionsField>,
     /// Individual prop fields from `defineProps` (type-based and runtime).
     /// Each field has the prop name and the SFC-absolute span of the property key.
     pub prop_fields: Vec<AnalyzedPropField>,
@@ -1880,6 +1892,7 @@ impl serde::Serialize for AnalyzedMacro {
         use serde::ser::SerializeStruct;
         let count = 8
             + usize::from(self.model_name.is_some())
+            + usize::from(self.component_name.is_some())
             + usize::from(!self.prop_fields.is_empty())
             + usize::from(!self.emit_fields.is_empty())
             + usize::from(!self.slot_fields.is_empty())
@@ -1901,6 +1914,9 @@ impl serde::Serialize for AnalyzedMacro {
             s.serialize_field("modelName", &self.model_name)?;
         }
         s.serialize_field("hasInheritAttrsFalse", &self.has_inherit_attrs_false)?;
+        if self.component_name.is_some() {
+            s.serialize_field("componentName", &self.component_name)?;
+        }
         if !self.prop_fields.is_empty() {
             s.serialize_field("propFields", &self.prop_fields)?;
         }
@@ -1963,6 +1979,8 @@ impl<'de> serde::Deserialize<'de> for AnalyzedMacro {
             #[serde(default)]
             has_inherit_attrs_false: bool,
             #[serde(default)]
+            component_name: Option<AnalyzedOptionsField>,
+            #[serde(default)]
             prop_fields: Vec<AnalyzedPropField>,
             #[serde(default)]
             emit_fields: Vec<AnalyzedEmitField>,
@@ -2005,6 +2023,7 @@ impl<'de> serde::Deserialize<'de> for AnalyzedMacro {
             binding_name: w.binding_name,
             model_name: w.model_name,
             has_inherit_attrs_false: w.has_inherit_attrs_false,
+            component_name: w.component_name,
             prop_fields: w.prop_fields,
             emit_fields: w.emit_fields,
             slot_fields: w.slot_fields,

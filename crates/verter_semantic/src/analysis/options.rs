@@ -112,11 +112,13 @@ fn extract_options_api(
         let Some(key) = key_name else { continue };
 
         match key {
+            "name" => result.name = extract_string_as_field(&p.value),
+            "setup" => result.setup_fields = extract_returned_fields(&p.value),
             "props" => {
                 result.props = extract_options_props(&p.value, _source, comments, binding_index)
             }
             "emits" => result.emits = extract_options_emits(&p.value, _source),
-            "data" => result.data_fields = extract_data_fields(&p.value),
+            "data" => result.data_fields = extract_returned_fields(&p.value),
             "computed" => result.computed_fields = extract_object_keys(&p.value),
             "methods" => result.methods = extract_object_keys(&p.value),
             "expose" => result.expose = extract_string_array_as_fields(&p.value),
@@ -435,7 +437,8 @@ fn extract_validator_payload_type(value: &Expression<'_>, source: &str) -> Optio
 
 // ── Data ──
 
-fn extract_data_fields(value: &Expression<'_>) -> Vec<AnalyzedOptionsField> {
+/// The keys of the object literal a function returns (`data()`, `setup()`).
+fn extract_returned_fields(value: &Expression<'_>) -> Vec<AnalyzedOptionsField> {
     match value {
         // data() { return { ... } }
         Expression::FunctionExpression(func) => {
@@ -502,6 +505,17 @@ fn extract_fields_from_object(obj: &ObjectExpression<'_>) -> Vec<AnalyzedOptions
             })
         })
         .collect()
+}
+
+/// A string literal value, addressed by the literal's span.
+pub(crate) fn extract_string_as_field(value: &Expression<'_>) -> Option<AnalyzedOptionsField> {
+    let Expression::StringLiteral(literal) = value else {
+        return None;
+    };
+    Some(AnalyzedOptionsField {
+        name: literal.value.to_string(),
+        span: Span::new(literal.span.start, literal.span.end),
+    })
 }
 
 // ── String array → fields ──
