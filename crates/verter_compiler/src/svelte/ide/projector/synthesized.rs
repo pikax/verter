@@ -41,6 +41,19 @@ impl<'a> Synthesized<'a> {
         content
     }
 
+    /// `text`, all of which stands for `stands_for`, for one insertion into
+    /// `ct`.
+    pub(super) fn whole<M: verter_audit::observe::ObserveExec>(
+        &mut self,
+        ct: &CodeTransform<'a, M>,
+        text: &str,
+        stands_for: StandsFor,
+    ) -> &'a str {
+        let mut whole = self.text();
+        whole.push_for(text, stands_for);
+        self.place(ct, &whole)
+    }
+
     /// Where the placed parts stand in the output of `ct`, after its helper
     /// preamble of `preamble` bytes.
     pub(super) fn located<M: verter_audit::observe::ObserveExec>(
