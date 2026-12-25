@@ -6,7 +6,7 @@
 //! `types` where `typeRoots` is configured: only those directories count then.
 
 use verter_session_query::resolution::{
-    join_paths, ResolutionContext, ResolvePhase, ResolveRequestKind,
+    join_paths, ProjectOwnership, ResolutionContext, ResolvePhase, ResolveRequestKind,
 };
 
 use crate::config::load_type_roots;
@@ -14,6 +14,9 @@ use crate::package_index::declarations_package;
 use crate::traits::WorkspaceRead;
 
 /// How the type references of one configuration's programs are resolved.
+///
+/// Every file of a program is resolved with the options of that program, so a
+/// caller names the project it asks for, wherever the referring file lies.
 #[derive(Debug, Clone, Default)]
 pub struct TypeReferences {
     config: Option<String>,
@@ -32,17 +35,29 @@ impl TypeReferences {
     }
 
     /// The canonical id of the file that `name`, an entry of the configuration's
-    /// `types`, stands for.
-    pub fn resolve_entry(&self, ws: &dyn WorkspaceRead, name: &str) -> Option<String> {
+    /// `types`, stands for in `project`.
+    pub fn resolve_entry(
+        &self,
+        ws: &dyn WorkspaceRead,
+        project: &ProjectOwnership,
+        name: &str,
+    ) -> Option<String> {
         match &self.roots {
             Some(roots) => declared_in_any(ws, roots, name),
-            None => self.resolve(ws, self.config.as_deref()?, name),
+            None => self.resolve(ws, project, self.config.as_deref()?, name),
         }
     }
 
     /// The canonical id of the file `name` stands for in a
-    /// `/// <reference types="…" />` of the file `importer`.
-    pub fn resolve(&self, ws: &dyn WorkspaceRead, importer: &str, name: &str) -> Option<String> {
+    /// `/// <reference types="…" />` of the file `importer` in `project`.
+    pub fn resolve(
+        &self,
+        ws: &dyn WorkspaceRead,
+        project: &ProjectOwnership,
+        importer: &str,
+        name: &str,
+    ) -> Option<String> {
+        let installed = |importer: &str, name: &str| installed(ws, project, importer, name);
         let declarations = declarations_package(name);
         let first = match &self.roots {
             Some(roots) => declared_in_any(ws, roots, name),
@@ -50,23 +65,29 @@ impl TypeReferences {
             // the configuration upward.
             None => {
                 let config = self.config.as_deref().unwrap_or(importer);
-                installed(ws, config, &declarations)
+                installed(config, &declarations)
             }
         };
         first
-            .or_else(|| installed(ws, importer, name))
-            .or_else(|| installed(ws, importer, &declarations))
+            .or_else(|| installed(importer, name))
+            .or_else(|| installed(importer, &declarations))
     }
 }
 
-/// The declarations of the package `name` as the file `importer` imports it.
-fn installed(ws: &dyn WorkspaceRead, importer: &str, name: &str) -> Option<String> {
+/// The declarations of the package `name` as the file `importer` imports it in
+/// `project`.
+fn installed(
+    ws: &dyn WorkspaceRead,
+    project: &ProjectOwnership,
+    importer: &str,
+    name: &str,
+) -> Option<String> {
     let context = ResolutionContext {
         phase: ResolvePhase::ProviderGraph,
         kind: ResolveRequestKind::TypeImport,
     };
-    let found = ws.resolve_import(importer, name, context)?;
-    Some(found.source_id)
+    let found = ws.resolve_import_from_project_outcome(project, None, importer, name, context);
+    Some(found.into_transient_result()?.source_id)
 }
 
 fn declared_in_any(ws: &dyn WorkspaceRead, roots: &[String], name: &str) -> Option<String> {

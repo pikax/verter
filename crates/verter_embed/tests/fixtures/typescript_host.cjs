@@ -127,14 +127,29 @@ function declared() {
   });
 }
 
+// The packages the configuration names in `types` that were not found. The
+// program does not know of them: `types` is not among its options.
+function missingTypes() {
+  return project.imports
+    .filter(([importer, , , target]) => !files.has(importer) && !target)
+    .map(([importer, , specifier]) => ({
+      file: importer,
+      start: 0,
+      length: 0,
+      code: 2688,
+      message: `Cannot find type definition file for '${specifier}'.`,
+    }));
+}
+
 function check() {
-  return [...errors, ...ts.getPreEmitDiagnostics(program)].map((diagnostic) => ({
+  const reported = [...errors, ...ts.getPreEmitDiagnostics(program)].map((diagnostic) => ({
     file: diagnostic.file?.fileName ?? null,
     start: diagnostic.start ?? 0,
     length: diagnostic.length ?? 0,
     code: diagnostic.code,
     message: ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"),
   }));
+  return [...missingTypes(), ...reported];
 }
 
 const answer = project.declared

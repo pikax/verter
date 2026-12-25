@@ -1,21 +1,18 @@
 //! Everything an external TypeScript program needs to check components.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::rc::Rc;
 use std::sync::Arc;
 
 use verter_language::{LanguageRegistry, ScriptSourceType, StaticClassification};
 use verter_parser::oxc_parse::StackUnavailable;
 use verter_parser::utils::oxc::script::route_inventory::{modules_named_by, NamedModules};
-use verter_session_query::resolution::{
-    join_paths, IdeProjectConfig, ResolutionContext, ResolvePhase, ResolveRequestKind,
-};
+use verter_session_query::resolution::{join_paths, IdeProjectConfig};
 use verter_workspace::type_references::TypeReferences;
 use verter_workspace::{MemoryWorkspace, WorkspaceRead};
 
 use crate::input::{AnalyzeError, ComponentInput, FileAccess, RequestedFile};
 use crate::paths::{parent, ProjectPaths};
-use crate::session::{internal, Ambient, ProjectFiles, Projects};
+use crate::session::{internal, Ambient, Program, ProjectFiles, Scope};
 use crate::virtual_code::{Generator, VirtualDocument};
 
 /// The TypeScript versions virtual documents are written for, as an npm version
@@ -89,7 +86,9 @@ pub struct VirtualProject {
     pub files: Vec<ProjectFile>,
     /// What every import in `documents` and `files` names, by importer and then
     /// in the order the importer writes them. The packages in a configuration's
-    /// `types` are listed too, with the configuration as the importer.
+    /// `types` are listed too, with the configuration as the importer. No
+    /// program reads that file, so one of these without a target is for the
+    /// caller to report: TypeScript's own error for it is TS2688.
     pub imports: Vec<ResolvedImport>,
     /// Every path the call asked of [`FileAccess`], in path order.
     pub requested_files: Vec<RequestedFile>,
@@ -178,11 +177,11 @@ pub fn virtual_project(
             expected: first.configuration(),
         });
     }
-    let Some(group) = groups.pop() else {
+    let (Some(group), Some(files)) = (groups.pop(), supplied) else {
         return Ok(VirtualProject::default());
     };
-    let mut project = group.collect()?;
-    project.requested_files = supplied.map_or_else(Vec::new, |files| files.requested());
+    let mut project = group.collect(&files)?;
+    project.requested_files = files.requested();
     Ok(project)
 }
 
@@ -204,9 +203,12 @@ pub fn virtual_projects(
     files: impl FileAccess + 'static,
 ) -> Result<Vec<VirtualProject>, AnalyzeError> {
     let (supplied, groups) = by_configuration(inputs, files)?;
-    let projects = groups.into_iter().map(Group::collect);
+    let Some(files) = supplied else {
+        return Ok(Vec::new());
+    };
+    let projects = groups.into_iter().map(|group| group.collect(&files));
     let mut projects = projects.collect::<Result<Vec<_>, _>>()?;
-    let requested = supplied.map_or_else(Vec::new, |files| files.requested());
+    let requested = files.requested();
     for project in &mut projects {
         project.requested_files.clone_from(&requested);
     }
@@ -216,8 +218,7 @@ pub fn virtual_projects(
 /// The inputs that follow one configuration.
 struct Group {
     configuration: Option<IdeProjectConfig>,
-    /// Each with the workspace around it.
-    inputs: Vec<(ProjectPaths, Rc<MemoryWorkspace>)>,
+    inputs: Vec<ProjectPaths>,
 }
 
 /// Read `inputs` and put together those that follow the same configuration. The
@@ -254,35 +255,22 @@ fn by_configuration(
         return Ok((None, Vec::new()));
     };
     let supplied = ProjectFiles::new(Arc::new(files), first, given.clone());
-    // One workspace for all inputs with the same projects around them, which
-    // then resolve what they have in common once.
-    let mut workspaces: Vec<(Projects, Rc<MemoryWorkspace>)> = Vec::new();
     let mut groups: Vec<Group> = Vec::new();
     for root in roots {
-        let around = supplied.projects(&root);
-        let configuration = around.followed.clone();
-        let shared = workspaces.iter().find(|(known, _)| *known == around);
-        let workspace = if let Some((_, workspace)) = shared {
-            Rc::clone(workspace)
-        } else {
-            let workspace = Rc::new(supplied.workspace_of(&around));
-            workspaces.push((around, Rc::clone(&workspace)));
-            workspace
-        };
+        let configuration = supplied.projects(&root).followed;
         let followed = |project: &Option<IdeProjectConfig>| {
             let project = project.as_ref()?;
             project.tsconfig_path.clone()
         };
         let its_own = followed(&configuration);
-        let input = (root, workspace);
         match groups
             .iter_mut()
             .find(|group| followed(&group.configuration) == its_own)
         {
-            Some(group) => group.inputs.push(input),
+            Some(group) => group.inputs.push(root),
             None => groups.push(Group {
                 configuration,
-                inputs: vec![input],
+                inputs: vec![root],
             }),
         }
     }
@@ -293,27 +281,36 @@ impl Group {
     /// The path of the configuration, as the caller spells paths.
     fn configuration(&self) -> Option<String> {
         let config = self.configuration.as_ref()?.tsconfig_path.as_ref()?;
-        self.inputs[0].0.external(config).map(str::to_owned)
+        self.inputs[0].external(config).map(str::to_owned)
     }
 
     fn first_input(&self) -> String {
-        let (first, _) = &self.inputs[0];
+        let first = &self.inputs[0];
         first
             .external(&first.file)
             .unwrap_or(&first.file)
             .to_owned()
     }
 
+    fn program(&self, files: &ProjectFiles) -> Program {
+        let config = self.configuration.as_ref();
+        let config = config.and_then(|config| config.tsconfig_path.as_deref());
+        files.program(config, self.inputs.iter().map(|input| &*input.root))
+    }
+
     /// Everything the program over the inputs needs, without the paths that
     /// were asked for.
-    fn collect(self) -> Result<VirtualProject, AnalyzeError> {
+    fn collect(self, files: &ProjectFiles) -> Result<VirtualProject, AnalyzeError> {
         let configuration = self.configuration();
-        let ambient = self
-            .configuration
-            .map(|config| ProjectFiles::ambient(&self.inputs[0].1, &config));
+        let program = self.program(files);
+        let ambient = self.configuration.map(|configuration| {
+            let config = configuration.tsconfig_path.as_deref().unwrap_or_default();
+            ProjectFiles::ambient(&program.scope(config).workspace, &configuration)
+        });
         let mut walk = Walk {
             generator: Generator::new(),
-            paths: self.inputs[0].0.clone(),
+            paths: self.inputs[0].clone(),
+            program,
             references: match &ambient {
                 Some(ambient) => ambient.references.clone(),
                 None => TypeReferences::default(),
@@ -322,12 +319,12 @@ impl Group {
             files: BTreeMap::new(),
             imports: Vec::new(),
         };
-        for (input, workspace) in &self.inputs {
-            walk.follow(workspace, &input.file)?;
+        for input in &self.inputs {
+            walk.follow(&input.file)?;
         }
-        let mut entries: Vec<_> = self.inputs.iter().map(|(p, _)| p.file.clone()).collect();
+        let mut entries: Vec<_> = self.inputs.iter().map(|p| p.file.clone()).collect();
         if let Some(ambient) = ambient {
-            entries.extend(walk.ambient(&self.inputs[0].1, ambient)?);
+            entries.extend(walk.ambient(ambient)?);
         }
         let mut listed = BTreeSet::new();
         let entries = entries.iter().filter(|id| listed.insert(*id));
@@ -350,6 +347,7 @@ struct Walk {
     generator: Generator,
     /// Spells every path of the project; the inputs agree on the spelling.
     paths: ProjectPaths,
+    program: Program,
     references: TypeReferences,
     /// By canonical id, each with whether its own imports were followed: an
     /// import needs the name of a component's document before that is visited.
@@ -360,10 +358,11 @@ struct Walk {
 }
 
 impl Walk {
-    fn follow(&mut self, workspace: &MemoryWorkspace, root: &str) -> Result<(), AnalyzeError> {
+    fn follow(&mut self, root: &str) -> Result<(), AnalyzeError> {
         let mut pending = VecDeque::from([root.to_owned()]);
         while let Some(id) = pending.pop_front() {
-            let Some((importer, named)) = self.visit(workspace, &id) else {
+            let scope = self.program.scope(&id);
+            let Some((importer, named)) = self.visit(&scope.workspace, &id) else {
                 continue;
             };
             let NamedModules {
@@ -387,7 +386,7 @@ impl Walk {
                     continue;
                 }
                 let target = self
-                    .resolve(workspace, &id, kind, &specifier)
+                    .resolve(&scope, &id, kind, &specifier)
                     .map(|(target, id)| {
                         if brings_in {
                             pending.push_back(id);
@@ -407,15 +406,17 @@ impl Walk {
 
     /// Take in what a configuration declares globally, and answer the canonical
     /// ids of its files.
-    fn ambient(
-        &mut self,
-        workspace: &MemoryWorkspace,
-        ambient: Ambient,
-    ) -> Result<Vec<String>, AnalyzeError> {
+    fn ambient(&mut self, ambient: Ambient) -> Result<Vec<String>, AnalyzeError> {
+        let scope = self.program.scope(&ambient.config);
+        let Scope {
+            workspace, project, ..
+        } = &*scope;
         let mut ids = ambient.declarations;
         let importer = self.paths.external(&ambient.config).map(str::to_owned);
         for specifier in ambient.packages {
-            let found = ambient.references.resolve_entry(workspace, &specifier);
+            let found = ambient
+                .references
+                .resolve_entry(workspace, project, &specifier);
             let (target, id) = found.and_then(|id| self.target(workspace, id)).unzip();
             ids.extend(id);
             self.imports
@@ -427,7 +428,7 @@ impl Walk {
                 }));
         }
         for id in &ids {
-            self.follow(workspace, id)?;
+            self.follow(id)?;
         }
         Ok(ids)
     }
@@ -485,21 +486,19 @@ impl Walk {
     /// The file `specifier` names in `importer`, with its canonical id.
     fn resolve(
         &mut self,
-        workspace: &MemoryWorkspace,
+        scope: &Scope,
         importer: &str,
         kind: ImportKind,
         specifier: &str,
     ) -> Option<(ImportTarget, String)> {
+        let Scope {
+            workspace, project, ..
+        } = scope;
         let id = match kind {
-            ImportKind::TypeReference => self.references.resolve(workspace, importer, specifier),
-            ImportKind::Module => {
-                let context = ResolutionContext {
-                    phase: ResolvePhase::ProviderGraph,
-                    kind: ResolveRequestKind::TypeImport,
-                };
-                let found = workspace.resolve_import(importer, specifier, context);
-                found.map(|found| found.source_id)
-            }
+            ImportKind::TypeReference => self
+                .references
+                .resolve(workspace, project, importer, specifier),
+            ImportKind::Module => scope.resolve(importer, specifier),
         }?;
         self.target(workspace, id)
     }
@@ -574,18 +573,15 @@ mod tests {
     /// A workspace loads each package it resolves an import to, so the work
     /// for a package does not grow with the number of components importing it.
     #[test]
-    fn inputs_with_the_same_projects_around_them_share_a_workspace() {
+    fn the_inputs_of_one_program_share_a_workspace() {
         let paths = ["/w/A.vue", "/w/deep/B.vue", "/w/near/C.vue", "/w/D.vue"];
         let inputs = paths.map(|path| ComponentInput::new(path, "<template />"));
-        let (_, groups) = by_configuration(&inputs, Files).expect("the inputs are read");
+        let (files, groups) = by_configuration(&inputs, Files).expect("the inputs are read");
         let [group] = &groups[..] else {
             panic!("one configuration owns them all");
         };
-        let workspace = |at: usize| &group.inputs[at].1;
-        assert!(Rc::ptr_eq(workspace(0), workspace(1)));
-        assert!(Rc::ptr_eq(workspace(0), workspace(3)));
-        // A configuration between a component and its own is one more project
-        // that can say how an import is resolved.
-        assert!(!Rc::ptr_eq(workspace(0), workspace(2)));
+        assert_eq!(group.inputs.len(), paths.len());
+        let program = group.program(&files.expect("files for the inputs"));
+        assert_eq!(program.scopes(), 1);
     }
 }

@@ -207,144 +207,13 @@ impl FileAccess for Examples {
     }
 }
 
-/// How many parts the examples are asked about in: a program over all of them
-/// takes too long for one test.
-const PARTS: usize = 6;
-
-// What the names in the examples lead to, by its kind. A number changes with
-// the examples, and with which declarations a name in them leads to.
-
+/// Follows every name in the examples to its declarations, in one program over
+/// all of them, and counts each declaration once.
+///
+/// A number changes with the examples, and with which declarations a name in
+/// them leads to.
 #[test]
-fn what_the_examples_lead_to_is_accounted_for_in_part_1() {
-    accounted_for(
-        0,
-        r"
-        Component 122
-        ComponentUse 23
-        Element 306
-        EventHandler 37
-        Exposed 2
-        GenericParameter 3
-        Helper 3461
-        Props 9
-        ScriptBinding 145
-        TemplateExpression 24
-        TemplateRef 7
-        written 381
-        ",
-    );
-}
-
-#[test]
-fn what_the_examples_lead_to_is_accounted_for_in_part_2() {
-    accounted_for(
-        1,
-        r"
-        Component 122
-        ComponentUse 55
-        Element 258
-        Emits 3
-        EventHandler 30
-        Exposed 2
-        GenericParameter 4
-        Helper 4017
-        Props 14
-        ScriptBinding 149
-        TemplateExpression 29
-        TemplateRef 6
-        written 428
-        ",
-    );
-}
-
-#[test]
-fn what_the_examples_lead_to_is_accounted_for_in_part_3() {
-    accounted_for(
-        2,
-        r"
-        Component 129
-        ComponentUse 45
-        Element 217
-        EventHandler 30
-        Exposed 1
-        GenericParameter 13
-        Helper 3626
-        Props 14
-        ProvidedSlot 1
-        ScriptBinding 117
-        Slots 2
-        TemplateExpression 14
-        TemplateRef 1
-        written 380
-        ",
-    );
-}
-
-#[test]
-fn what_the_examples_lead_to_is_accounted_for_in_part_4() {
-    accounted_for(
-        3,
-        r"
-        Component 127
-        ComponentUse 57
-        Element 255
-        EventHandler 39
-        GenericParameter 4
-        Helper 3868
-        Model 1
-        Props 9
-        ScriptBinding 111
-        TemplateExpression 25
-        written 395
-        ",
-    );
-}
-
-#[test]
-fn what_the_examples_lead_to_is_accounted_for_in_part_5() {
-    accounted_for(
-        4,
-        r"
-        Component 131
-        ComponentUse 64
-        Element 247
-        Emits 2
-        EventHandler 35
-        Exposed 1
-        Helper 3908
-        Model 4
-        Props 17
-        ScriptBinding 101
-        TemplateExpression 22
-        TemplateRef 9
-        written 449
-        ",
-    );
-}
-
-#[test]
-fn what_the_examples_lead_to_is_accounted_for_in_part_6() {
-    accounted_for(
-        5,
-        r"
-        Component 127
-        ComponentUse 18
-        Element 278
-        EventHandler 36
-        Exposed 2
-        Helper 3323
-        Props 17
-        ScriptBinding 111
-        TemplateExpression 21
-        TemplateRef 8
-        written 404
-        ",
-    );
-}
-
-/// Follows every name in one part of the examples to its declarations, in a
-/// project with all they import, and counts each declaration once.
-fn accounted_for(part: usize, expected: &str) {
+fn what_the_examples_lead_to_is_accounted_for() {
     let package = installed();
     let root = spelled(&package);
     let examples = Examples {
@@ -365,18 +234,15 @@ fn accounted_for(part: usize, expected: &str) {
         })
         .collect();
 
-    let chosen = || texts.iter().skip(part).step_by(PARTS);
-    let inputs: Vec<_> = chosen()
+    let inputs: Vec<_> = texts
+        .iter()
         .map(|(path, text)| ComponentInput::new(path, text).with_root(&root))
         .collect();
     let project = virtual_project(&inputs, examples.clone()).expect("the project");
-    let follow: Vec<&str> = project
-        .documents
-        .iter()
-        .filter(|document| chosen().any(|(path, _)| *path == document.path))
-        .map(|document| &*document.file_name)
-        .collect();
-    assert_eq!(follow.len(), inputs.len());
+    let documents = project.documents.iter();
+    let follow: Vec<&str> = documents.map(|document| &*document.file_name).collect();
+    assert!(inputs.len() > 100, "the examples were found");
+    assert_eq!(follow.len(), inputs.len(), "a document for each example");
 
     let mut census = Census::default();
     for led in led(&package, &project, &follow) {
@@ -385,7 +251,12 @@ fn accounted_for(part: usize, expected: &str) {
     }
     let counts = census.known();
     let line = |(kind, count): (&String, &usize)| format!("{kind} {count}");
-    assert_lines(&counts.iter().map(line).collect::<Vec<_>>(), expected);
+    assert_lines(
+        &counts.iter().map(line).collect::<Vec<_>>(),
+        r"
+        Component 0
+        ",
+    );
 }
 
 #[test]

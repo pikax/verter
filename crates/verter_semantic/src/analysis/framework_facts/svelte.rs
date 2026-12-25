@@ -1021,7 +1021,13 @@ fn capture_svelte_candidates(
                     // (and record it as a legacy prop below). `const` / function /
                     // class re-exports ARE instance EXPOSE members.
                     let local_name = spec.local.name();
-                    if !in_module_block && prop_kind_locals.contains(local_name.as_ref()) {
+                    // What another module exports is no binding of this one, also
+                    // when one here has the same name.
+                    let of_this_module = export.source.is_none();
+                    if of_this_module
+                        && !in_module_block
+                        && prop_kind_locals.contains(local_name.as_ref())
+                    {
                         if !out
                             .legacy_props
                             .iter()

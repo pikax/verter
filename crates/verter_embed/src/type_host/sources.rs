@@ -31,8 +31,8 @@ pub(super) struct Sources {
     pub(super) root: ProjectPaths,
     files: ProjectFiles,
     generator: Generator,
-    /// The directories of the compiler's `lib.*.d.ts`.
-    libraries: Vec<String>,
+    /// The directory of the compiler's `lib.*.d.ts`.
+    library: String,
     /// The configuration of every file, when the caller chose one.
     tsconfig: Option<String>,
     read: RefCell<HashMap<String, Option<Rc<Source>>>>,
@@ -43,13 +43,13 @@ impl Sources {
     pub(super) fn new(
         root: &ProjectPaths,
         files: Arc<dyn FileAccess>,
-        libraries: &[String],
+        library: &str,
         tsconfig: Option<&str>,
     ) -> Result<Self, TypeHostError> {
         let mut sources = Self {
             files: ProjectFiles::new(files, root, BTreeMap::new()),
             generator: Generator::new(),
-            libraries: libraries.to_vec(),
+            library: library.to_owned(),
             tsconfig: None,
             read: RefCell::default(),
             configurations: RefCell::default(),
@@ -151,9 +151,7 @@ impl Sources {
     fn is_library(&self, id: &str) -> bool {
         parent(id).is_some_and(|directory| {
             let name = id[directory.len()..].trim_start_matches('/');
-            name.starts_with("lib.")
-                && name.ends_with(".d.ts")
-                && self.libraries.iter().any(|library| library == directory)
+            name.starts_with("lib.") && name.ends_with(".d.ts") && directory == self.library
         })
     }
 

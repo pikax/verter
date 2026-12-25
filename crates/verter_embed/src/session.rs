@@ -1,6 +1,7 @@
 //! One component loaded into the engine every Verter product runs on.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use verter_execution::pool_size::PoolSize;
@@ -12,7 +13,10 @@ use verter_session::{
     VerterHost,
 };
 use verter_session_query::analysis::file_analysis::FileAnalysisSnapshot;
-use verter_session_query::resolution::{CompiledGlob, IdeProjectConfig};
+use verter_session_query::resolution::{
+    CompiledGlob, IdeProjectConfig, ProjectOwnership, ResolutionContext, ResolvePhase,
+    ResolveRequestKind,
+};
 use verter_span::Span;
 use verter_workspace::config::{load_project_references, load_type_packages};
 use verter_workspace::resolver::ide_project_config;
@@ -28,7 +32,7 @@ use verter_workspace::{
 
 use crate::input::{AnalyzeError, ComponentInput, FileAccess, RequestOutcome, RequestedFile};
 use crate::model::{ByteRange, Location};
-use crate::paths::{join, parent, ProjectPaths};
+use crate::paths::{is_inside, join, parent, ProjectPaths};
 
 /// One component, its project configuration and the caller's files, in an
 /// engine instance of its own.
@@ -192,7 +196,7 @@ impl ProjectFiles {
     /// A workspace over the project around the file `paths` names, holding
     /// `source`.
     pub(crate) fn workspace(&self, paths: &ProjectPaths, source: &Arc<str>) -> MemoryWorkspace {
-        let workspace = self.workspace_of(&self.projects(paths));
+        let workspace = self.workspace_of(&paths.root, self.projects(paths).resolver);
         workspace.inject_file(paths.file.clone(), Arc::clone(source));
         workspace
     }
@@ -202,12 +206,48 @@ impl ProjectFiles {
         projects(&self.unconfigured(&paths.root), paths)
     }
 
-    /// A workspace that resolves imports the way `projects` do. It depends on
-    /// nothing else, so files with the same projects around them can share it.
-    pub(crate) fn workspace_of(&self, projects: &Projects) -> MemoryWorkspace {
-        let workspace = self.unconfigured(&projects.root);
-        workspace.configure_resolver(projects.resolver.clone());
+    /// A workspace over `projects`, in which nothing above `root` is looked up.
+    fn workspace_of(&self, root: &str, projects: Vec<IdeProjectConfig>) -> MemoryWorkspace {
+        let workspace = self.unconfigured(root);
+        workspace.configure_resolver(projects);
         workspace
+    }
+
+    /// The program that `configuration` gives its options, over inputs below
+    /// `roots`.
+    pub(crate) fn program<'a>(
+        &self,
+        configuration: Option<&str>,
+        roots: impl IntoIterator<Item = &'a str>,
+    ) -> Program {
+        // A directory sorts before what is inside it.
+        let mut outermost: Vec<&str> = Vec::new();
+        for root in roots.into_iter().collect::<BTreeSet<_>>() {
+            if !outermost.iter().any(|outer| is_inside(root, outer)) {
+                outermost.push(root);
+            }
+        }
+        let scope = |root: &str| {
+            let mut projects = Vec::new();
+            match configuration {
+                Some(config) => {
+                    add_with_references(&self.unconfigured(root), config, root, &mut projects);
+                }
+                None => projects.push(ide_project_config(root.to_owned(), root.to_owned(), None)),
+            }
+            let project = ProjectOwnership {
+                project_root: projects[0].root.clone(),
+                tsconfig_path: projects[0].tsconfig_path.clone(),
+            };
+            Rc::new(Scope {
+                root: root.to_owned(),
+                workspace: self.workspace_of(root, projects),
+                project,
+            })
+        };
+        Program {
+            scopes: outermost.into_iter().map(scope).collect(),
+        }
     }
 
     fn unconfigured(&self, root: &str) -> MemoryWorkspace {
@@ -269,6 +309,54 @@ impl ProjectFiles {
     }
 }
 
+/// Where the files of one program are read and their imports resolved: all with
+/// the options of that program's configuration, as TypeScript does it, and not
+/// with those of a configuration that lies nearer to the importing file.
+pub(crate) struct Program {
+    /// One for each root that is in no other, in path order.
+    scopes: Vec<Rc<Scope>>,
+}
+
+impl Program {
+    /// Where the file at `canonical_id` belongs. This depends on the file and
+    /// on the roots alone, not on which input leads to it.
+    pub(crate) fn scope(&self, canonical_id: &str) -> Rc<Scope> {
+        let holds = |scope: &&Rc<Scope>| is_inside(canonical_id, &scope.root);
+        Rc::clone(self.scopes.iter().find(holds).unwrap_or(&self.scopes[0]))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scopes(&self) -> usize {
+        self.scopes.len()
+    }
+}
+
+/// The part of a program below one root.
+pub(crate) struct Scope {
+    root: String,
+    pub(crate) workspace: MemoryWorkspace,
+    /// The project the program is.
+    pub(crate) project: ProjectOwnership,
+}
+
+impl Scope {
+    /// The canonical id of the file the import `specifier` of `importer` names.
+    pub(crate) fn resolve(&self, importer: &str, specifier: &str) -> Option<String> {
+        let context = ResolutionContext {
+            phase: ResolvePhase::ProviderGraph,
+            kind: ResolveRequestKind::TypeImport,
+        };
+        let found = self.workspace.resolve_import_from_project_outcome(
+            &self.project,
+            None,
+            importer,
+            specifier,
+            context,
+        );
+        Some(found.into_transient_result()?.source_id)
+    }
+}
+
 /// The global declarations of a configuration's programs.
 pub(crate) struct Ambient {
     /// The configuration's canonical id.
@@ -317,9 +405,7 @@ impl SuppliedFileSource for CallerFiles {
 }
 
 /// The projects around one file.
-#[derive(PartialEq, Eq)]
 pub(crate) struct Projects {
-    root: String,
     /// Those imports are resolved with: every configuration looked at, and a
     /// project without configuration for the files none of them covers.
     resolver: Vec<IdeProjectConfig>,
@@ -387,11 +473,7 @@ fn projects(workspace: &MemoryWorkspace, paths: &ProjectPaths) -> Projects {
         }
     };
     resolver.push(uncovered);
-    Projects {
-        root: paths.root.clone(),
-        resolver,
-        followed,
-    }
+    Projects { resolver, followed }
 }
 
 /// Add the project of `config` and of every one it references to `projects`,

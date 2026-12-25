@@ -72,9 +72,8 @@ process.on("uncaughtException", (error) => {
 });
 
 const start = receive();
-const slashes = (name) => name.replaceAll("\\", "/");
-const libraries = slashes(path.join(start.typescript, "lib"));
-const ts = require(path.join(start.typescript, "lib", "typescript.js"));
+const libraries = path.posix.dirname(start.typescript);
+const ts = require(start.typescript);
 
 const texts = new Map();
 const stored = new Map();

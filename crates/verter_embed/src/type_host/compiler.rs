@@ -111,11 +111,13 @@ pub(super) struct Installation {
     /// Where it is started. The compiler's own directory, so that neither the
     /// runtime nor the compiler finds anything of the project's by itself.
     pub(super) directory: PathBuf,
-    /// The canonical id of `directory`.
-    pub(super) package: String,
-    /// The canonical ids of the directories holding the compiler's
-    /// `lib.*.d.ts`: as named, and with every link followed.
-    pub(super) libraries: Vec<String>,
+    /// The canonical id of the file that is the compiler, with every link
+    /// followed: what was checked is what is loaded, wherever a link on the
+    /// way to it leads by then.
+    pub(super) compiler: String,
+    /// The canonical id of the directory of `compiler`, which holds its
+    /// `lib.*.d.ts`.
+    pub(super) library: String,
 }
 
 impl Installation {
@@ -136,28 +138,29 @@ impl Installation {
         match &options.compiler {
             Compiler::Classic { package, runtime } => {
                 let package = accept(package, true)?;
-                let [id, _] = package.ids(root)?;
-                CompilerKind::Classic.supported(&package_version(&id)?)?;
-                let library = accept(&package.named.join("lib").join("typescript.js"), false)?;
+                let package = package.id(root)?;
+                CompilerKind::Classic.supported(&package_version(&package)?)?;
+                let library = Path::new(&package).join("lib").join("typescript.js");
+                let compiler = accept(&library, false)?.id(root)?;
                 let runtime = accept(runtime, false)?;
                 Ok(Self {
                     kind: CompilerKind::Classic,
+                    // As named: a version manager's link goes by its name.
                     program: runtime.named,
-                    libraries: directories(library.ids(root)?),
-                    directory: package.named,
-                    package: id,
+                    directory: package.into(),
+                    library: directory_of(&compiler),
+                    compiler,
                 })
             }
             Compiler::Native { binary } => {
-                let binary = accept(binary, false)?;
-                let ids = binary.ids(root)?;
-                let directory = binary.named.parent().unwrap_or(&binary.named);
+                let compiler = accept(binary, false)?.id(root)?;
+                let library = directory_of(&compiler);
                 Ok(Self {
                     kind: CompilerKind::Native,
-                    package: directory_of(&ids[0]),
-                    libraries: directories(ids),
-                    directory: directory.to_path_buf(),
-                    program: binary.named,
+                    program: PathBuf::from(&compiler),
+                    directory: PathBuf::from(&library),
+                    library,
+                    compiler,
                 })
             }
         }
@@ -233,21 +236,19 @@ impl Found {
         })
     }
 
-    /// The canonical ids of the path as named and as stored, for a host over
-    /// `root`. The compiler is told of its own files by them, so a path that an
-    /// id would read as another one is refused.
-    fn ids(&self, root: &ProjectPaths) -> Result<[String; 2], TypeHostError> {
-        let id = |path: &Path| {
-            path.to_str()
-                .filter(|path| cfg!(windows) || !path.contains('\\'))
-                .and_then(|path| root.internal(path))
-                .ok_or_else(|| TypeHostError::InvalidPath {
-                    path: path.display().to_string(),
-                    reason:
-                        "a name in it is not UTF-8, or holds a backslash or a reserved sequence",
-                })
-        };
-        Ok([id(&self.named)?, id(&self.stored)?])
+    /// The canonical id of the path as stored, for a host over `root`. It is
+    /// what is loaded, so it has to lead back to what was checked: a path that
+    /// an id spells differently in any way is refused.
+    fn id(&self, root: &ProjectPaths) -> Result<String, TypeHostError> {
+        let id = self.stored.to_str().and_then(|path| root.internal(path));
+        id.filter(|id| {
+            let back = Path::new(id).canonicalize();
+            back.is_ok_and(|back| back == self.stored)
+        })
+        .ok_or_else(|| TypeHostError::InvalidPath {
+            path: self.stored.display().to_string(),
+            reason: "a name in it is not UTF-8, or has something in it that is read differently elsewhere",
+        })
     }
 }
 
@@ -291,13 +292,6 @@ fn links_on(path: &Path) -> io::Result<Vec<PathBuf>> {
 
 fn directory_of(id: &str) -> String {
     parent(id).unwrap_or(id).to_owned()
-}
-
-/// The directories the files are in, each once.
-fn directories(files: [String; 2]) -> Vec<String> {
-    let mut directories = files.map(|file| directory_of(&file)).to_vec();
-    directories.dedup();
-    directories
 }
 
 /// The workspace, as named and as stored.

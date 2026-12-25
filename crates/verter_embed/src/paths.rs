@@ -119,7 +119,8 @@ pub(crate) fn parent(path: &str) -> Option<&str> {
     Some(if end < root.len() { root } else { &path[..end] })
 }
 
-fn is_inside(path: &str, dir: &str) -> bool {
+/// Whether `path` is `dir` or lies in it; both are canonical ids.
+pub(crate) fn is_inside(path: &str, dir: &str) -> bool {
     path.strip_prefix(dir)
         .is_some_and(|rest| rest.is_empty() || dir.ends_with('/') || rest.starts_with('/'))
 }
@@ -129,12 +130,19 @@ fn has_drive(path: &str) -> bool {
     bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
-/// `\\?\C:\app` as `c:/app`: the form Windows returns canonical paths in.
+/// `\\?\C:\app` as `C:\app`: the first is the form Windows returns canonical
+/// paths in. All that follows the prefix stays, for [`canonical`] to judge, and
+/// so does a prefix no other path can go without.
 fn without_verbatim_prefix(path: &str) -> Cow<'_, str> {
-    if path.starts_with("\\\\?\\") || path.starts_with("//?/") {
-        verter_session::canonicalize_id(path)
-    } else {
-        Cow::Borrowed(path)
+    let slashes = path.get(..4).map(|prefix| prefix.replace('\\', "/"));
+    if slashes.as_deref() != Some("//?/") {
+        return Cow::Borrowed(path);
+    }
+    let rest = &path[4..];
+    match rest.get(..4) {
+        Some("UNC/" | "UNC\\") => Cow::Owned(format!("//{}", &rest[4..])),
+        _ if has_drive(rest) => Cow::Borrowed(rest),
+        _ => Cow::Borrowed(path),
     }
 }
 

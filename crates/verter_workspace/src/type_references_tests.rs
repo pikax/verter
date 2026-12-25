@@ -1,8 +1,9 @@
-use verter_session_query::resolution::normalize_canonical_id;
+use verter_session_query::resolution::{normalize_canonical_id, ProjectOwnership};
 
 use super::TypeReferences;
 use crate::filesystem::{FilesystemOptions, FilesystemWorkspace};
-use crate::traits::WorkspaceRead;
+use crate::resolver::ide_project_config;
+use crate::traits::{WorkspaceAccess, WorkspaceRead};
 
 /// The type roots are those of the configuration that sets them, relative
 /// to it. An installed package comes after them for a file's own reference, and
@@ -53,6 +54,12 @@ fn a_type_reference_is_looked_up_in_the_effective_type_roots_first() {
     }
     let ws = FilesystemWorkspace::new(FilesystemOptions::default());
     let root = normalize_canonical_id(&root.to_string_lossy());
+    let project = |name: &str| {
+        let directory = format!("{root}/{name}");
+        let config = format!("{directory}/tsconfig.json");
+        ide_project_config(directory, root.clone(), Some(config))
+    };
+    ws.configure_resolver(["app", "none", "silent"].map(project).to_vec());
     let rooted = "base/typings/both/index.d.ts";
     let scoped = "node_modules/@types/scope__name/index.d.ts";
     let (own, late) = ("node_modules/both/own.d.ts", "node_modules/late/own.d.ts");
@@ -80,8 +87,13 @@ fn a_type_reference_is_looked_up_in_the_effective_type_roots_first() {
     ] {
         let config = format!("{root}/{project}/tsconfig.json");
         let references = TypeReferences::new(&ws, Some(&config));
-        let entry = references.resolve_entry(&ws, name);
-        let reference = references.resolve(&ws, &format!("{root}/{project}/main.ts"), name);
+        let owner = ProjectOwnership {
+            project_root: format!("{root}/{project}"),
+            tsconfig_path: Some(config),
+        };
+        let main = format!("{root}/{project}/main.ts");
+        let entry = references.resolve_entry(&ws, &owner, name);
+        let reference = references.resolve(&ws, &owner, &main, name);
         let expected = [configured, referred].map(|path| {
             let path = format!("{root}/{}", path?);
             Some(ws.realpath(&path).unwrap_or(path))

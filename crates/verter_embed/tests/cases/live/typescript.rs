@@ -256,6 +256,11 @@ fn a_plain_typescript_program_knows_the_globals_the_configuration_declares() {
     assert_eq!(
         reported,
         [
+            // An entry of `types` the program itself is not told of.
+            (
+                &json!(2688),
+                &json!("Cannot find type definition file for 'ambient'.")
+            ),
             (&json!(2304), &json!("Cannot find name 'fromPackage'.")),
             (
                 &json!(2322),

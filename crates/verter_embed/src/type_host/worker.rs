@@ -340,7 +340,7 @@ impl Run {
         let sources = Sources::new(
             &self.root,
             Arc::clone(&self.files),
-            &installation.libraries,
+            &installation.library,
             options.tsconfig.as_deref(),
         )?;
         let mut roots = Vec::new();

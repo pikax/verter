@@ -271,7 +271,7 @@ its own options and global declarations. `virtual_project` refuses them with
 returns a complete project for each configuration among them.
 
 An import without a `target` was not found; answer "not resolved" and TypeScript
-reports it. A target that is a package's JavaScript file is not in `files`: the
+reports it. Only an entry of `types` has no such question; see below. A target that is a package's JavaScript file is not in `files`: the
 package has no types.
 
 The global declarations are the declaration files a `tsconfig.json` names in
@@ -279,7 +279,10 @@ The global declarations are the declaration files a `tsconfig.json` names in
 in TypeScript, where `typeRoots` is configured an entry of `types` is looked up
 there and nowhere else, while a `/// <reference types>` in a file goes on to the
 installed packages. Leave `types` out of the program's own options, since `roots`
-has those packages. A directory cannot be listed through `FileAccess`, so two kinds
+has those packages. TypeScript then does not know of an entry that was not found,
+so report it yourself: it is in `imports` with the `tsconfig.json` as its
+`importer` and without a `target`, and `tsc` says "Cannot find type definition file
+for 'name'." (TS2688). A directory cannot be listed through `FileAccess`, so two kinds
 of file are not found: a declaration file that only a pattern such as `src/**/*`
 matches, which you pass as an input, and an `@types` package that no `types` names,
 which you add to `types`. The other modules a `tsconfig.json` names are not part of the program

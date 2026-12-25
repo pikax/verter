@@ -42,7 +42,7 @@ impl Classic {
             .start(&installation.spec(arguments, start.env))?;
         let mut wire = Wire::new(pipes);
         let options = json!({
-            "typescript": installation.package,
+            "typescript": installation.compiler,
             "root": sources.root.root,
             "components": components().collect::<Vec<_>>(),
             "roots": start.roots,
