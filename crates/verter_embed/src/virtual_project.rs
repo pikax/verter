@@ -66,11 +66,15 @@ pub const REQUIRED_COMPILER_OPTIONS: &[CompilerOption] = &[
 /// What a TypeScript program over some components is built from.
 ///
 /// Together, `documents` and `files` are every source file of the program
-/// except TypeScript's own `lib.*.d.ts`, and `imports` says which of them each
-/// import names. A host that answers from these three needs no file system.
+/// except TypeScript's own `lib.*.d.ts`, `roots` names those the program starts
+/// from, and `imports` says which of them each import names. A host that answers
+/// from these needs no file system.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct VirtualProject {
+    /// The names of the files to start the program from: the inputs, in the order
+    /// given, and then the declarations their configurations bring in.
+    pub roots: Vec<String>,
     /// The virtual document of every component given, and of every component
     /// they reach by imports, in path order.
     pub documents: Vec<VirtualDocument>,
@@ -189,7 +193,9 @@ pub fn virtual_project(
         let workspace = supplied.workspace(root, &given[&root.file]);
         walk.follow(&workspace, &root.file)?;
     }
+    let names = roots.iter().filter_map(|root| walk.name(&root.file));
     let mut project = VirtualProject {
+        roots: names.collect(),
         documents: walk.documents.into_values().map(|(d, _)| d).collect(),
         files: walk.files.into_values().collect(),
         imports: walk.imports,
@@ -257,6 +263,14 @@ impl Walk {
             }
         }
         Ok(())
+    }
+
+    /// What the file at `id` is called in the program, if that holds it.
+    fn name(&self, id: &str) -> Option<String> {
+        let document = self.documents.get(id).map(|(d, _)| &d.file_name);
+        document
+            .or_else(|| self.files.get(id).map(|file| &file.path))
+            .cloned()
     }
 
     /// Take the file at `id` into the program, and answer its name there and

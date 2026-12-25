@@ -61,8 +61,7 @@ const host = {
     }),
 };
 
-const roots = project.documents.map(([name]) => name);
-const program = ts.createProgram(roots, options, host);
+const program = ts.createProgram(project.roots, options, host);
 const diagnostics = [...errors, ...ts.getPreEmitDiagnostics(program)].map((diagnostic) => ({
   file: diagnostic.file?.fileName ?? null,
   start: diagnostic.start ?? 0,

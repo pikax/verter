@@ -16,6 +16,7 @@ use verter_session::CompileProfile;
 
 use super::companion::{companion, reserved_word_shorthands};
 use super::support::{installed, spelled, Disk};
+use super::type_host::Overlay;
 
 const APP: &str = r#"<script setup lang="ts" generic="T extends string">
 import { ref, computed } from 'vue'
@@ -101,6 +102,7 @@ fn program(project: &VirtualProject) -> Value {
     });
     json!({
         "options": options,
+        "roots": project.roots,
         "documents": documents.collect::<Vec<_>>(),
         "files": files.collect::<Vec<_>>(),
         "imports": imports.collect::<Vec<_>>(),
@@ -190,6 +192,56 @@ fn a_plain_typescript_program_checks_components_and_its_errors_map_back() {
     );
 }
 
+/// The names a template uses without importing them are declared by files the
+/// configuration names, and nothing imports those.
+#[test]
+fn a_plain_typescript_program_knows_the_globals_the_configuration_declares() {
+    let Some(package) = installed() else {
+        eprintln!("skipped: TypeScript and Vue are not installed");
+        return;
+    };
+    let package_root = spelled(&package);
+    let root = format!("{package_root}/virtual-globals");
+    let uses = "<script setup lang=\"ts\">\nconst total: number = fromFiles + fromInclude + fromPackage\nconst wrong: string = fromFiles\n</script>\n<template>{{ total }} {{ wrong }}</template>";
+    let files = Overlay::new(
+        &root,
+        [
+            (
+                "tsconfig.json",
+                r#"{ "files": ["App.vue", "globals.d.ts"], "include": ["env.d.ts"], "compilerOptions": { "types": ["ambient"] } }"#,
+            ),
+            ("globals.d.ts", "declare const fromFiles: number\n"),
+            ("env.d.ts", "declare const fromInclude: number\n"),
+            (
+                "node_modules/ambient/package.json",
+                r#"{ "types": "index.d.ts" }"#,
+            ),
+            (
+                "node_modules/ambient/index.d.ts",
+                "declare const fromPackage: number\n",
+            ),
+        ],
+    );
+    let app = format!("{root}/App.vue");
+    let input = ComponentInput::new(&app, uses).with_root(&package_root);
+    let project = virtual_project(&[input], files).expect("the project");
+    let answer = check(&package, &program(&project));
+    assert_eq!(answer["unknown"], json!([]), "imports nobody resolved");
+    let reported: Vec<_> = answer["diagnostics"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|diagnostic| (&diagnostic["code"], &diagnostic["message"]))
+        .collect();
+    assert_eq!(
+        reported,
+        [(
+            &json!(2322),
+            &json!("Type 'number' is not assignable to type 'string'.")
+        )]
+    );
+}
+
 /// The IDE document of a component re-exports the component from its companion
 /// module. A module that uses the component sees its type only when that
 /// re-export leads somewhere; otherwise the component is `any` and is assigned
@@ -246,6 +298,10 @@ fn the_re_export_of_an_ide_document_leads_to_the_companion_module() {
         text.push_str(&format!("wrong{name}: string = {name}\n"));
     }
     documents.push(json!([uses, text]));
+    program["roots"] = documents
+        .iter()
+        .map(|document| document[0].clone())
+        .collect();
     program["documents"] = json!(documents);
     program["imports"] = json!(imports);
     // The module that names Vue above gives way to the one using components.

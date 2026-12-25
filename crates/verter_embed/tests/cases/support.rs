@@ -14,7 +14,7 @@ use verter_embed::{
 pub(crate) struct Files(Arc<BTreeMap<&'static str, Vec<u8>>>);
 
 impl Files {
-    pub(crate) fn new<const N: usize>(files: [(&'static str, &str); N]) -> Self {
+    pub(crate) fn new<'t>(files: impl IntoIterator<Item = (&'static str, &'t str)>) -> Self {
         Self(Arc::new(
             files
                 .into_iter()
