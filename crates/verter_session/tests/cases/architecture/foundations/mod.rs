@@ -730,6 +730,9 @@ pub static VERTER_SESSION_PUB_SURFACE_SNAPSHOT: &[&str] = &[
         // live in the cache module, so both are public together.
         "pub mod sfc_projection_cache",
         "pub mod sfc_projection_mapper",
+        // The Svelte counterpart: verter_embed's virtual code is made by
+        // `SvelteProjector` (`virtual_code.rs`).
+        "pub mod svelte_projection_mapper",
         // crates/verter_tsc/src/{api_check.rs,sfc_driver/project_program.rs}
         // attribute engine diagnostics to their obligations.
         "pub mod sfc_projection_diagnostics",
@@ -917,8 +920,10 @@ pub static VERTER_SESSION_PUB_SURFACE_SNAPSHOT: &[&str] = &[
         "pub use resolver_store::",
         // The committed source content a foreground request records as dependency
         // evidence, consumed by verter_lsp's `SourceFeatureDocumentCapture::expected_source_hash`
-        // and the child-contract snapshot fields.
-        "pub use host_views::CommittedSourceContent",
+        // and the child-contract snapshot fields. `SvelteMarkup` is the parsed
+        // markup `VerterHost::svelte_markup` returns, held by
+        // verter_embed's template analysis (`template.rs`, `usages.rs`).
+        "pub use host_views::{CommittedSourceContent, SvelteMarkup}",
         // The captured host authority a foreground request settles against
         // (`VerterHost::capture_authority_view`), consumed by verter_lsp's
         // foreground request context and imported-child-contract freshness
