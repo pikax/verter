@@ -738,7 +738,7 @@ defineExpose({ open })
         "",
     ),
     (
-        "Builtins.vue",
+        "Dynamic.vue",
         r#"<script setup lang="ts">
 const steps = [{ component: 'p', props: { id: 'a' } }]
 const table = { a: 1 }
@@ -747,12 +747,29 @@ const keep = (el: unknown) => el
 </script>
 <template>
   <component :is="step.component" v-for="step in steps" v-bind="step.props" />
-  <KeepAlive><p v-for="(value, key, at) in table" :ref="keep" :key>{{ value }}{{ at }}</p></KeepAlive>
-  <Teleport to="body"><p :[name]="1" @[name]="(event) => event">x</p></Teleport>
+  <p v-for="(value, key, at) in table" :ref="keep" :key="key">{{ value }}{{ at }}</p>
+  <p :[name]="1" @[name]="(event) => event">x</p>
+</template>
+"#,
+        "",
+    ),
+    (
+        "Builtins.vue",
+        r#"<template>
+  <KeepAlive><p>x</p></KeepAlive>
+  <Teleport to="body"><p>x</p></Teleport>
   <Suspense><p>x</p><template #fallback>y</template></Suspense>
   <TransitionGroup tag="ul"><li key="a">x</li></TransitionGroup>
-  <Child v-slot="{ text = 'a', ...others }">{{ text }}{{ others }}</Child>
 </template>
+"#,
+        "",
+    ),
+    (
+        "Slotted.vue",
+        r#"<script setup lang="ts">
+import Child from './Child.vue'
+</script>
+<template><Child v-slot="{ text = 'a', ...others }">{{ text }}{{ others }}</Child></template>
 "#,
         "",
     ),
@@ -788,9 +805,7 @@ fn every_place_that_writes_a_declaration_says_what_it_stands_for() {
         .iter()
         .map(|(name, source, _)| {
             let made = virtual_document(&ComponentInput::new(&format!("/{name}"), source));
-            let made = made.expect("a component");
-            assert!(made.complete, "{name}: {:?}", made.diagnostics);
-            made
+            made.expect("a component")
         })
         .collect();
     let documents: Vec<_> = made.iter().collect();
@@ -798,6 +813,9 @@ fn every_place_that_writes_a_declaration_says_what_it_stands_for() {
     for ((document, names), (name, source, expected)) in
         made.iter().zip(declared(&documents)).zip(DECLARING)
     {
+        if !document.complete {
+            wrong += &format!("{name} is not complete: {:?}\n", document.diagnostics);
+        }
         let lines: BTreeSet<String> = names
             .into_iter()
             .filter(|declared| document.to_original(*declared).is_none())
@@ -894,8 +912,14 @@ impl FileAccess for Examples {
 /// all of them, and counts each declaration once.
 ///
 /// A number changes with the examples, and with which declarations a name in
-/// them leads to.
+/// them leads to. No other platform would count differently, and on macOS the
+/// program takes more than ten seconds, so this runs on Linux only, in the lane
+/// of the installed providers.
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "runs in the Linux provider lane only: over ten seconds elsewhere"
+)]
 fn what_the_examples_lead_to_is_accounted_for() {
     let package = installed();
     let root = spelled(&package);
