@@ -50,6 +50,28 @@ const PROPS_BEFORE_RUNES: &str = r#"<script>
 <slot name="foot" {double}>none</slot>
 "#;
 
+const TYPED_BEFORE_RUNES: &str = r#"<script lang="ts">
+  export let title: string
+  export let size: 1 | 2 = 1
+  export let label = ''
+  let kind: 'a' | 'b' = 'a'
+  export { kind as variant }
+  export const count: number = 1
+  export const reset = (to = 0): void => {}
+  export const seen = () => count
+  export function focus(): void {}
+  export async function pick<T extends object>(from: T[], at: number = 0, ...rest: string[]): Promise<T> {
+    return from[at]
+  }
+  export function either(value: string): string
+  export function either(value: number): number
+  export function either(value: any): any { return value }
+  export function guess(value: string) { return value }
+  function hidden(value?: string): value is 'x' { return true }
+  export { hidden as shown }
+</script>
+"#;
+
 fn files() -> Files {
     Files::new([
         (
@@ -135,7 +157,7 @@ fn a_surface_has_types_defaults_and_declarations() {
         prop max-size?: number = 3 @ 'max-size'
         prop row?: Snippet<[number]> @ row
         slot row? (arg0: -) @ row
-        exposed focus: - @ focus
+        exposed focus: () => void @ focus
         "#,
     );
 }
@@ -151,6 +173,24 @@ fn a_surface_without_runes_is_read_from_its_exports() {
         prop size?: - = 3 @ size
         slot foot? (double: -) @ <slot name="foot" {double}>
         exposed reset: - @ reset
+        "#,
+    );
+    assert_lines(
+        &texts(TYPED_BEFORE_RUNES, &files).surface(&analysed(TYPED_BEFORE_RUNES)),
+        r#"
+        name Panel @ -
+        prop title!: string @ title
+        prop size?: 1 | 2 = 1 @ size
+        prop label?: - = '' @ label
+        prop variant!: 'a' | 'b' @ variant
+        exposed count: number @ count
+        exposed reset: (to?) => void @ reset
+        exposed seen: - @ seen
+        exposed focus: () => void @ focus
+        exposed pick: <T extends object>(from: T[], at?: number, ...rest: string[]) => Promise<T> @ pick
+        exposed either: - @ either
+        exposed guess: - @ guess
+        exposed shown: (value?: string) => value is 'x' @ shown
         "#,
     );
 }
@@ -284,6 +324,114 @@ fn what_is_not_supported_is_reported_and_leaves_the_result_incomplete() {
         "#,
     );
     assert!(!virtual_document(&input(source)).unwrap().complete);
+
+    // Props that nothing names are missing from the surface, not from the markup.
+    for (script, complete) in [
+        ("<script>let props = $props()</script>", false),
+        ("<script>let { a, ...rest } = $props()</script>", false),
+        ("<script>let { a, b = 1 } = $props()</script>", true),
+        (
+            "<script lang=\"ts\">let { a, ...rest }: { a: string } = $props()</script>",
+            true,
+        ),
+    ] {
+        let source = format!("{script}\n<p></p>\n");
+        let analysis = analysed(&source);
+        let found: Vec<_> = analysis
+            .diagnostics
+            .iter()
+            .map(|diagnostic| {
+                assert_eq!(diagnostic.severity, Severity::Error);
+                assert_eq!(diagnostic.code, "svelte-unsupported-construct");
+                diagnostic.range.slice(&source)
+            })
+            .collect();
+        let reported = if complete { vec![] } else { vec!["$props()"] };
+        assert_eq!(found, reported, "{script}");
+        assert_eq!(analysis.surface.complete, complete, "{script}");
+        assert_eq!(
+            analysis.template_status,
+            TemplateStatus::Complete,
+            "{script}"
+        );
+    }
+}
+
+/// How many elements and blocks may be open at once.
+const NESTING_LIMIT: usize = 128;
+
+/// An opening, its close, and how many levels the two add.
+const NESTINGS: [(&str, &str, usize); 3] = [
+    ("<div>", "</div>", 1),
+    ("{#if ok}", "{/if}", 1),
+    ("<div>{#if ok}", "{/if}</div>", 2),
+];
+
+fn nested(open: &str, close: &str, times: usize) -> String {
+    format!(
+        "<script>let ok = true</script>\n{}x{}\n",
+        open.repeat(times),
+        close.repeat(times)
+    )
+}
+
+#[test]
+fn markup_is_read_to_the_nesting_limit_on_a_small_stack() {
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(|| {
+            for (open, close, levels) in NESTINGS {
+                let source = nested(open, close, NESTING_LIMIT / levels);
+                let analysis = analysed(&source);
+                assert!(
+                    analysis.diagnostics.is_empty(),
+                    "{open}: {:?}",
+                    analysis.diagnostics
+                );
+                assert_eq!(analysis.template_status, TemplateStatus::Complete, "{open}");
+                assert!(analysis.surface.complete, "{open}");
+                assert!(document(&source).complete, "{open}");
+            }
+        })
+        .expect("a thread")
+        .join()
+        .expect("the limit fits the stack");
+}
+
+#[test]
+fn markup_nested_too_deep_is_reported_and_leaves_the_result_incomplete() {
+    for (open, close, levels) in NESTINGS {
+        let source = nested(open, close, 20_000);
+        let first = source.find(open).expect("the markup");
+        let start = first + NESTING_LIMIT / levels * open.len();
+        let reported = if open.starts_with('<') { "<div>" } else { open };
+
+        let analysis = analysed(&source);
+        let found: Vec<_> = analysis
+            .diagnostics
+            .iter()
+            .map(|diagnostic| {
+                (
+                    diagnostic.severity,
+                    diagnostic.code.as_str(),
+                    diagnostic.range.start,
+                    diagnostic.range.slice(&source),
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [(Severity::Error, "nesting-too-deep", start, reported)]
+        );
+        assert_eq!(analysis.template_status, TemplateStatus::Partial, "{open}");
+        assert!(!analysis.surface.complete, "{open}");
+
+        let document = document(&source);
+        assert!(!document.complete, "{open}");
+        assert!(document.diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == "nesting-too-deep" && diagnostic.range.start == start
+        }));
+    }
 }
 
 #[test]
