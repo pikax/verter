@@ -742,6 +742,43 @@ fn a_synthesized_declaration_says_what_it_stands_for() {
     assert_eq!(form.stands_for(outside), None);
 }
 
+/// The declared props and events also stand in the attributes a component
+/// passes on and in its public props, each time as what declares them.
+#[test]
+fn every_copy_of_a_declaration_stands_for_the_same() {
+    let events = "defineEmits<{ save: [id: number] }>()";
+    for (props, root, copies) in [
+        ("defineProps<{ title: string }>()", "<p />", 3),
+        ("defineProps<{ title: string }>()", "<p /><p />", 2),
+        ("", "<p />", 3),
+    ] {
+        let source = format!("<script setup lang=\"ts\">\n{props}\n{events}\n</script>\n<template>{root}</template>\n");
+        let made = document("src/Panel.vue", &source);
+        let public = find(&made.text, "", "type __VerterPublicProps").start;
+        let told = |name: &str| -> Vec<_> {
+            let found = made.text[public..].match_indices(name);
+            let ranges = found.map(|(at, _)| ByteRange::new(public + at, public + at + name.len()));
+            ranges
+                .filter_map(|declared| match made.stands_for(declared)? {
+                    StandsFor::Construct { kind, range, .. } => Some((kind, range.slice(&source))),
+                    other => panic!("{source}: {name}: {other:?}"),
+                })
+                .collect()
+        };
+        assert_eq!(
+            told("save"),
+            vec![(ConstructKind::Emits, "save"); copies + 1],
+            "{source}"
+        );
+        let title = if props.is_empty() { 0 } else { copies };
+        assert_eq!(
+            told("title"),
+            vec![(ConstructKind::Props, "title"); title],
+            "{source}"
+        );
+    }
+}
+
 /// A surface no macro declares is the component's own, and a JavaScript
 /// document says the same as a TypeScript one.
 #[test]

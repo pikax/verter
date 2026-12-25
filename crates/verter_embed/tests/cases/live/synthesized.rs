@@ -135,6 +135,301 @@ fn a_use_of_each_part_of_a_component_leads_to_what_declares_it() {
     }
 }
 
+/// Every name each of `documents` declares, as TypeScript binds it.
+fn declared(documents: &[&VirtualDocument]) -> Vec<Vec<ByteRange>> {
+    let program = json!({
+        "options": { "allowJs": true, "jsx": "preserve", "noLib": true, "noResolve": true },
+        "roots": documents.iter().map(|d| &d.file_name).collect::<Vec<_>>(),
+        "documents": documents.iter().map(|d| (&d.file_name, &d.text)).collect::<Vec<_>>(),
+        "files": [],
+        "imports": [],
+        "declared": true,
+    });
+    let answer = check(&installed(), &program);
+    let declared = answer["declared"].as_array().expect("a list");
+    assert_eq!(
+        declared.len(),
+        documents.len(),
+        "an answer for each document"
+    );
+    let ranges = documents.iter().zip(declared).map(|(document, names)| {
+        let offsets = document.offsets();
+        let names = names.as_array().expect("a list").iter();
+        names
+            .map(|name| {
+                let number = |at: usize| name[at].as_u64().expect("a number") as usize;
+                let range = offsets.range_to_bytes(number(0)..number(1));
+                range.expect("a range of the document")
+            })
+            .collect()
+    });
+    ranges.collect()
+}
+
+/// Components that between them take the generator to every place where it
+/// writes a declaration. After each: what it declares beside the author's own
+/// text and the helpers that are the same in every document, and what every
+/// copy of that is told to stand for.
+///
+/// A place that says nothing answers `Unknown`, and one that says something
+/// else than its neighbour adds a line.
+const DECLARING: &[(&str, &str, &str)] = &[
+    ("Form.vue", FORM, ""),
+    (
+        "Runtime.vue",
+        r#"<script setup lang="ts">
+defineProps({ size: Number, 'data-mark': String })
+const emit = defineEmits({ save: (id: number) => id > 0 })
+</script>
+<template><p :id="String(size)" @click="emit('save', 1)">{{ dataMark }}</p></template>
+"#,
+        "",
+    ),
+    (
+        "Names.vue",
+        r#"<script setup>
+const props = defineProps(['size'])
+const emit = defineEmits(['save'])
+const local = 1
+</script>
+<template><p @click="emit('save')">{{ size }}{{ local }}</p></template>
+"#,
+        "",
+    ),
+    (
+        "Events.vue",
+        r#"<script setup lang="ts">
+defineEmits<{ (event: 'save', id: number): void; (event: 'close'): void }>()
+</script>
+<template><a href="/">x</a></template>
+"#,
+        "",
+    ),
+    (
+        "Defaults.vue",
+        r#"<script setup lang="ts">
+const { size, kind = 'a' } = withDefaults(defineProps<{ size?: number; kind?: string }>(), { size: 1 })
+defineEmits<{ save: [id: number] }>()
+</script>
+<template><p v-if="size">{{ kind }}</p><a v-else>x</a></template>
+"#,
+        "",
+    ),
+    (
+        "Models.vue",
+        r#"<script setup lang="ts">
+const name = 'late'
+const value = defineModel<string, 'trim'>()
+const [open, marks] = defineModel('open', { type: Boolean })
+const late = defineModel(name)
+defineExpose()
+</script>
+<template><input v-model.trim="value"><i>{{ open }}{{ marks }}{{ late }}</i></template>
+"#,
+        "",
+    ),
+    (
+        "Waits.vue",
+        r#"<script setup lang="ts">
+import { useAttrs, useTemplateRef } from 'vue'
+defineOptions({ name: 'Waits', inheritAttrs: false })
+const attrs = useAttrs()
+const box = useTemplateRef('box')
+const data = await Promise.resolve(1)
+defineExpose({ data })
+</script>
+<template><p ref="box" v-bind="attrs">{{ data }}</p></template>
+"#,
+        "",
+    ),
+    (
+        "Options.vue",
+        r#"<script lang="ts">
+import { defineComponent } from 'vue'
+export default defineComponent({ props: { size: Number }, emits: ['save'], data: () => ({ count: 1 }) })
+</script>
+<template><p @click="count++">{{ size }}</p></template>
+"#,
+        "",
+    ),
+    (
+        "Object.vue",
+        r#"<script>
+export const shared = 1
+export default { props: { size: Number } }
+</script>
+<template><p>{{ size }}</p></template>
+"#,
+        "",
+    ),
+    (
+        "Named.vue",
+        r#"<script lang="ts">
+const Named = { props: { size: Number } }
+export { Named as default }
+</script>
+<template><p>{{ size }}</p></template>
+"#,
+        "",
+    ),
+    (
+        "Classed.vue",
+        r#"<script lang="ts">
+export default class Classed { size = 1 }
+</script>
+<template><p>{{ size }}</p></template>
+"#,
+        "",
+    ),
+    (
+        "Passed.vue",
+        r#"<script lang="ts">
+export { default } from './Object.vue'
+</script>
+<template><p>x</p></template>
+"#,
+        "",
+    ),
+    (
+        "Both.vue",
+        r#"<script lang="ts">
+export interface Row { id: number }
+export default { inheritAttrs: true, props: { legacy: String } }
+</script>
+<script setup lang="ts">
+defineProps<{ row: Row }>()
+</script>
+<template><p>{{ row.id }}</p></template>
+"#,
+        "",
+    ),
+    (
+        "Bare.vue",
+        "<template><p>x</p></template>
+",
+        "",
+    ),
+    (
+        "Uses.vue",
+        r#"<script setup lang="ts">
+import { ref } from 'vue'
+import Child from './Child.vue'
+const rows = [{ id: 1 }]
+const shown = ref(true)
+const slot = 'late'
+const items = ref([])
+const child = ref()
+const vFocus = { mounted(el: HTMLElement) { el.focus() } }
+</script>
+<template>
+  <Child ref="child" v-model="shown" v-model:size.lazy="shown" :label="'a'" v-bind="{ id: 'b' }" @picked="(n) => n">
+    <template #default="{ text }">{{ text }}</template>
+    <template #[slot]="late">{{ late }}</template>
+  </Child>
+  <Child v-slot="alone">{{ alone }}</Child>
+  <component :is="shown ? Child : 'p'" @click="shown = !shown" />
+  <Missing :size="1" @done="shown = false" />
+  <Transition name="a" @enter="(el) => el"><p v-if="shown">x</p></Transition>
+  <ul><li v-for="(row, at) in rows" :key="row.id" ref="items" v-focus v-tip:top.now="row">{{ at }}</li></ul>
+  <input v-model="slot" @input="(event) => event" @keyup.enter="shown = $event.repeat">
+  <slot name="head" :rows /><slot :name="slot" v-bind="{ id: 1 }"><b>{{ shown }}</b></slot>
+</template>
+"#,
+        "",
+    ),
+    (
+        "Wraps.vue",
+        r#"<script setup lang="ts">
+import Child from './Child.vue'
+defineProps<{ title: string }>()
+defineEmits<{ save: [id: number] }>()
+</script>
+<template><Child :title /></template>
+"#,
+        "",
+    ),
+    (
+        "Panel.svelte",
+        r#"<script module lang="ts">
+export const shared = 1
+</script>
+<script lang="ts" generics="Item extends string">
+  import Card from './Card.svelte'
+  let { depth, pick, ...rest }: { depth: number; pick?: Item } = $props()
+  let open = $state(false)
+  export function focus() {}
+</script>
+{#snippet row(line: number, mark = $count)}{line}{mark}{/snippet}
+{#snippet plain()}x{/snippet}
+{#if depth}
+  {@const twice = $count * 2}{@const once = depth}{twice}{once}
+  <svelte:self depth={depth - 1} />
+{/if}
+<svelte:component this={Chosen} />
+<Field label={(copied) => copied} data-id="1" {...rest} />
+<Card bind:open onpicked={(n) => n}>{#snippet title(text = $count)}{text}{/snippet}</Card>
+<p onclick={(event) => event} class:open style:color={depth}>{#snippet inner()}y{/snippet}{@render inner()}</p>
+{#each rows as { id }, at (id)}{id}{at}{:else}none{/each}
+{#await load}wait{:then value}{value}{:catch problem}{problem}{/await}
+{#key depth}<svelte:element this={depth ? 'p' : 'a'} bind:clientWidth={width} />{/key}
+"#,
+        "",
+    ),
+    (
+        "Legacy.svelte",
+        r#"<script>
+  import { createEventDispatcher } from 'svelte'
+  import Card from './Card.svelte'
+  export let size = 1
+  const dispatch = createEventDispatcher()
+  $: double = size * 2
+</script>
+<svelte:window on:keydown={press} bind:innerWidth={width} />
+<Card let:entry={shown} let:at on:close={() => dispatch('close', 1)} on:open>{shown}{at}</Card>
+<input bind:value={size} bind:this={field} use:tip={double} transition:fade|local={{ duration: 1 }} on:input|once={(event) => event} class:big={size > 1} style:--gap="1px">
+{#each rows as row (row.id)}<p animate:flip={{ delay: 1 }}>{row}</p>{/each}
+<slot name="cell" item={size} />
+"#,
+        "",
+    ),
+];
+
+#[test]
+fn every_place_that_writes_a_declaration_says_what_it_stands_for() {
+    let made: Vec<_> = DECLARING
+        .iter()
+        .map(|(name, source, _)| {
+            let made = virtual_document(&ComponentInput::new(&format!("/{name}"), source));
+            let made = made.expect("a component");
+            assert!(made.complete, "{name}: {:?}", made.diagnostics);
+            made
+        })
+        .collect();
+    let documents: Vec<_> = made.iter().collect();
+    let mut wrong = String::new();
+    for ((document, names), (name, source, expected)) in
+        made.iter().zip(declared(&documents)).zip(DECLARING)
+    {
+        let lines: BTreeSet<String> = names
+            .into_iter()
+            .filter(|declared| document.to_original(*declared).is_none())
+            .filter(|declared| document.stands_for(*declared) != Some(StandsFor::Helper))
+            .map(|declared| {
+                let written = declared.slice(&document.text);
+                format!("{written}: {}", told(document, source, declared))
+            })
+            .collect();
+        let expected: BTreeSet<String> = expected.trim().lines().map(|l| l.trim().into()).collect();
+        for line in lines.difference(&expected) {
+            wrong += &format!("{name} also has {line}\n");
+        }
+        for line in expected.difference(&lines) {
+            wrong += &format!("{name} is without {line}\n");
+        }
+    }
+    assert!(wrong.is_empty(), "\n{wrong}");
+}
+
 /// How many declarations there are of each kind.
 #[derive(Default)]
 struct Census {
@@ -293,30 +588,11 @@ fn inventoried(half: fn(&[PathBuf]) -> &[PathBuf]) {
         })
         .collect();
 
-    let documents = examples.iter().map(|(d, _)| (&d.file_name, &d.text));
-    let program = json!({
-        "options": { "allowJs": true, "jsx": "preserve", "noLib": true, "noResolve": true },
-        "roots": examples.iter().map(|(d, _)| &d.file_name).collect::<Vec<_>>(),
-        "documents": documents.collect::<Vec<_>>(),
-        "files": [],
-        "imports": [],
-        "declared": true,
-    });
-    let answer = check(&installed(), &program);
-    let declared = answer["declared"].as_array().expect("a list");
-    assert_eq!(
-        declared.len(),
-        examples.len(),
-        "an answer for each document"
-    );
-
     let mut census = Census::default();
-    for ((document, source), names) in examples.iter().zip(declared) {
-        let offsets = document.offsets();
-        for name in names.as_array().expect("a list") {
-            let number = |at: usize| name[at].as_u64().expect("a number") as usize;
-            let range = offsets.range_to_bytes(number(0)..number(1));
-            census.count(document, source, range.expect("a range of the document"));
+    let documents: Vec<_> = examples.iter().map(|(document, _)| document).collect();
+    for ((document, source), names) in examples.iter().zip(declared(&documents)) {
+        for name in names {
+            census.count(document, source, name);
         }
     }
     let counts = census.known();
