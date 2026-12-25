@@ -146,7 +146,7 @@ fn every_declaration_in_the_second_half_of_the_examples_is_accounted_for() {
 }
 
 /// Asks what each declaration stands for in the documents of the examples
-/// `half` chooses, which hold every kind there is.
+/// `half` chooses. Each half holds most kinds there are.
 ///
 /// TypeScript finds the declarations when it binds the documents, so the types
 /// of Vue and of the browser are not needed: a name leads to one of these,
@@ -220,23 +220,23 @@ fn accounted_for(half: fn(&[PathBuf]) -> &[PathBuf]) {
         }
     }
     assert!(unknown.is_empty(), "nothing is known of {unknown:#?}");
-    let kinds: Vec<&str> = counts.keys().map(String::as_str).collect();
-    assert_eq!(
-        kinds,
-        [
-            "Component",
-            "ComponentUse",
-            "Emits",
-            "Exposed",
-            "GenericParameter",
-            "Helper",
-            "Model",
-            "Props",
-            "ScriptBinding",
-            "Slots",
-            "TemplateRef",
-            "written",
-        ],
-        "{counts:#?}"
-    );
+    for kind in [
+        "Component",
+        "ComponentUse",
+        "Element",
+        "Emits",
+        "EventHandler",
+        "Exposed",
+        "GenericParameter",
+        "Helper",
+        "Model",
+        "Props",
+        "ScriptBinding",
+        "Slots",
+        "TemplateExpression",
+        "TemplateRef",
+        "written",
+    ] {
+        assert!(counts.contains_key(kind), "no {kind} in {counts:#?}");
+    }
 }
