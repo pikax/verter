@@ -2138,7 +2138,12 @@ fn module_layout(
             if let Some(exposed) = &exposed {
                 if let Some(at) = exposed.bind_at {
                     let mut binding = GeneratedText::marked();
-                    binding.push_for(&format!("const {EXPOSED_BINDING} = "), StandsFor::Unknown);
+                    binding.push_for(
+                        &format!("const {EXPOSED_BINDING} = "),
+                        public.expose.call.map_or(StandsFor::Unknown, |call| {
+                            construct(ConstructKind::Exposed, call)
+                        }),
+                    );
                     ops.push(LayoutOp::Insert { at, text: binding });
                 }
                 ops.push(delete(exposed.callee).into());
