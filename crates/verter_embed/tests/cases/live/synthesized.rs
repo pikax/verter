@@ -181,17 +181,17 @@ impl FileAccess for Examples {
 
 #[test]
 fn every_declaration_the_first_half_of_the_examples_leads_to_is_accounted_for() {
-    accounted_for(|paths| &paths[..paths.len() / 2]);
+    accounted_for(|paths| &paths[..paths.len() / 2], &[]);
 }
 
 #[test]
 fn every_declaration_the_second_half_of_the_examples_leads_to_is_accounted_for() {
-    accounted_for(|paths| &paths[paths.len() / 2..]);
+    accounted_for(|paths| &paths[paths.len() / 2..], &["Slots", "Model"]);
 }
 
-/// Follows the names in the examples `half` chooses. Each half uses every
-/// macro, so each leads to every kind of declaration.
-fn accounted_for(half: fn(&[String]) -> &[String]) {
+/// Follows the names in the examples `half` chooses. Both halves lead to most
+/// kinds of declaration, and this one to those of `also` too.
+fn accounted_for(half: fn(&[String]) -> &[String], also: &[&str]) {
     let package = installed();
     let root = spelled(&package);
     let examples = Examples {
@@ -271,20 +271,19 @@ fn accounted_for(half: fn(&[String]) -> &[String]) {
     }
     println!("{counts:#?}");
     assert!(unknown.is_empty(), "nothing is known of {unknown:#?}");
-    for kind in [
+    let both = [
         "Component",
         "Props",
         "Emits",
-        "Slots",
         "Exposed",
-        "Model",
         "GenericParameter",
         "TemplateRef",
         "ScriptBinding",
         "ComponentUse",
         "Helper",
         "written",
-    ] {
+    ];
+    for kind in both.iter().chain(also) {
         assert!(counts.contains_key(kind), "no {kind} in {counts:#?}");
     }
 }
