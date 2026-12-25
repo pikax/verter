@@ -75,7 +75,8 @@ function follow(names) {
     const visit = (node) => {
       if (ts.isIdentifier(node)) {
         let symbol = checker.getSymbolAtLocation(node);
-        if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+        if (symbol && symbol.flags & ts.SymbolFlags.Alias)
+          symbol = checker.getAliasedSymbol(symbol);
         for (const declaration of symbol?.declarations ?? []) {
           if (ts.isSourceFile(declaration)) continue;
           const target = declaration.getSourceFile();
