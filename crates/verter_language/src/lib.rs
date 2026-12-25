@@ -69,5 +69,5 @@ pub use parse_identity::{
 };
 pub use registry::{
     CarrierExtensionError, GatedCandidate, LanguageRegistry, LanguageRow, RowClassification,
-    StaticClassification, SVELTE_RUNE_MODULE_LANGUAGE_ID,
+    StaticClassification, SVELTE_RUNE_MODULE_LANGUAGE_ID, SVELTE_SUFFIX, VUE_SUFFIX,
 };
