@@ -56,6 +56,22 @@ impl ProjectPaths {
         canonical_id.strip_prefix(RELATIVE_BASE)?.strip_prefix('/')
     }
 
+    /// The canonical id of `path`, a path the caller spelled like the
+    /// component's own. `None` when it is spelled the other way or names no
+    /// file of the project.
+    pub(crate) fn internal(&self, path: &str) -> Option<String> {
+        let path = &*without_verbatim_prefix(path);
+        let base = if self.relative { RELATIVE_BASE } else { "" };
+        (is_absolute(path) != self.relative)
+            .then(|| canonical(path, base).ok())
+            .flatten()
+    }
+
+    /// Whether paths are relative to the project rather than absolute.
+    pub(crate) fn is_relative(&self) -> bool {
+        self.relative
+    }
+
     /// The directories holding the component, nearest first, up to the root.
     pub(crate) fn directories(&self) -> impl Iterator<Item = &str> {
         std::iter::successors(parent(&self.file), |dir| parent(dir))

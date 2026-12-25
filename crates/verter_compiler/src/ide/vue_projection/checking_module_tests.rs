@@ -365,7 +365,7 @@ fn assert_expression_pieces_at_source(module: &CheckingModule, source: &str, exp
     assert_maps_verbatim(module, source, expression);
 }
 
-fn artifact(source: &str) -> FrameworkParseArtifact {
+pub(super) fn artifact(source: &str) -> FrameworkParseArtifact {
     let language = verter_language::FileLanguage::vue();
     let sources = RegisteredSourceAuthority::new().expect("source authority");
     let snapshot = sources

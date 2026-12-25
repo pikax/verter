@@ -3,6 +3,7 @@
 //! Vue IDE routing stays on [`super::script`] until atomic activation.
 
 pub mod attribute_operations;
+pub mod authored_roles;
 pub mod binder_capture;
 pub mod binding_views;
 pub mod component_resolution;
@@ -48,6 +49,8 @@ pub mod style_vbind;
 
 #[cfg(test)]
 mod attribute_operations_tests;
+#[cfg(test)]
+mod authored_roles_tests;
 #[cfg(test)]
 mod binder_capture_tests;
 #[cfg(test)]

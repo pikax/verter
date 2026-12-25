@@ -25,8 +25,8 @@ use verter_compiler::diagnostics::CompilerErrorCode;
 use verter_compiler::framework_common::projection_plan::origin::ObservationRole;
 use verter_compiler::framework_common::registered_carrier_projection::project_registered_accepted;
 use verter_compiler::framework_common::vue_projection_backend::{
-    compose_checking_module, CheckingDialect, CheckingModule, CheckingModuleInput,
-    CheckingModuleRefusal, ExternalLegality, SetupProjectionRefusal,
+    compose_checking_module, AuthoredRoles, CheckingDialect, CheckingModule, CheckingModuleInput,
+    CheckingModuleRefusal, ExternalLegality, SetupProjectionRefusal, VueProjectionBackend,
 };
 use verter_compiler::framework_common::FrameworkParseArtifact;
 use verter_identity::encoding::CanonicalEncoder;
@@ -289,6 +289,17 @@ pub(crate) enum CompositionFailure {
 pub(crate) struct Composition {
     pub(crate) module: Result<CheckingModule, CompositionFailure>,
     pub(crate) parse_diagnostics: Vec<MapperDiagnostic>,
+    /// The parse the module was composed from; `None` when nothing parsed.
+    pub(crate) artifact: Option<FrameworkParseArtifact>,
+}
+
+/// One carrier composed on its own, with no project behind it.
+#[derive(Debug, Clone)]
+pub struct StandaloneTransform {
+    pub result: MapperTransformResult,
+    /// What the authored ranges the module maps back to are for. Empty when
+    /// the carrier did not parse.
+    pub roles: AuthoredRoles,
 }
 
 impl From<CompositionFailure> for Composition {
@@ -296,6 +307,7 @@ impl From<CompositionFailure> for Composition {
         Self {
             module: Err(failure),
             parse_diagnostics: Vec::new(),
+            artifact: None,
         }
     }
 }
@@ -377,12 +389,10 @@ impl ContentMapperProjectionAdapter {
             .cloned()
             .ok_or_else(|| MapperError::UnknownProject(handle.clone()))?;
         let canonical = canonicalize_path(file_name);
-        let source_len = content.len() as u32;
         // A carrier of another framework is refused before it is parsed: the
         // descriptor, not its extension, says which files this adapter owns.
         if !self.owns(&canonical) {
-            let refused = not_a_carrier(&canonical, CheckingDialect::Ts, source_len);
-            return Ok(self.withheld(&canonical, vec![refused]));
+            return Ok(self.refuse_foreign(&canonical, content));
         }
         if let Some(cached) = self.cache.get(
             handle,
@@ -394,93 +404,12 @@ impl ContentMapperProjectionAdapter {
         }
         #[cfg(any(test, feature = "test-util"))]
         self.compositions.fetch_add(1, Ordering::Relaxed);
-        let composed = catch_unwind(AssertUnwindSafe(|| {
-            (self.compose)(
-                &self.grammars,
-                &canonical,
-                content,
-                &settings.custom_elements,
-                settings.declarations,
-            )
-        }));
-        let (module, mut diagnostics) = match composed {
-            Ok(Composition {
-                module: Ok(module),
-                parse_diagnostics,
-            }) => (module, parse_diagnostics),
-            Ok(Composition {
-                module: Err(failure),
-                mut parse_diagnostics,
-            }) => {
-                // A refusal the carrier parser already reported under the
-                // same code is that one fact again (a `<script>` and
-                // `<script setup>` language conflict): it is not reported
-                // twice.
-                for refused in failure_diagnostics(failure, source_len) {
-                    if refused.code == MapperDiagnosticCode::ScriptLangConflict
-                        && parse_diagnostics
-                            .iter()
-                            .any(|parsed| parsed.code == refused.code)
-                    {
-                        continue;
-                    }
-                    parse_diagnostics.push(refused);
-                }
-                return Ok(self.withheld(&canonical, parse_diagnostics));
-            }
-            Err(payload) => {
-                let diagnostic = MapperDiagnostic {
-                    start: 0,
-                    end: source_len,
-                    code: MapperDiagnosticCode::ProjectionInternal,
-                    message: format!(
-                        "the projection of this carrier failed: {}",
-                        panic_message(payload.as_ref())
-                    ),
-                };
-                return Ok(self.withheld(&canonical, vec![diagnostic]));
-            }
-        };
-        let Some(virtual_file) = self.virtual_file(&canonical, module.dialect) else {
-            diagnostics.push(not_a_carrier(&canonical, module.dialect, source_len));
-            return Ok(self.withheld(&canonical, diagnostics));
-        };
-        // Recovery's syntax errors, after the carrier's own parse errors; a
-        // range the carrier parser already reported is not reported twice.
-        for recovered in module.recovery.syntax_diagnostics() {
-            if diagnostics.iter().any(|reported| {
-                !reported.code.is_warning()
-                    && (reported.start, reported.end) == (recovered.start, recovered.end)
-            }) {
-                continue;
-            }
-            diagnostics.push(MapperDiagnostic {
-                start: recovered.start,
-                end: recovered.end,
-                code: MapperDiagnosticCode::Syntax,
-                message: recovered.message.clone(),
-            });
-        }
-        let plane = ContentMapper::project(
-            source_unit_id(&canonical, CHECKING_UNIT_ROLE),
-            &ContentId::from_content_bytes(content.as_bytes()),
-            module.emission.mapping().clone(),
+        let (result, _) = self.lower(
+            &canonical,
+            content,
+            &settings.custom_elements,
+            settings.declarations,
         );
-        let result = MapperTransformResult {
-            virtual_file: Arc::from(virtual_file),
-            dialect: module.dialect,
-            text: Arc::from(module.checking_text()),
-            mappings: lower_wire_mappings(&module),
-            // A warning is advice on a fully composed module; only an error
-            // keeps the result from warming the complete cache.
-            complete: module.is_complete()
-                && diagnostics
-                    .iter()
-                    .all(|diagnostic| diagnostic.code.is_warning()),
-            diagnostics,
-            module: Some(Arc::new(module)),
-            plane: Some(Arc::new(plane)),
-        };
         if result.complete {
             let read_set = ProjectionReadSet {
                 carrier: Arc::from(canonical),
@@ -503,6 +432,135 @@ impl ContentMapperProjectionAdapter {
             }
         }
         Ok(result)
+    }
+
+    /// Compose and lower one carrier outside any project: nothing is cached
+    /// and no setting outlives the call. Refusals and panics are diagnostics,
+    /// as in [`Self::transform`].
+    #[must_use]
+    pub fn transform_standalone(
+        &self,
+        file_name: &str,
+        content: &str,
+        custom_elements: &[String],
+    ) -> StandaloneTransform {
+        let canonical = canonicalize_path(file_name);
+        let (result, artifact) = if self.owns(&canonical) {
+            self.lower(&canonical, content, custom_elements, false)
+        } else {
+            (self.refuse_foreign(&canonical, content), None)
+        };
+        let roles = artifact
+            .and_then(|artifact| VueProjectionBackend.authored_roles(content, &artifact).ok())
+            .unwrap_or_default();
+        StandaloneTransform { result, roles }
+    }
+
+    fn refuse_foreign(&self, canonical: &str, content: &str) -> MapperTransformResult {
+        let refused = not_a_carrier(canonical, CheckingDialect::Ts, content.len() as u32);
+        self.withheld(canonical, vec![refused])
+    }
+
+    /// Compose one owned carrier and lower its module, with the parse it was
+    /// composed from.
+    fn lower(
+        &self,
+        canonical: &str,
+        content: &str,
+        custom_elements: &[String],
+        declarations: bool,
+    ) -> (MapperTransformResult, Option<FrameworkParseArtifact>) {
+        let source_len = content.len() as u32;
+        let composed = catch_unwind(AssertUnwindSafe(|| {
+            (self.compose)(
+                &self.grammars,
+                canonical,
+                content,
+                custom_elements,
+                declarations,
+            )
+        }));
+        let (module, mut diagnostics, artifact) = match composed {
+            Ok(Composition {
+                module: Ok(module),
+                parse_diagnostics,
+                artifact,
+            }) => (module, parse_diagnostics, artifact),
+            Ok(Composition {
+                module: Err(failure),
+                mut parse_diagnostics,
+                artifact,
+            }) => {
+                // A refusal the carrier parser already reported under the
+                // same code is that one fact again (a `<script>` and
+                // `<script setup>` language conflict): it is not reported
+                // twice.
+                for refused in failure_diagnostics(failure, source_len) {
+                    if refused.code == MapperDiagnosticCode::ScriptLangConflict
+                        && parse_diagnostics
+                            .iter()
+                            .any(|parsed| parsed.code == refused.code)
+                    {
+                        continue;
+                    }
+                    parse_diagnostics.push(refused);
+                }
+                return (self.withheld(canonical, parse_diagnostics), artifact);
+            }
+            Err(payload) => {
+                let diagnostic = MapperDiagnostic {
+                    start: 0,
+                    end: source_len,
+                    code: MapperDiagnosticCode::ProjectionInternal,
+                    message: format!(
+                        "the projection of this carrier failed: {}",
+                        panic_message(payload.as_ref())
+                    ),
+                };
+                return (self.withheld(canonical, vec![diagnostic]), None);
+            }
+        };
+        let Some(virtual_file) = self.virtual_file(canonical, module.dialect) else {
+            diagnostics.push(not_a_carrier(canonical, module.dialect, source_len));
+            return (self.withheld(canonical, diagnostics), artifact);
+        };
+        // Recovery's syntax errors, after the carrier's own parse errors; a
+        // range the carrier parser already reported is not reported twice.
+        for recovered in module.recovery.syntax_diagnostics() {
+            if diagnostics.iter().any(|reported| {
+                !reported.code.is_warning()
+                    && (reported.start, reported.end) == (recovered.start, recovered.end)
+            }) {
+                continue;
+            }
+            diagnostics.push(MapperDiagnostic {
+                start: recovered.start,
+                end: recovered.end,
+                code: MapperDiagnosticCode::Syntax,
+                message: recovered.message.clone(),
+            });
+        }
+        let plane = ContentMapper::project(
+            source_unit_id(canonical, CHECKING_UNIT_ROLE),
+            &ContentId::from_content_bytes(content.as_bytes()),
+            module.emission.mapping().clone(),
+        );
+        let result = MapperTransformResult {
+            virtual_file: Arc::from(virtual_file),
+            dialect: module.dialect,
+            text: Arc::from(module.checking_text()),
+            mappings: lower_wire_mappings(&module),
+            // A warning is advice on a fully composed module; only an error
+            // keeps the result from warming the complete cache.
+            complete: module.is_complete()
+                && diagnostics
+                    .iter()
+                    .all(|diagnostic| diagnostic.code.is_warning()),
+            diagnostics,
+            module: Some(Arc::new(module)),
+            plane: Some(Arc::new(plane)),
+        };
+        (result, artifact)
     }
 
     /// Drop every result and setting of the project.
@@ -668,6 +726,7 @@ pub(crate) fn compose_carrier(
     Composition {
         module,
         parse_diagnostics,
+        artifact: Some(artifact),
     }
 }
 

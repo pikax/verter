@@ -3,11 +3,11 @@
 use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
-use verter_compiler::code_transform::{MappingSpan, ProjectedClass};
+use verter_compiler::code_transform::MappingSpan;
 use verter_compiler::framework_common::vue_projection_backend::{ObligationFamily, UseHost};
 use verter_identity::encoding::CanonicalEncoder;
 
-use crate::content_mapper::{CarrierAnswer, ContentMapper, Refusal};
+use crate::content_mapper::CarrierAnswer;
 use crate::framework::descriptor::classify_carrier_companion;
 use crate::sfc_projection_mapper::MapperTransformResult;
 
@@ -251,7 +251,7 @@ fn locate(
         result?
             .plane
             .as_ref()
-            .map(|plane| authored_answer(plane, MappingSpan { start, end }))
+            .map(|plane| plane.to_authored(MappingSpan { start, end }))
     }) {
         Some(CarrierAnswer::Point(at)) => DiagnosticAnchor::Authored { start: at, end: at },
         Some(CarrierAnswer::Span(span)) => DiagnosticAnchor::Authored {
@@ -322,56 +322,4 @@ fn rewrite_companion_paths(message: &str, lookup: &dyn TransformLookup) -> Strin
     }
     unquoted(rest, &mut out, lookup);
     out
-}
-
-/// The carrier answer for a diagnostic's checking span. Scaffolding the span
-/// covers has no authored position of its own, so the diagnostic is reported
-/// from where its first authored region maps to where its last one ends, as
-/// vue-tsc maps a diagnostic's start and end: `__VerterCtx.msg` lands on
-/// `msg`, and `__VerterCtx.a + __VerterCtx.b` on `a + b`. Part of a
-/// rewritten region answers for the whole region, its only correspondence.
-/// A span of scaffolding alone keeps the plane's refusal.
-fn authored_answer(plane: &ContentMapper, span: MappingSpan) -> CarrierAnswer {
-    let refused = plane.to_carrier(span);
-    if refused != CarrierAnswer::Refused(Refusal::NoCarrierPreimage) {
-        return refused;
-    }
-    let product = plane.product();
-    let mut first = None;
-    let mut last = None;
-    let mut at = span.start;
-    while at < span.end {
-        let Some(region) = product.projected_at(at) else {
-            break;
-        };
-        let end = region.generated.end.min(span.end);
-        if region.class != ProjectedClass::Synthesized {
-            let piece = (MappingSpan { start: at, end }, region.generated);
-            first = first.or(Some(piece));
-            last = Some(piece);
-        }
-        at = end;
-    }
-    let bounds = |(piece, whole): (MappingSpan, MappingSpan)| {
-        let answer = match plane.to_carrier(piece) {
-            CarrierAnswer::Refused(_) => plane.to_carrier(whole),
-            answer => answer,
-        };
-        match answer {
-            CarrierAnswer::Point(point) => Some((point, point)),
-            CarrierAnswer::Span(authored) => Some((authored.start, authored.end)),
-            CarrierAnswer::Refused(_) => None,
-        }
-    };
-    let (Some((start, first_end)), Some((_, last_end))) =
-        (first.and_then(bounds), last.and_then(bounds))
-    else {
-        return refused;
-    };
-    let end = first_end.max(last_end);
-    if end == start {
-        CarrierAnswer::Point(start)
-    } else {
-        CarrierAnswer::Span(MappingSpan { start, end })
-    }
 }

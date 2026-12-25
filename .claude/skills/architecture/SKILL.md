@@ -123,6 +123,7 @@ The Rust library other programs depend on (`docs/embedding.md`, example in `exam
 
 - One call opens one small `VerterHost` (`session.rs`) over a `MemoryWorkspace` whose misses go to the caller's `FileAccess` through `verter_workspace::SuppliedFiles`, which memoises and records every path asked. Nothing is shared between calls.
 - Facts come from the shared owners: script facts from `VerterHost::get_analysis`, the surface from component-meta, template identifiers from the compiler's template inventory (`compile/template_identifiers.rs`), usages from the analysed template. `VerterHost::own_template_analysis` and `script_syntax_errors` serve a component whose template or script does not fully parse.
+- Virtual code (`virtual_code.rs`) is the checking module of `ContentMapperProjectionAdapter::transform_standalone`, the one the LSP checks, and the mapping is its `ContentMapper`; `AuthoredRoles` in the compiler says what construct each range is written in. `virtual_project.rs` follows imports with `MemoryWorkspace::resolve_import` and `modules_named_by`, and never reads a file itself.
 - A gap in what it reports is fixed in the owner, never in this crate. Its model types are framework-neutral, `#[non_exhaustive]`, and carry byte ranges into the original file.
 - `the_embedding_library_reaches_no_other_adapter` keeps the LSP, MCP, NAPI and WASM crates out of its dependency tree.
 

@@ -453,11 +453,12 @@ impl crate::traits::WorkspaceRead for MemoryWorkspace {
     }
 
     fn realpath(&self, canonical_id: &str) -> Option<String> {
-        if self.file_exists(canonical_id) {
-            Some(canonical_id.to_string())
-        } else {
-            None
+        if self.engine.overlay.read().has_overlay(canonical_id)
+            || self.engine.snapshot.read().contains(canonical_id)
+        {
+            return Some(canonical_id.to_string());
         }
+        self.supplied.as_ref()?.real_path(canonical_id)
     }
 
     fn read_package_manifest(&self, canonical_id: &str) -> Option<crate::types::PackageManifest> {

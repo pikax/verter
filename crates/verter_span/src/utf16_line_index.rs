@@ -183,6 +183,25 @@ impl Utf16LineIndex {
         Ok(self.text.len())
     }
 
+    /// Convert a BYTE offset into the content to a UTF-16 code-unit offset, the
+    /// inverse of [`Self::byte_for_utf16`]. `None` for an offset past the end or
+    /// inside a character: it names no position, and no neighbour stands in for
+    /// it.
+    pub fn utf16_for_byte(&self, offset: usize) -> Option<u32> {
+        if !self.text.is_char_boundary(offset) {
+            return None;
+        }
+        let after = self
+            .line_starts
+            .partition_point(|line| line.byte as usize <= offset);
+        let line = self.line_starts.get(after.checked_sub(1)?)?;
+        let units: usize = self.text[line.byte as usize..offset]
+            .chars()
+            .map(char::len_utf16)
+            .sum();
+        Some(line.u16 + units as u32)
+    }
+
     /// The index of the line containing `offset` (0-based into `line_starts`).
     /// A past-end offset resolves to the LAST line (the scalar's clamp), so a
     /// binary search for the greatest line start `<= offset` is correct for every

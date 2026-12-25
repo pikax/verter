@@ -1,0 +1,360 @@
+//! Everything an external TypeScript program needs to check components.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
+
+use verter_language::{LanguageRegistry, ScriptSourceType, StaticClassification};
+use verter_parser::oxc_parse::StackUnavailable;
+use verter_parser::utils::oxc::script::route_inventory::{modules_named_by, NamedModules};
+use verter_session_query::resolution::{
+    join_paths, ResolutionContext, ResolvePhase, ResolveRequestKind,
+};
+use verter_workspace::{MemoryWorkspace, WorkspaceRead};
+
+use crate::input::{AnalyzeError, ComponentInput, FileAccess, RequestedFile};
+use crate::paths::{parent, ProjectPaths};
+use crate::session::{internal, ProjectFiles};
+use crate::virtual_code::{Generator, VirtualDocument};
+
+/// The TypeScript versions virtual documents are written for, as an npm version
+/// range that takes in prereleases. Another version may reject or misread them.
+pub const SUPPORTED_TYPESCRIPT: &str = ">=5.4.5 <7.2.0";
+
+/// A compiler option virtual documents need.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct CompilerOption {
+    /// The option's name in `tsconfig.json`.
+    pub name: &'static str,
+    pub value: OptionValue,
+}
+
+/// The value of a [`CompilerOption`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum OptionValue {
+    Bool(bool),
+    /// A list that has to hold these, or later versions of them.
+    Includes(&'static [&'static str]),
+}
+
+/// The options a TypeScript program over virtual documents has to set. Every
+/// other option, `strict` included, is the project's own choice.
+///
+/// - `noEmit`: the documents exist to be checked. Their JavaScript is not the
+///   component's.
+/// - `allowJs`: a component whose script names no language is a JavaScript
+///   document. Its errors are reported when `checkJs` is set too.
+/// - `lib`: the types of elements and events, and the built-in types Vue's own
+///   declarations use. TypeScript's default has them for a `target` of ES2015
+///   or later.
+pub const REQUIRED_COMPILER_OPTIONS: &[CompilerOption] = &[
+    CompilerOption {
+        name: "noEmit",
+        value: OptionValue::Bool(true),
+    },
+    CompilerOption {
+        name: "allowJs",
+        value: OptionValue::Bool(true),
+    },
+    CompilerOption {
+        name: "lib",
+        value: OptionValue::Includes(&["ES2015", "DOM"]),
+    },
+];
+
+/// What a TypeScript program over some components is built from.
+///
+/// Together, `documents` and `files` are every source file of the program
+/// except TypeScript's own `lib.*.d.ts`, and `imports` says which of them each
+/// import names. A host that answers from these three needs no file system.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct VirtualProject {
+    /// The virtual document of every component given, and of every component
+    /// they reach by imports, in path order.
+    pub documents: Vec<VirtualDocument>,
+    /// The other files of the program, in path order: the modules given, and
+    /// the declaration files and modules reached by imports, Vue's own among
+    /// them.
+    pub files: Vec<ProjectFile>,
+    /// What every import in `documents` and `files` names, by importer and then
+    /// in the order the importer writes them.
+    pub imports: Vec<ResolvedImport>,
+    /// Every path asked of [`FileAccess`], in path order.
+    pub requested_files: Vec<RequestedFile>,
+}
+
+/// A file of the program that is not a virtual document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ProjectFile {
+    pub path: String,
+    pub text: Arc<str>,
+}
+
+/// One module name, and the file it stands for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ResolvedImport {
+    /// The importing file's name in the program: a
+    /// [`VirtualDocument::file_name`] or a [`ProjectFile::path`].
+    pub importer: String,
+    pub kind: ImportKind,
+    /// The name as written.
+    pub specifier: String,
+    /// The name of the file in the program, or `None` when none was found.
+    pub target: Option<ImportTarget>,
+}
+
+/// How a file names another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum ImportKind {
+    /// An import or re-export of any form, or a module augmentation.
+    Module,
+    /// A `/// <reference types="…" />`.
+    TypeReference,
+}
+
+/// The file an import names.
+///
+/// A package without types is named by its JavaScript file, which TypeScript
+/// does not read and [`VirtualProject::files`] does not hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ImportTarget {
+    /// The file's name in the program. For a component this is its virtual
+    /// file.
+    pub file_name: String,
+    /// The file as the project knows it: `file_name`, or the component.
+    pub path: String,
+    /// Whether the file belongs to an installed package.
+    pub package: bool,
+}
+
+/// Collect what an external TypeScript program over `inputs` needs.
+///
+/// An input is a component, or a TypeScript or JavaScript module that uses
+/// some. Imports are followed from the inputs, through components, modules and
+/// declaration files, and resolved the way TypeScript resolves them with the
+/// `tsconfig.json` nearest to each input. Whatever is needed besides the inputs
+/// is read through `files`, each path at most once; an input is never asked
+/// for.
+///
+/// # Errors
+///
+/// When one of the inputs cannot be read at all, is given twice, or is spelled
+/// absolute while another is relative; see [`AnalyzeError`].
+pub fn virtual_project(
+    inputs: &[ComponentInput<'_>],
+    files: impl FileAccess + 'static,
+) -> Result<VirtualProject, AnalyzeError> {
+    let generator = Generator::new();
+    let mut roots = Vec::new();
+    let mut given = BTreeMap::new();
+    for input in inputs {
+        let paths = ProjectPaths::new(input.path, input.root)?;
+        let source: Arc<str> = input.text()?.into();
+        if !generator.accepts(&paths.file) && !is_script(&paths.file) {
+            return Err(input.unsupported());
+        }
+        let first = roots.first().unwrap_or(&paths);
+        if first.is_relative() != paths.is_relative() {
+            return Err(AnalyzeError::InvalidPath {
+                path: input.path.to_owned(),
+                reason: "the files must all be absolute or all be relative",
+            });
+        }
+        if given.insert(paths.file.clone(), source).is_some() {
+            return Err(AnalyzeError::InvalidPath {
+                path: input.path.to_owned(),
+                reason: "the file is given twice",
+            });
+        }
+        roots.push(paths);
+    }
+    let mut walk = Walk {
+        generator,
+        paths: match roots.first() {
+            Some(first) => first.clone(),
+            None => return Ok(VirtualProject::default()),
+        },
+        documents: BTreeMap::new(),
+        files: BTreeMap::new(),
+        imports: Vec::new(),
+    };
+    let supplied = ProjectFiles::new(Arc::new(files), &walk.paths, given.clone());
+    for root in &roots {
+        let workspace = supplied.workspace(root, &given[&root.file]);
+        walk.follow(&workspace, &root.file)?;
+    }
+    let mut project = VirtualProject {
+        documents: walk.documents.into_values().map(|(d, _)| d).collect(),
+        files: walk.files.into_values().collect(),
+        imports: walk.imports,
+        requested_files: supplied.requested(),
+    };
+    // Stable, so each importer's names stay in the order it writes them.
+    project.imports.sort_by(|a, b| a.importer.cmp(&b.importer));
+    Ok(project)
+}
+
+/// Follows imports from one input after another, visiting each file once.
+struct Walk {
+    generator: Generator,
+    /// Spells every path of the project; the inputs agree on the spelling.
+    paths: ProjectPaths,
+    /// By canonical id, each with whether its own imports were followed: an
+    /// import needs the name of a component's document before that is visited.
+    documents: BTreeMap<String, (VirtualDocument, bool)>,
+    /// By canonical id.
+    files: BTreeMap<String, ProjectFile>,
+    imports: Vec<ResolvedImport>,
+}
+
+impl Walk {
+    fn follow(&mut self, workspace: &MemoryWorkspace, root: &str) -> Result<(), AnalyzeError> {
+        let mut pending = VecDeque::from([root.to_owned()]);
+        while let Some(id) = pending.pop_front() {
+            let Some((importer, named)) = self.visit(workspace, &id) else {
+                continue;
+            };
+            let NamedModules {
+                references,
+                augmentations,
+            } = named.map_err(internal)?;
+            for path in &references.paths {
+                pending.push_back(join_paths(parent(&id).unwrap_or("/"), path));
+            }
+            let types = references.types.into_iter();
+            // An augmentation names the module it adds to. TypeScript resolves
+            // the name, but only an import brings the module in.
+            let modules = references.module_names.into_iter().map(|name| (name, true));
+            let modules = modules.chain(augmentations.into_iter().map(|name| (name, false)));
+            let names = types
+                .map(|name| (ImportKind::TypeReference, name, true))
+                .chain(modules.map(|(name, brings_in)| (ImportKind::Module, name, brings_in)));
+            let mut listed = BTreeSet::new();
+            for (kind, specifier, brings_in) in names {
+                if !listed.insert((kind, specifier.clone())) {
+                    continue;
+                }
+                let target = self
+                    .resolve(workspace, &id, &specifier)
+                    .map(|(target, id)| {
+                        if brings_in {
+                            pending.push_back(id);
+                        }
+                        target
+                    });
+                self.imports.push(ResolvedImport {
+                    importer: importer.clone(),
+                    kind,
+                    specifier,
+                    target,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Take the file at `id` into the program, and answer its name there and
+    /// what it names itself. `None` for a file already visited, one that is
+    /// not part of a TypeScript program and one that does not exist.
+    fn visit(
+        &mut self,
+        workspace: &MemoryWorkspace,
+        id: &str,
+    ) -> Option<(String, Result<NamedModules, StackUnavailable>)> {
+        if self.generator.accepts(id) {
+            self.document(workspace, id)?;
+            let (document, followed) = self.documents.get_mut(id)?;
+            if std::mem::replace(followed, true) {
+                return None;
+            }
+            let named = modules_named_by(&document.file_name, &document.text)?;
+            return Some((document.file_name.clone(), named));
+        }
+        if self.files.contains_key(id) || !in_program(workspace, id) {
+            return None;
+        }
+        let path = self.paths.external(id)?.to_owned();
+        let text = workspace.read_file(id)?;
+        let named = modules_named_by(&path, &text);
+        let file = ProjectFile {
+            path: path.clone(),
+            text,
+        };
+        self.files.insert(id.to_owned(), file);
+        Some((path, named?))
+    }
+
+    /// The document of the component at `id`, generated when first asked for.
+    fn document(&mut self, workspace: &MemoryWorkspace, id: &str) -> Option<&VirtualDocument> {
+        if !self.documents.contains_key(id) {
+            self.paths.external(id)?;
+            let text = workspace.read_file(id)?;
+            let document = self.generator.document(&self.paths, id, &text);
+            self.documents.insert(id.to_owned(), (document, false));
+        }
+        self.documents.get(id).map(|(document, _)| document)
+    }
+
+    /// The file `specifier` names in `importer`, with its canonical id.
+    fn resolve(
+        &mut self,
+        workspace: &MemoryWorkspace,
+        importer: &str,
+        specifier: &str,
+    ) -> Option<(ImportTarget, String)> {
+        let context = ResolutionContext {
+            phase: ResolvePhase::ProviderGraph,
+            kind: ResolveRequestKind::TypeImport,
+        };
+        let id = workspace
+            .resolve_import(importer, specifier, context)?
+            .source_id;
+        let path = self.paths.external(&id)?.to_owned();
+        let file_name = if self.generator.accepts(&id) {
+            self.document(workspace, &id)?.file_name.clone()
+        } else if is_script(&id) || is_json(&id) {
+            path.clone()
+        } else {
+            return None;
+        };
+        let target = ImportTarget {
+            file_name,
+            path,
+            package: workspace.is_package_backed(&id),
+        };
+        Some((target, id))
+    }
+}
+
+/// Whether TypeScript reads the file at `id` when something imports it. It
+/// takes a package's types, never its JavaScript.
+fn in_program(workspace: &MemoryWorkspace, id: &str) -> bool {
+    match script(id) {
+        Some(ScriptSourceType::Js(_) | ScriptSourceType::Jsx(_)) => {
+            !workspace.is_package_backed(id)
+        }
+        Some(_) => true,
+        None => is_json(id),
+    }
+}
+
+fn script(id: &str) -> Option<ScriptSourceType> {
+    match LanguageRegistry::global().classify_static(id) {
+        StaticClassification::Resolved(language) => language.script_source_type(),
+        StaticClassification::Gated(_) | StaticClassification::Unknown => None,
+    }
+}
+
+fn is_script(id: &str) -> bool {
+    script(id).is_some()
+}
+
+fn is_json(id: &str) -> bool {
+    id.ends_with(".json")
+}

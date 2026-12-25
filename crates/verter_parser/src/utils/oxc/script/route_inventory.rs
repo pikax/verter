@@ -10,13 +10,14 @@ use verter_session_query::analysis::route_inventory::{
     ScriptRouteInventory, ScriptSideEffectImport, ScriptWildcardRoute,
 };
 
+use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    Argument, BindingPattern, CallExpression, Declaration, ExportDefaultDeclarationKind,
-    Expression, ImportDeclarationSpecifier, ImportExpression, ImportOrExportKind, Program,
-    Statement, TSImportType,
+    Argument, BindingPattern, CallExpression, Comment, CommentContent, Declaration,
+    ExportDefaultDeclarationKind, Expression, ImportDeclarationSpecifier, ImportExpression,
+    ImportOrExportKind, Program, Statement, TSImportType,
 };
 use oxc_ast_visit::Visit;
-use oxc_span::GetSpan;
+use oxc_span::{GetSpan, SourceType};
 use verter_type_expr::TopLevelOwnerId;
 
 /// The routing capability an import's kind grants.
@@ -323,8 +324,8 @@ where
 /// gathers — import / re-export / `import x = require(…)` specifiers in
 /// statement order (an ambient `declare module "m" { … }` body contributes
 /// its non-relative specifiers), dynamic `import("m")` calls and
-/// `import("m")` types in source order (plus `require("m")` in a JavaScript
-/// file).
+/// `import("m")` types in source order (plus `require("m")` and what JSDoc
+/// comments import in a JavaScript file).
 ///
 /// The names of `declare module "m"` augmentations are not among them:
 /// TypeScript resolves an augmentation's name to find the module it merges
@@ -357,11 +358,59 @@ pub fn build_program_references(
     // A walk refused its stack collects nothing; the operation around it is
     // refused with the refusal.
     let _ = crate::oxc_parse::leased_program_walk(program, || dynamic.visit_program(program));
+    if program.source_type.is_javascript() {
+        collect_jsdoc_module_names(program, &mut dynamic.names);
+    }
     dynamic.names.sort_by_key(|(start, _)| *start);
     references
         .module_names
         .extend(dynamic.names.into_iter().map(|(_, name)| name));
     references
+}
+
+/// Everything a script file names that TypeScript resolves when it builds a
+/// program.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NamedModules {
+    /// What the file pulls into the program.
+    pub references: ProgramReferences,
+    /// The modules `declare module "m"` augments. TypeScript resolves these
+    /// names too, but adds nothing to the program for them.
+    pub augmentations: Vec<String>,
+}
+
+/// The modules the script at `path` names, or `None` when its extension is not
+/// one of a script's. A file with syntax errors answers for what did parse.
+pub fn modules_named_by(
+    path: &str,
+    source: &str,
+) -> Option<Result<NamedModules, crate::oxc_parse::StackUnavailable>> {
+    let source_type = SourceType::from_path(path).ok()?;
+    let (named, refused) = crate::oxc_parse::refusals_within(|| {
+        let allocator = Allocator::default();
+        let parsed = crate::oxc_parse::Parser::new(&allocator, source, source_type).parse();
+        let inventory = build_script_route_inventory(&parsed.program);
+        let augmentations = parsed
+            .program
+            .body
+            .iter()
+            .filter_map(|statement| match statement {
+                Statement::TSExternalModuleDeclaration(module) => Some(module),
+                Statement::ExportDeclaration(declaration) => match &declaration.declaration {
+                    Declaration::TSExternalModuleDeclaration(module) => Some(module),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .filter(|_| inventory.has_module_syntax)
+            .map(|module| module.id.value.to_string())
+            .collect();
+        NamedModules {
+            references: inventory.program_references,
+            augmentations,
+        }
+    });
+    Some(refused.map_or(Ok(named), Err))
 }
 
 /// TypeScript reads `/// <reference …/>` pragmas only from the comments
@@ -567,9 +616,90 @@ fn is_relative_module_name(name: &str) -> bool {
     rooted || name.starts_with("./") || name.starts_with("../") || name == "." || name == ".."
 }
 
-/// `collectDynamicImportOrRequireOrJsDocImportCalls`: dynamic `import()`
-/// calls and `import()` types naming a string literal, and `require()` in
-/// a JavaScript file, keyed by source position.
+/// The modules the JSDoc comments of a JavaScript file import, keyed by source
+/// position: `import("m")` in the braces of a tag, and an `@import` tag's own
+/// module. Prose is not read for names.
+fn collect_jsdoc_module_names(program: &Program<'_>, names: &mut Vec<(u32, String)>) {
+    // Whether or not anything follows it: a file may end in a `@typedef`.
+    let is_jsdoc = |comment: &&Comment| {
+        matches!(
+            comment.content,
+            CommentContent::Jsdoc | CommentContent::JsdocLegal
+        )
+    };
+    for comment in program.comments.iter().filter(is_jsdoc) {
+        let content = comment.content_span();
+        let Some(text) = program
+            .source_text
+            .get(content.start as usize..content.end as usize)
+        else {
+            continue;
+        };
+        let mut braces = 0usize;
+        let mut previous = None;
+        for (at, character) in text.char_indices() {
+            let rest = &text[at..];
+            let name = if braces > 0 && !previous.is_some_and(is_word) {
+                rest.strip_prefix("import")
+                    .and_then(|rest| skip_jsdoc_trivia(rest).strip_prefix('('))
+                    .and_then(|rest| quoted_name(skip_jsdoc_trivia(rest)))
+            } else if braces == 0 && character == '@' {
+                rest.strip_prefix("@import")
+                    .filter(|rest| !rest.starts_with(is_word))
+                    .and_then(jsdoc_import_tag_module)
+            } else {
+                None
+            };
+            if let Some(name) = name {
+                names.push((content.start + at as u32, name.to_owned()));
+            }
+            match character {
+                '{' => braces += 1,
+                '}' => braces = braces.saturating_sub(1),
+                _ => {}
+            }
+            previous = Some(character);
+        }
+    }
+}
+
+/// The module of an `@import` tag, given what follows the tag's name: the
+/// string after `from`, or the only string of a clause without bindings.
+fn jsdoc_import_tag_module(tag: &str) -> Option<&str> {
+    let quote = tag.find(['"', '\''])?;
+    let clause = &tag[..quote];
+    // Another tag begins before any string does.
+    if clause.contains('@') {
+        return None;
+    }
+    let clause = clause.trim_end_matches(is_jsdoc_trivia);
+    (skip_jsdoc_trivia(clause).is_empty() || clause.ends_with("from"))
+        .then(|| quoted_name(&tag[quote..]))?
+}
+
+fn is_word(character: char) -> bool {
+    character.is_alphanumeric() || matches!(character, '_' | '$')
+}
+
+/// White space, or the `*` that begins a comment's line.
+fn is_jsdoc_trivia(character: char) -> bool {
+    character.is_whitespace() || character == '*'
+}
+
+fn skip_jsdoc_trivia(text: &str) -> &str {
+    text.trim_start_matches(is_jsdoc_trivia)
+}
+
+/// The string literal `text` begins with, without its quotes.
+fn quoted_name(text: &str) -> Option<&str> {
+    let quote = text.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    let (name, _) = text[1..].split_once(quote)?;
+    (!name.contains(['\n', '\\'])).then_some(name)
+}
+
+/// `collectDynamicImportOrRequireOrJsDocImportCalls` without its JSDoc part:
+/// dynamic `import()` calls and `import()` types naming a string literal, and
+/// `require()` in a JavaScript file, keyed by source position.
 struct DynamicModuleNames {
     javascript: bool,
     names: Vec<(u32, String)>,

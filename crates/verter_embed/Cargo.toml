@@ -24,3 +24,6 @@ verter_span = { path = "../verter_span" }
 verter_type_expr = { workspace = true }
 verter_workspace = { path = "../verter_workspace" }
 oxc_allocator = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

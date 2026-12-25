@@ -10,6 +10,13 @@ use parking_lot::Mutex;
 pub trait SuppliedFileSource: Send + Sync {
     /// The file's text, or `None` when there is no such file.
     fn read(&self, canonical_id: &str) -> Option<Arc<str>>;
+
+    /// The canonical path the file at `canonical_id` is really stored at, when
+    /// a symbolic link leads to it. `None` when it is stored where it was
+    /// asked for.
+    fn real_path(&self, _canonical_id: &str) -> Option<String> {
+        None
+    }
 }
 
 type Answer = Arc<OnceLock<Option<Arc<str>>>>;
@@ -22,6 +29,7 @@ type Answer = Arc<OnceLock<Option<Arc<str>>>>;
 pub struct SuppliedFiles {
     source: Arc<dyn SuppliedFileSource>,
     answers: Mutex<BTreeMap<String, Answer>>,
+    real_paths: Mutex<BTreeMap<String, Arc<OnceLock<Option<String>>>>>,
 }
 
 impl SuppliedFiles {
@@ -30,6 +38,7 @@ impl SuppliedFiles {
         Self {
             source,
             answers: Mutex::default(),
+            real_paths: Mutex::default(),
         }
     }
 
@@ -46,6 +55,25 @@ impl SuppliedFiles {
         answer
             .get_or_init(|| self.source.read(canonical_id))
             .clone()
+    }
+
+    /// Where the file at `canonical_id` is really stored; `None` when there is
+    /// no such file.
+    pub fn real_path(&self, canonical_id: &str) -> Option<String> {
+        self.read(canonical_id)?;
+        let answer = Arc::clone(
+            self.real_paths
+                .lock()
+                .entry(canonical_id.to_owned())
+                .or_default(),
+        );
+        let stored = answer.get_or_init(|| {
+            // A link to a file the source does not answer for leads nowhere.
+            self.source
+                .real_path(canonical_id)
+                .filter(|stored| self.read(stored).is_some())
+        });
+        Some(stored.clone().unwrap_or_else(|| canonical_id.to_owned()))
     }
 
     /// Every path asked for so far in path order, with whether it was found.

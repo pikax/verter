@@ -12,6 +12,22 @@ pub struct ComponentInput<'a> {
 }
 
 impl<'a> ComponentInput<'a> {
+    /// The source as text, refused when no range could address it.
+    pub(crate) fn text(&self) -> Result<&'a str, AnalyzeError> {
+        if u32::try_from(self.source.len()).is_err() {
+            return Err(AnalyzeError::TooLarge);
+        }
+        std::str::from_utf8(self.source).map_err(|error| AnalyzeError::NotUtf8 {
+            offset: error.valid_up_to(),
+        })
+    }
+
+    pub(crate) fn unsupported(&self) -> AnalyzeError {
+        AnalyzeError::UnsupportedFile {
+            path: self.path.to_owned(),
+        }
+    }
+
     /// The component at `path` with the bytes `source`.
     ///
     /// The path is an identifier: it names the component in the result, and
@@ -48,6 +64,16 @@ pub trait FileAccess: Send + Sync {
     /// Most lookups try several candidate names, so `None` is an ordinary
     /// answer. Return `None` for a directory.
     fn read_file(&self, path: &str) -> Option<Vec<u8>>;
+
+    /// Where the file at `path` is really stored, when a symbolic link leads
+    /// to it: the path with every link followed, spelled like `path`.
+    ///
+    /// Package managers such as pnpm link each package from a shared store,
+    /// and a package's own dependencies are found only beside its stored copy.
+    /// The default, `None`, means `path` itself.
+    fn real_path(&self, _path: &str) -> Option<String> {
+        None
+    }
 }
 
 /// Answers every request with "no such file".
@@ -63,6 +89,10 @@ impl FileAccess for NoFiles {
 impl<T: FileAccess + ?Sized> FileAccess for std::sync::Arc<T> {
     fn read_file(&self, path: &str) -> Option<Vec<u8>> {
         (**self).read_file(path)
+    }
+
+    fn real_path(&self, path: &str) -> Option<String> {
+        (**self).real_path(path)
     }
 }
 

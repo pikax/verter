@@ -1,0 +1,331 @@
+//! Virtual documents, the way between them and their components, and the files
+//! a TypeScript program over them needs.
+
+use super::support::{assert_lines, Files};
+use verter_embed::{
+    component_of_virtual_file, virtual_document, virtual_project, AnalyzeError, ByteRange,
+    ComponentInput, FileAccess, NoFiles, Origin, RequestOutcome, ScriptKind, VirtualDocument,
+    VirtualProject,
+};
+
+const CARD: &str = r#"<script setup lang="ts">
+import Row from './Row.vue'
+const label = '😀é'
+let count = 0
+</script>
+<template>
+  <Row :max-size="count" :label @pick-one="count++" v-slot="{ cell }">😀 {{ label }} {{ cell }}</Row>
+  <input v-model="count">
+  <p v-if="count > 1">{{ label.length }}</p>
+</template>
+<style>p { width: v-bind(count) }</style>
+"#;
+
+fn document(path: &str, source: &str) -> VirtualDocument {
+    virtual_document(&ComponentInput::new(path, source)).expect("a document")
+}
+
+/// The range of the first `text` after the first `after`.
+fn find(source: &str, after: &str, text: &str) -> ByteRange {
+    let from = source.find(after).expect("the text before") + after.len();
+    let start = from + source[from..].find(text).expect("the text");
+    ByteRange::new(start, start + text.len())
+}
+
+#[test]
+fn segments_cover_the_document_and_exact_ones_copy_the_source() {
+    for source in [CARD.to_owned(), CARD.replace('\n', "\r\n")] {
+        let card = document("src/Card.vue", &source);
+        assert!(card.complete, "{:?}", card.diagnostics);
+        let mut end = 0;
+        for segment in &card.segments {
+            assert_eq!(segment.generated.start, end, "a gap or an overlap");
+            assert!(!segment.generated.is_empty());
+            end = segment.generated.end;
+            let generated = segment.generated.slice(&card.text);
+            match segment.original {
+                Some(original) if original.exact => {
+                    assert_eq!(generated, original.range.slice(&source));
+                }
+                Some(original) => assert!(!original.range.is_empty(), "{generated:?}"),
+                None => {}
+            }
+        }
+        assert_eq!(end, card.text.len());
+
+        // The script is there word for word.
+        for line in ["const label = '😀é'", "let count = 0"] {
+            let written = find(&source, "", line);
+            let found = card.to_generated(written);
+            assert!(!found.is_empty(), "{line} is lost");
+            assert!(found
+                .iter()
+                .all(|found| found.exact && found.range.slice(&card.text) == line));
+        }
+    }
+}
+
+#[test]
+fn every_origin_is_told_apart() {
+    let card = document("src/Card.vue", CARD);
+    let origins = |after: &str, text: &str| {
+        let written = find(CARD, after, text);
+        let mut origins: Vec<Origin> = card
+            .segments
+            .iter()
+            .filter_map(|segment| segment.original)
+            .filter(|original| {
+                original.range.start <= written.start && written.end <= original.range.end
+            })
+            .map(|original| original.origin)
+            .collect();
+        origins.dedup();
+        origins
+    };
+    for (after, text, origin) in [
+        ("let ", "count", Origin::Script),
+        ("<template>\n  <", "Row", Origin::ComponentTag),
+        ("<Row :", "max-size", Origin::PropBinding),
+        ("max-size=\"", "count", Origin::PropBinding),
+        ("@", "pick-one", Origin::EventHandler),
+        ("@pick-one=\"", "count", Origin::EventHandler),
+        ("v-slot=\"", "{ cell }", Origin::Slot),
+        ("{{ ", "label", Origin::TemplateExpression),
+        ("v-if=\"", "count", Origin::Directive),
+        ("v-model=\"", "count", Origin::Directive),
+    ] {
+        assert_eq!(origins(after, text), [origin], "{after}{text}");
+    }
+}
+
+#[test]
+fn ranges_map_both_ways_and_synthetic_text_maps_nowhere() {
+    let card = document("src/Card.vue", CARD);
+
+    // An identifier of a template expression comes back to where it started.
+    let label = find(CARD, "😀 {{ ", "label");
+    let generated = card.to_generated(label);
+    assert!(!generated.is_empty());
+    for found in &generated {
+        assert_eq!(found.range.slice(&card.text), "label");
+        let back = card.to_original(found.range).expect("written");
+        assert_eq!((back.range, back.exact), (label, true));
+    }
+
+    // So does every other copied piece of the component.
+    for segment in &card.segments {
+        let Some(original) = segment.original.filter(|original| original.exact) else {
+            continue;
+        };
+        let back = card.to_original(segment.generated).expect("written");
+        assert_eq!(back.range, original.range);
+        assert!(card
+            .to_generated(original.range)
+            .iter()
+            .any(|found| found.range == segment.generated));
+    }
+
+    // `v-model` reads and writes what is written once.
+    let typed = find(CARD, "v-model=\"", "count");
+    assert!(card.to_generated(typed).len() > 1);
+
+    // A rewritten name stands for the whole name, wherever it is asked at.
+    let size = find(CARD, "", "max-size");
+    let name = card.to_generated(size);
+    assert!(!name.is_empty());
+    for found in name.iter().filter(|found| !found.exact) {
+        let inside = ByteRange::new(found.range.start + 1, found.range.start + 2);
+        assert_eq!(card.to_original(inside).expect("written").range, size);
+    }
+
+    for segment in card.segments.iter().filter(|s| s.original.is_none()) {
+        assert_eq!(card.to_original(segment.generated), None);
+        let start = segment.generated.start;
+        assert_eq!(card.to_original(ByteRange::new(start, start + 1)), None);
+    }
+    assert_eq!(card.to_generated(find(CARD, "", "</template>")), []);
+    // No code is generated for a style, `v-bind()` included.
+    assert_eq!(card.to_generated(find(CARD, "v-bind(", "count")), []);
+    let past = card.text.len() + 1;
+    assert_eq!(card.to_original(ByteRange::new(past, past + 4)), None);
+}
+
+#[test]
+fn utf16_offsets_convert_exactly_around_wide_characters() {
+    let card = document("src/Card.vue", CARD);
+    for (text, offsets) in [
+        (CARD, verter_embed::Utf16Offsets::new(CARD)),
+        (card.text.as_str(), card.offsets()),
+    ] {
+        assert!(text.contains('😀'));
+        let units = |text: &str| text.encode_utf16().count();
+        for (at, character) in text.char_indices() {
+            let utf16 = units(&text[..at]);
+            assert_eq!(offsets.to_utf16(at), Some(utf16));
+            assert_eq!(offsets.to_byte(utf16), Some(at));
+            for inside in at + 1..at + character.len_utf8() {
+                assert_eq!(offsets.to_utf16(inside), None);
+            }
+            if character.len_utf16() == 2 {
+                assert_eq!(offsets.to_byte(utf16 + 1), None);
+            }
+        }
+        assert_eq!(offsets.to_utf16(text.len()), Some(units(text)));
+        assert_eq!(offsets.to_byte(units(text) + 1), None);
+    }
+}
+
+#[test]
+fn a_document_is_named_and_typed_after_the_script() {
+    for (script, kind, name) in [
+        ("<script lang=\"ts\">", ScriptKind::Ts, "src/Card.vue.ts"),
+        ("<script lang=\"tsx\">", ScriptKind::Tsx, "src/Card.vue.tsx"),
+        ("<script>", ScriptKind::Js, "src/Card.vue.js"),
+        ("<script lang=\"jsx\">", ScriptKind::Jsx, "src/Card.vue.jsx"),
+    ] {
+        let card = document(
+            "src/Card.vue",
+            &format!("{script}export default {{}}</script>"),
+        );
+        assert_eq!((card.script_kind, card.file_name.as_str()), (kind, name));
+        assert_eq!(
+            component_of_virtual_file(name).as_deref(),
+            Some("src/Card.vue")
+        );
+    }
+    for name in ["src/Card.vue", "src/card.ts", "src/Card.vue.css"] {
+        assert_eq!(component_of_virtual_file(name), None, "{name}");
+    }
+}
+
+#[test]
+fn a_component_that_cannot_be_read_whole_says_so() {
+    let source = "<script setup lang=\"ts\">\nconst = 1\n</script>\n<template>{{ a }}</template>";
+    let broken = document("src/Broken.vue", source);
+    assert!(!broken.complete);
+    assert!(!broken.diagnostics.is_empty());
+    let covered: usize = broken
+        .segments
+        .iter()
+        .map(|s| s.generated.slice(&broken.text).len())
+        .sum();
+    assert_eq!(covered, broken.text.len());
+
+    let refused = virtual_document(&ComponentInput::new("src/a.ts", "let a"));
+    assert!(matches!(refused, Err(AnalyzeError::UnsupportedFile { .. })));
+}
+
+/// A project whose packages are links into a store, as pnpm installs them.
+struct Store(Files);
+
+impl Store {
+    fn new() -> Self {
+        Self(Files::new([
+            ("/app/Row.vue", "<script setup lang=\"ts\">import type { Size } from 'sizes'\ndefineProps<{ size: Size }>()</script>"),
+            ("/app/util.ts", "export * from 'sizes'\n"),
+            ("/store/sizes@1/node_modules/sizes/package.json", r#"{ "name": "sizes", "types": "./index.d.ts" }"#),
+            ("/store/sizes@1/node_modules/sizes/index.d.ts", "import { Unit } from 'units'\nexport type Size = [number, Unit]\n"),
+            ("/store/sizes@1/node_modules/units/package.json", r#"{ "name": "units", "types": "./index.d.ts" }"#),
+            ("/store/sizes@1/node_modules/units/index.d.ts", "export type Unit = 'px' | 'em'\n"),
+        ]))
+    }
+}
+
+impl FileAccess for Store {
+    fn read_file(&self, path: &str) -> Option<Vec<u8>> {
+        let real = self.real_path(path);
+        self.0.read_file(real.as_deref().unwrap_or(path))
+    }
+
+    fn real_path(&self, path: &str) -> Option<String> {
+        let rest = path.strip_prefix("/app/node_modules/sizes/")?;
+        Some(format!("/store/sizes@1/node_modules/sizes/{rest}"))
+    }
+}
+
+fn imports(project: &VirtualProject) -> Vec<String> {
+    let mut lines = Vec::new();
+    for import in &project.imports {
+        // What a component's document imports from Vue is the compiler's affair.
+        if import.specifier.starts_with("vue") {
+            continue;
+        }
+        let target = import.target.as_ref().map_or("-".to_owned(), |target| {
+            let package = if target.package { " (package)" } else { "" };
+            format!("{}{package}", target.file_name)
+        });
+        lines.push(format!(
+            "{} {} -> {target}",
+            import.importer, import.specifier
+        ));
+    }
+    lines
+}
+
+#[test]
+fn a_project_holds_every_file_its_imports_reach_under_the_name_they_find() {
+    let card = "<script setup lang=\"ts\">\nimport Row from './Row.vue'\nimport { type Size } from './util'\nimport Lost from './Lost.vue'\ndefineProps<{ size: Size }>()\n</script>\n<template><Row :size /><Lost /></template>";
+    let input = ComponentInput::new("/app/Card.vue", card);
+    let project = virtual_project(&[input], Store::new()).expect("a project");
+    let names: Vec<_> = project
+        .documents
+        .iter()
+        .map(|d| d.file_name.as_str())
+        .collect();
+    assert_eq!(names, ["/app/Card.vue.ts", "/app/Row.vue.ts"]);
+    let files: Vec<_> = project
+        .files
+        .iter()
+        .map(|file| file.path.as_str())
+        .collect();
+    assert_eq!(
+        files,
+        [
+            "/app/util.ts",
+            "/store/sizes@1/node_modules/sizes/index.d.ts",
+            "/store/sizes@1/node_modules/units/index.d.ts",
+        ]
+    );
+    assert_lines(
+        &imports(&project),
+        "
+        /app/Card.vue.ts ./Row.vue -> /app/Row.vue.ts
+        /app/Card.vue.ts ./util -> /app/util.ts
+        /app/Card.vue.ts ./Lost.vue -> -
+        /app/Row.vue.ts sizes -> /store/sizes@1/node_modules/sizes/index.d.ts (package)
+        /app/util.ts sizes -> /store/sizes@1/node_modules/sizes/index.d.ts (package)
+        /store/sizes@1/node_modules/sizes/index.d.ts units -> /store/sizes@1/node_modules/units/index.d.ts (package)
+        ",
+    );
+    let missing = |path: &str| {
+        project
+            .requested_files
+            .iter()
+            .any(|file| file.path == path && file.outcome == RequestOutcome::NotFound)
+    };
+    assert!(missing("/app/Lost.vue"));
+    assert!(!project
+        .requested_files
+        .iter()
+        .any(|f| f.path == "/app/Card.vue"));
+
+    let again = virtual_project(&[input], Store::new()).expect("a project");
+    assert_eq!(project, again);
+}
+
+#[test]
+fn inputs_that_make_no_project_are_refused() {
+    let row = |path| ComponentInput::new(path, "<template><p/></template>");
+    for inputs in [
+        [row("src/Row.vue"), row("./src/Row.vue")],
+        [row("src/Row.vue"), row("/src/Card.vue")],
+    ] {
+        let refused = virtual_project(&inputs, NoFiles);
+        assert!(
+            matches!(refused, Err(AnalyzeError::InvalidPath { .. })),
+            "{refused:?}"
+        );
+    }
+    let refused = virtual_project(&[row("src/row.css")], NoFiles);
+    assert!(matches!(refused, Err(AnalyzeError::UnsupportedFile { .. })));
+}

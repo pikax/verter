@@ -305,6 +305,8 @@ pub struct ValidationCheck {
     pub op_index: u32,
     /// Runtime key.
     pub key: String,
+    /// The authored attribute name the key was written as.
+    pub key_source: Option<SourceRange>,
     /// Contract the value is checked against.
     pub contract: CheckContract,
     /// Listener key the contract falls back to when `key` is not declared:
@@ -601,10 +603,17 @@ impl ComponentUseWitness {
                 CheckContract::Prop => USE_PROP,
             };
             let mut validation = CheckingFragment::synth(format!(
-                "const {}: {contract}<typeof {}, {}{}> = ",
+                "const {}: {contract}<typeof {}, ",
                 self.check_binding(ordinal),
                 self.binding,
-                quote(&check.contract_key()),
+            ));
+            let key = quote(&check.contract_key());
+            match check.key_source {
+                Some(source) => validation.push_alias(key, source),
+                None => validation.push_synth(key),
+            };
+            validation.push_synth(format!(
+                "{}> = ",
                 fallback_argument(check.fallback.as_deref())
             ));
             writer.value(&mut validation, &check.value);
@@ -972,6 +981,7 @@ fn place(
         MergeRule::Accumulate => validations.push(ValidationCheck {
             op_index,
             key: key.to_string(),
+            key_source: op.key_source,
             contract: CheckContract::Listener,
             fallback,
             value,
@@ -982,6 +992,7 @@ fn place(
             validations.push(ValidationCheck {
                 op_index,
                 key: key.to_string(),
+                key_source: op.key_source,
                 contract: CheckContract::Prop,
                 fallback: None,
                 value,

@@ -1,6 +1,6 @@
 //! One component loaded into the engine every Verter product runs on.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use verter_execution::pool_size::PoolSize;
@@ -33,8 +33,7 @@ pub(crate) struct Session {
     pub(crate) source: Arc<str>,
     /// What parsing the component reported.
     pub(crate) parse_diagnostics: Vec<HostDiagnostic>,
-    files: Arc<SuppliedFiles>,
-    not_utf8: Arc<Mutex<BTreeSet<String>>>,
+    files: ProjectFiles,
 }
 
 impl Session {
@@ -43,28 +42,9 @@ impl Session {
         files: Arc<dyn FileAccess>,
     ) -> Result<Self, AnalyzeError> {
         let paths = ProjectPaths::new(input.path, input.root)?;
-        if u32::try_from(input.source.len()).is_err() {
-            return Err(AnalyzeError::TooLarge);
-        }
-        let source: Arc<str> = std::str::from_utf8(input.source)
-            .map_err(|error| AnalyzeError::NotUtf8 {
-                offset: error.valid_up_to(),
-            })?
-            .into();
-
-        let not_utf8 = Arc::<Mutex<BTreeSet<String>>>::default();
-        let files = Arc::new(SuppliedFiles::new(Arc::new(CallerFiles {
-            files,
-            paths: paths.clone(),
-            not_utf8: Arc::clone(&not_utf8),
-        })));
-        let workspace = MemoryWorkspace::new(MemoryOptions {
-            roots: vec![paths.root.clone()],
-            ..MemoryOptions::default()
-        })
-        .with_supplied_files(Arc::clone(&files));
-        workspace.inject_file(paths.file.clone(), Arc::clone(&source));
-        workspace.configure_resolver(projects(&workspace, &paths));
+        let source: Arc<str> = input.text()?.into();
+        let files = ProjectFiles::new(files, &paths, BTreeMap::new());
+        let workspace = files.workspace(&paths, &source);
 
         let host = VerterHost::new_with_scheduler_config(
             HostConfig {
@@ -85,9 +65,7 @@ impl Session {
 
         let file_language = host.language_classifier().classify(&paths.file);
         if file_language != verter_language::FileLanguage::vue() {
-            return Err(AnalyzeError::UnsupportedFile {
-                path: input.path.to_owned(),
-            });
+            return Err(input.unsupported());
         }
         let update = host
             .upsert(UpsertRequest {
@@ -105,7 +83,6 @@ impl Session {
             source,
             parse_diagnostics: update.diagnostics.diagnostics.clone(),
             files,
-            not_utf8,
         })
     }
 
@@ -119,22 +96,7 @@ impl Session {
 
     /// Every path asked of the caller so far, in path order.
     pub(crate) fn requested_files(&self) -> Vec<RequestedFile> {
-        let not_utf8 = self.not_utf8.lock().unwrap_or_else(PoisonError::into_inner);
-        self.files
-            .requested()
-            .into_iter()
-            .filter_map(|(id, found)| {
-                let path = self.paths.external(&id)?.to_owned();
-                let outcome = if found {
-                    RequestOutcome::Found
-                } else if not_utf8.contains(&id) {
-                    RequestOutcome::NotUtf8
-                } else {
-                    RequestOutcome::NotFound
-                };
-                Some(RequestedFile { path, outcome })
-            })
-            .collect()
+        self.files.requested()
     }
 
     /// `span` of the file at `canonical_id` as callers see it.
@@ -185,15 +147,86 @@ const ONE_LAZY_THREAD: PoolPolicy = PoolPolicy {
     size: PoolSize::Fixed(1),
 };
 
+/// The caller's files as one unchanging set, each asked for at most once.
+#[derive(Clone)]
+pub(crate) struct ProjectFiles {
+    files: Arc<SuppliedFiles>,
+    given: Arc<BTreeMap<String, Arc<str>>>,
+    not_utf8: Arc<Mutex<BTreeSet<String>>>,
+    paths: ProjectPaths,
+}
+
+impl ProjectFiles {
+    /// `files`, spelled as `paths` spells its own. The files in `given` stand
+    /// in for the caller's, which is not asked for them.
+    pub(crate) fn new(
+        files: Arc<dyn FileAccess>,
+        paths: &ProjectPaths,
+        given: BTreeMap<String, Arc<str>>,
+    ) -> Self {
+        let given = Arc::new(given);
+        let not_utf8 = Arc::<Mutex<BTreeSet<String>>>::default();
+        let files = Arc::new(SuppliedFiles::new(Arc::new(CallerFiles {
+            files,
+            paths: paths.clone(),
+            not_utf8: Arc::clone(&not_utf8),
+            given: Arc::clone(&given),
+        })));
+        Self {
+            files,
+            given,
+            not_utf8,
+            paths: paths.clone(),
+        }
+    }
+
+    /// The project around the file `paths` names, holding `source`.
+    pub(crate) fn workspace(&self, paths: &ProjectPaths, source: &Arc<str>) -> MemoryWorkspace {
+        let workspace = MemoryWorkspace::new(MemoryOptions {
+            roots: vec![paths.root.clone()],
+            ..MemoryOptions::default()
+        })
+        .with_supplied_files(Arc::clone(&self.files));
+        workspace.inject_file(paths.file.clone(), Arc::clone(source));
+        workspace.configure_resolver(projects(&workspace, paths));
+        workspace
+    }
+
+    /// Every path asked of the caller so far, in path order.
+    pub(crate) fn requested(&self) -> Vec<RequestedFile> {
+        let not_utf8 = self.not_utf8.lock().unwrap_or_else(PoisonError::into_inner);
+        self.files
+            .requested()
+            .into_iter()
+            .filter(|(id, _)| !self.given.contains_key(id))
+            .filter_map(|(id, found)| {
+                let path = self.paths.external(&id)?.to_owned();
+                let outcome = if found {
+                    RequestOutcome::Found
+                } else if not_utf8.contains(&id) {
+                    RequestOutcome::NotUtf8
+                } else {
+                    RequestOutcome::NotFound
+                };
+                Some(RequestedFile { path, outcome })
+            })
+            .collect()
+    }
+}
+
 /// The caller's files under the engine's ids.
 struct CallerFiles {
     files: Arc<dyn FileAccess>,
+    given: Arc<BTreeMap<String, Arc<str>>>,
     paths: ProjectPaths,
     not_utf8: Arc<Mutex<BTreeSet<String>>>,
 }
 
 impl SuppliedFileSource for CallerFiles {
     fn read(&self, canonical_id: &str) -> Option<Arc<str>> {
+        if let Some(text) = self.given.get(canonical_id) {
+            return Some(Arc::clone(text));
+        }
         let bytes = self.files.read_file(self.paths.external(canonical_id)?)?;
         match String::from_utf8(bytes) {
             Ok(text) => Some(text.into()),
@@ -205,6 +238,14 @@ impl SuppliedFileSource for CallerFiles {
                 None
             }
         }
+    }
+
+    fn real_path(&self, canonical_id: &str) -> Option<String> {
+        if self.given.contains_key(canonical_id) {
+            return None;
+        }
+        let stored = self.files.real_path(self.paths.external(canonical_id)?)?;
+        self.paths.internal(&stored)
     }
 }
 

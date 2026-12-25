@@ -24,6 +24,7 @@ use oxc_ast_visit::{walk, Visit};
 use oxc_span::GetSpan;
 use oxc_syntax::scope::{ScopeFlags, ScopeId};
 use rustc_hash::{FxHashMap, FxHashSet};
+use verter_parser::oxc_parse::{leased_program_walk, leased_span_walk, StackUnavailable};
 
 use crate::ast::types::ElementNode;
 use crate::common::Span;
@@ -187,9 +188,10 @@ impl<'s> IdentifierInventory<'s> {
                 // computed key) refers.
                 let mut visitor = ReferenceVisitor::new(0, result.left_offset);
                 visitor.declared_at = v_for.parsed.locals.iter().map(|span| span.start).collect();
-                self.walk(visitor, left.span(), inner.as_deref(), |visitor| {
+                let walked = leased_span_walk(self.source, left.span(), || {
                     visitor.visit_expression(left);
                 });
+                self.record(walked, visitor, inner.as_deref());
             }
         }
 
@@ -229,9 +231,10 @@ impl<'s> IdentifierInventory<'s> {
             let mut visitor =
                 ReferenceVisitor::new(0, value_start.checked_sub(wrapper).unwrap_or(value_start));
             visitor.root_declares = false;
-            self.walk(visitor, params.span, children.as_deref(), |visitor| {
+            let walked = leased_span_walk(self.source, params.span, || {
                 visitor.visit_formal_parameters(params);
             });
+            self.record(walked, visitor, children.as_deref());
         }
         children
     }
@@ -278,20 +281,14 @@ impl<'s> IdentifierInventory<'s> {
             let relative = expression.span();
             let span =
                 oxc_span::Span::new(parsed.offset + relative.start, parsed.offset + relative.end);
-            self.walk(visitor, span, scope, |visitor| {
+            let walked = leased_span_walk(self.source, span, || {
                 visitor.visit_expression(expression);
             });
+            self.record(walked, visitor, scope);
         } else if let Some(program) = parsed.statements {
             let mut visitor = ReferenceVisitor::new(parsed.offset, parsed.offset);
-            if verter_parser::oxc_parse::leased_program_walk(program, || {
-                visitor.visit_program(program);
-            })
-            .is_err()
-            {
-                self.incomplete = true;
-                return;
-            }
-            visitor.resolve_into(scope, &mut self.references);
+            let walked = leased_program_walk(program, || visitor.visit_program(program));
+            self.record(walked, visitor, scope);
         }
     }
 
@@ -303,27 +300,22 @@ impl<'s> IdentifierInventory<'s> {
         annotation_offset: u32,
         scope: Option<&TemplateScope>,
     ) {
-        self.walk(
-            ReferenceVisitor::new(offset, annotation_offset),
-            expression.span(),
-            scope,
-            |visitor| visitor.visit_expression(expression),
-        );
+        let mut visitor = ReferenceVisitor::new(offset, annotation_offset);
+        let walked = leased_span_walk(self.source, expression.span(), || {
+            visitor.visit_expression(expression);
+        });
+        self.record(walked, visitor, scope);
     }
 
-    fn walk(
+    /// Keep what a walk found.
+    fn record(
         &mut self,
-        mut visitor: ReferenceVisitor,
-        in_source: oxc_span::Span,
+        walked: Result<(), StackUnavailable>,
+        visitor: ReferenceVisitor,
         scope: Option<&TemplateScope>,
-        visit: impl FnOnce(&mut ReferenceVisitor),
     ) {
         // A walk refused its stack reads nothing: the inventory is incomplete.
-        if verter_parser::oxc_parse::leased_span_walk(self.source, in_source, || {
-            visit(&mut visitor);
-        })
-        .is_err()
-        {
+        if walked.is_err() {
             self.incomplete = true;
             return;
         }

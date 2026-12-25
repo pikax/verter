@@ -3753,6 +3753,7 @@ name = "verter_embed"
 version = "0.0.1-beta.7"
 dependencies = [
  "oxc_allocator",
+ "serde_json",
  "verter_compiler",
  "verter_execution",
  "verter_language",

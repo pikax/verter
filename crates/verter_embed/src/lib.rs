@@ -16,6 +16,10 @@
 //! # Ok::<(), verter_embed::AnalyzeError>(())
 //! ```
 //!
+//! [`virtual_document`] generates the TypeScript module that stands for a
+//! component in type analysis, with a mapping between the two.
+//! [`virtual_project`] adds every other file such a TypeScript program needs.
+//!
 //! # Ranges
 //!
 //! Every range is a half-open pair of zero-based **UTF-8 byte offsets** into
@@ -27,10 +31,10 @@
 //! # Files
 //!
 //! The library reads no file system, environment or network, and runs no
-//! project code. The other files an analysis needs (imported modules,
+//! project code. The other files a call needs (imported modules,
 //! `tsconfig.json`, package manifests) are asked for through [`FileAccess`],
-//! and [`ComponentAnalysis::requested_files`] lists every path asked for,
-//! including those that were not found.
+//! and each result's `requested_files` lists every path asked for, including those
+//! that were not found.
 //!
 //! # Concurrency
 //!
@@ -49,12 +53,18 @@ mod analyze;
 mod blocks;
 mod input;
 mod model;
+mod offsets;
 mod paths;
 mod references;
 mod session;
 mod surface;
 mod usages;
+mod virtual_code;
+mod virtual_project;
 
 pub use analyze::analyze;
 pub use input::{AnalyzeError, ComponentInput, FileAccess, NoFiles, RequestOutcome, RequestedFile};
 pub use model::*;
+pub use offsets::Utf16Offsets;
+pub use virtual_code::*;
+pub use virtual_project::*;
