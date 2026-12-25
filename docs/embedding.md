@@ -136,14 +136,14 @@ let document = virtual_document(&ComponentInput::new("src/Count.vue", source))?;
 assert_eq!(document.file_name, "src/Count.vue.ts");
 ```
 
-| Field         | Contents                                                                              |
-| ------------- | ------------------------------------------------------------------------------------- |
-| `file_name`   | The document's name in a TypeScript program, next to the component                    |
-| `script_kind` | `Ts`, `Tsx`, `Js` or `Jsx`, after the script's `lang`; a script without one is `Js`   |
-| `text`        | The generated module                                                                  |
-| `segments`    | What each part of `text` stands for                                                   |
-| `diagnostics` | Why the document may not say everything the component does, such as a syntax error    |
-| `complete`    | Whether it covers the whole component; if not, `diagnostics` says why                 |
+| Field         | Contents                                                                            |
+| ------------- | ----------------------------------------------------------------------------------- |
+| `file_name`   | The document's name in a TypeScript program, next to the component                  |
+| `script_kind` | `Ts`, `Tsx`, `Js` or `Jsx`, after the script's `lang`; a script without one is `Js` |
+| `text`        | The generated module                                                                |
+| `segments`    | What each part of `text` stands for                                                 |
+| `diagnostics` | Why the document may not say everything the component does, such as a syntax error  |
+| `complete`    | Whether it covers the whole component; if not, `diagnostics` says why               |
 
 The document depends only on the component's path and bytes. Its text is meant
 for TypeScript, not for people or for running, and changes between versions.
@@ -209,11 +209,11 @@ let project = virtual_project(&inputs, Disk)?;
 Call `ts.createProgram` with `roots`, and a compiler host needs no file system
 beyond TypeScript's own `lib.*.d.ts`:
 
-| Compiler host method                      | Answer                                                                    |
-| ----------------------------------------- | ------------------------------------------------------------------------- |
-| `getSourceFile`, `readFile`, `fileExists` | The text in `documents` or `files`, or TypeScript's own library file      |
-| `resolveModuleNameLiterals`               | The entry of `imports` with this importer, `ImportKind::Module` and name  |
-| `resolveTypeReferenceDirectiveReferences` | The same with `ImportKind::TypeReference`                                 |
+| Compiler host method                      | Answer                                                                   |
+| ----------------------------------------- | ------------------------------------------------------------------------ |
+| `getSourceFile`, `readFile`, `fileExists` | The text in `documents` or `files`, or TypeScript's own library file     |
+| `resolveModuleNameLiterals`               | The entry of `imports` with this importer, `ImportKind::Module` and name |
+| `resolveTypeReferenceDirectiveReferences` | The same with `ImportKind::TypeReference`                                |
 
 An import without a `target` was not found; answer "not resolved" and TypeScript
 reports it. A target that is a package's JavaScript file is not in `files`: the
@@ -237,10 +237,10 @@ is part of the tests.
 
 `REQUIRED_COMPILER_OPTIONS` lists the options the program must have:
 
-| Option    | Value                      | Reason                                                                                     |
-| --------- | -------------------------- | ------------------------------------------------------------------------------------------ |
-| `noEmit`  | `true`                     | The documents are only for checking                                                        |
-| `allowJs` | `true`                     | A component without a `lang` is JavaScript; set `checkJs` too for errors in it             |
+| Option    | Value                       | Reason                                                                                     |
+| --------- | --------------------------- | ------------------------------------------------------------------------------------------ |
+| `noEmit`  | `true`                      | The documents are only for checking                                                        |
+| `allowJs` | `true`                      | A component without a `lang` is JavaScript; set `checkJs` too for errors in it             |
 | `lib`     | At least `ES2015` and `DOM` | The types of elements and events; TypeScript's default has them for a `target` from ES2015 |
 
 Everything else, `strict` included, is the project's choice. A `.tsx` or `.jsx`
@@ -301,12 +301,12 @@ on. A query for a type of file that is not listed is answered `Unsupported`.
 A project can come from anyone, so nothing it supplies is run by default. Each
 of these runs project code and is turned on for one host by its own option:
 
-| Off by default                                                                             | Option                     |
-| ------------------------------------------------------------------------------------------ | -------------------------- |
-| A compiler or runtime inside the root, such as the project's own `node_modules`            | `allow_workspace_compiler` |
-| Language-service plugins named in `tsconfig.json`; classic compiler only                   | `allow_plugins`            |
-| Program transformers named in `tsconfig.json`; classic compiler only                       | `allow_transformers`       |
-| A script of the project's `package.json`, run before the compiler starts                   | `run_package_script`       |
+| Off by default                                                                  | Option                     |
+| ------------------------------------------------------------------------------- | -------------------------- |
+| A compiler or runtime inside the root, such as the project's own `node_modules` | `allow_workspace_compiler` |
+| Language-service plugins named in `tsconfig.json`; classic compiler only        | `allow_plugins`            |
+| Program transformers named in `tsconfig.json`; classic compiler only            | `allow_transformers`       |
+| A script of the project's `package.json`, run before the compiler starts        | `run_package_script`       |
 
 A compiler inside the root is refused before any process is started, also when a
 symbolic link leads there. The error names the option. An option the compiler
@@ -359,11 +359,11 @@ one apply.
 
 ### Queries
 
-| Query        | Answer                                                                                                                             |
-| ------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `definition` | Every declaration of the name at the position: all overloads of a function, for example                                            |
-| `type_at`    | The type of the name or literal, as TypeScript prints it                                                                           |
-| `signature`  | For the name that is called at the position: the overload selected, and its declaration. For a component's tag, the component      |
+| Query        | Answer                                                                                                                        |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------- |
+| `definition` | Every declaration of the name at the position: all overloads of a function, for example                                       |
+| `type_at`    | The type of the name or literal, as TypeScript prints it                                                                      |
+| `signature`  | For the name that is called at the position: the overload selected, and its declaration. For a component's tag, the component |
 
 - `query` answers any number of queries in order, and gives the same answers as
   asking one at a time.
