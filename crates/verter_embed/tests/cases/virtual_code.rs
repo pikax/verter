@@ -353,7 +353,7 @@ fn a_project_starts_from_its_inputs_and_the_declarations_configured_for_them() {
         project.roots,
         [
             "/app/src/use.ts",
-            "/app/src/App.vue.js",
+            "/app/src/App.vue.ts",
             "/app/globals.d.ts",
             "/app/env.d.ts",
             "/app/node_modules/@types/ambient/index.d.ts",
