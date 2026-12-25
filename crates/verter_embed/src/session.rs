@@ -228,20 +228,19 @@ impl ProjectFiles {
             }
         }
         let scope = |root: &str| {
-            let mut projects = Vec::new();
-            match configuration {
-                Some(config) => {
-                    add_with_references(&self.unconfigured(root), config, root, &mut projects);
-                }
-                None => projects.push(ide_project_config(root.to_owned(), root.to_owned(), None)),
-            }
+            // Without the projects the configuration refers to: each is a
+            // program of its own, and its options say nothing of this one.
+            let configured = match configuration {
+                Some(config) => project_of(&self.unconfigured(root), config, root),
+                None => ide_project_config(root.to_owned(), root.to_owned(), None),
+            };
             let project = ProjectOwnership {
-                project_root: projects[0].root.clone(),
-                tsconfig_path: projects[0].tsconfig_path.clone(),
+                project_root: configured.root.clone(),
+                tsconfig_path: configured.tsconfig_path.clone(),
             };
             Rc::new(Scope {
                 root: root.to_owned(),
-                workspace: self.workspace_of(root, projects),
+                workspace: self.workspace_of(root, vec![configured]),
                 project,
             })
         };
@@ -476,6 +475,12 @@ fn projects(workspace: &MemoryWorkspace, paths: &ProjectPaths) -> Projects {
     Projects { resolver, followed }
 }
 
+/// The project of `config` alone.
+fn project_of(workspace: &MemoryWorkspace, config: &str, root: &str) -> IdeProjectConfig {
+    let directory = parent(config).unwrap_or(root).to_owned();
+    configured_ide_project(workspace, directory, root.to_owned(), config)
+}
+
 /// Add the project of `config` and of every one it references to `projects`,
 /// each once.
 fn add_with_references(
@@ -490,8 +495,7 @@ fn add_with_references(
         if projects.iter().any(known) {
             continue;
         }
-        let directory = parent(&config).unwrap_or(root).to_owned();
-        let mut project = configured_ide_project(workspace, directory, root.to_owned(), &config);
+        let mut project = project_of(workspace, &config, root);
         project.references = load_project_references(workspace, &config);
         pending.extend(project.references.iter().cloned());
         projects.push(project);

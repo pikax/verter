@@ -285,7 +285,9 @@ so report it yourself: it is in `imports` with the `tsconfig.json` as its
 for 'name'." (TS2688). A directory cannot be listed through `FileAccess`, so two kinds
 of file are not found: a declaration file that only a pattern such as `src/**/*`
 matches, which you pass as an input, and an `@types` package that no `types` names,
-which you add to `types`. The other modules a `tsconfig.json` names are not part of the program
+which you add to `types`. A `"*"` in `types`, by which TypeScript 6 means every
+package in the type roots, brings none in for the same reason and is not in
+`imports`: name the packages beside it. The other modules a `tsconfig.json` names are not part of the program
 unless something imports them.
 
 Vue has to be installed where the components can import it, since its

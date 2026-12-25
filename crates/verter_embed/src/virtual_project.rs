@@ -153,7 +153,8 @@ pub struct ImportTarget {
 /// files it names in `files` or, without a pattern, in `include`, and the
 /// packages in its `types`, which are looked up in its `typeRoots` alone when it
 /// has them. A directory cannot be listed, so give a declaration file that only
-/// a pattern matches as an input.
+/// a pattern matches as an input, and name the packages a `*` in `types` is to
+/// bring in.
 ///
 /// Whatever is needed besides the inputs is read through `files`, each path at
 /// most once; an input is never asked for.
@@ -413,7 +414,9 @@ impl Walk {
         } = &*scope;
         let mut ids = ambient.declarations;
         let importer = self.paths.external(&ambient.config).map(str::to_owned);
-        for specifier in ambient.packages {
+        // `*` is every package there is, which nobody can list here. It is not
+        // the name of one that was not found.
+        for specifier in ambient.packages.into_iter().filter(|name| name != "*") {
             let found = ambient
                 .references
                 .resolve_entry(workspace, project, &specifier);
