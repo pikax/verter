@@ -5,10 +5,10 @@ mod binding;
 mod origin;
 mod snapshot;
 
+pub(crate) use binding::resolve_simple_expr_with;
 pub use binding::{
     is_simple_ident, BindingAccess, VueBindingFact, VueBindingTable, VueBindingView, UNREF_PREFIX,
 };
-pub(crate) use binding::{resolve_simple_expr_with, stands_alone};
 pub use origin::{
     build_origin_table, FrameworkApi, FrameworkOrigin, FrameworkOriginTable, OriginEvidence,
 };

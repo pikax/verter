@@ -17,10 +17,10 @@
 use super::{is_simple_ident, BindingResolver};
 use crate::code_transform::{EditRecorder, MappedGeneratedText};
 use crate::emission::MapMode;
-use crate::framework::vue::semantic::{stands_alone, BindingAccess, VueBindingView};
+use crate::framework::vue::semantic::{BindingAccess, VueBindingView};
 use crate::template::oxc::types::{OxcParsedElement, OxcParsedExpression, OxcParsedVFor};
 use crate::types::{BindingType, NodeProp};
-use crate::utils::oxc::bindings::keywords::is_keyword;
+use crate::utils::oxc::bindings::keywords::{is_keyword, stands_alone};
 use crate::utils::oxc::{Binding, BindingExtractionResult, ReferenceUse};
 
 /// The binding facts the rewriter reads: the class of a name, the prefix and

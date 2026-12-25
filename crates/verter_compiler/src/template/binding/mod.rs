@@ -13,9 +13,9 @@ pub mod prefixed_expr;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::framework::vue::semantic::{
-    resolve_simple_expr_with, stands_alone, BindingAccess, VueBindingTable, VueBindingView,
+    resolve_simple_expr_with, BindingAccess, VueBindingTable, VueBindingView,
 };
-use crate::utils::oxc::bindings::keywords::{is_global, is_keyword};
+use crate::utils::oxc::bindings::keywords::{is_global, is_keyword, stands_alone};
 use crate::utils::oxc::BindingExtractionResult;
 
 use crate::code_transform::EditRecorder;

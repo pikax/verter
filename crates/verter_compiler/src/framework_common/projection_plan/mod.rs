@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 
 use oxc_span::GetSpan;
 use rustc_hash::FxHashMap;
-use verter_parser::utils::oxc::bindings::BindingExtractionResult;
+use verter_parser::utils::oxc::bindings::{keywords::stands_alone, BindingExtractionResult};
 use verter_parser::utils::vue::tag::{is_html_tag, is_mathml_tag, is_svg_tag};
 
 use verter_identity::canonical::Canonical;
@@ -23,7 +23,6 @@ use verter_identity::identity::{InputBasisId, ParseKey, SourceUnitId, SyntaxProf
 
 use crate::assembly::source_unit::{carrier_revision, carrier_source_id};
 use crate::ast::types::{AstNodeKind, ElementNode, ElementNodeConditionKind, InterpolationNode};
-use crate::framework::vue::semantic::stands_alone;
 use crate::ide::{event_to_jsx_name, get_directive_name};
 use crate::parser::types::ParsedSfc;
 use crate::template::oxc::parse_template_expressions;

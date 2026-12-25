@@ -14,7 +14,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::origin::{FrameworkOrigin, FrameworkOriginTable};
 use crate::template::oxc::scope::{LexicalScopeId, LexicalScopes};
 use crate::types::{BindingType, ReactivityLevel};
-use crate::utils::oxc::bindings::keywords::{is_global, is_keyword};
+use crate::utils::oxc::bindings::keywords::{is_keyword, stands_alone};
 use crate::utils::oxc::bindings::BindingExtractionResult;
 
 /// The prefix of an identifier read through Vue's `unref` helper. A target
@@ -515,16 +515,6 @@ pub(crate) fn resolve_simple_expr_with(
     } else {
         concat3(prefix, trimmed, suffix)
     }
-}
-
-/// Whether a simple identifier is emitted as it is written: a global,
-/// `$event`, or an unbound word that is an expression by itself (`true`).
-///
-/// Every other reserved word needs a prefix, because `class` alone is not an
-/// expression. A template reads one through the same-name shorthand `:class`.
-pub(crate) fn stands_alone(ident: &str, is_bound: bool) -> bool {
-    let is_value = matches!(ident, "true" | "false" | "null" | "undefined" | "this");
-    (is_value && !is_bound) || is_global(ident.as_bytes()) || ident == "$event"
 }
 
 /// Whether a string is a simple JavaScript identifier: `foo`, `_bar`,
