@@ -36,6 +36,59 @@ fn a_compiler_inside_the_root_is_refused() {
     assert_eq!(watch.started(), []);
 }
 
+/// What the project's own link leads to is what the project chooses, however
+/// the path to that link is spelled.
+#[cfg(unix)]
+#[test]
+fn a_compiler_reached_over_a_link_inside_the_root_is_refused() {
+    use std::os::unix::fs::symlink;
+
+    let directory = tempfile::tempdir().expect("a directory");
+    let base = directory.path().canonicalize().expect("it exists");
+    let outside = package(&base, "elsewhere/typescript");
+    for directory in ["root/src", "root/node_modules"] {
+        std::fs::create_dir_all(base.join(directory)).expect("a directory");
+    }
+    symlink(&outside, base.join("root/node_modules/typescript")).expect("a link");
+    symlink(base.join("root"), base.join("alias")).expect("a link");
+    symlink(
+        base.join("root/node_modules/typescript"),
+        base.join("typescript"),
+    )
+    .expect("a link");
+    let start = |package: &str, runtime: PathBuf| {
+        let watch = Watch::default();
+        let compiler = Compiler::classic(base.join(package), runtime);
+        let options = options(&spelled(&base.join("root")), compiler);
+        let error = TypeHost::start(options.start_process(watch.clone()), files());
+        assert_eq!(watch.started(), [], "{package}");
+        error.expect_err("it cannot be used")
+    };
+
+    for package in [
+        "root/node_modules/typescript",
+        "root/src/../node_modules/typescript",
+        "elsewhere/../root/node_modules/typescript",
+        "alias/src/../node_modules/typescript",
+        // A link of the caller's that leads to one of the project's.
+        "typescript",
+    ] {
+        let refused = start(package, node());
+        assert!(
+            matches!(&refused, TypeHostError::InsideWorkspace { path, .. }
+                if path == &spelled(&base.join(package))),
+            "{package}: {refused:?}"
+        );
+    }
+
+    // Only the parent of the root is named, and no link of the project's.
+    let missing = start("root/../elsewhere/typescript", base.join("nowhere"));
+    assert!(
+        matches!(missing, TypeHostError::NotFound { .. }),
+        "{missing:?}"
+    );
+}
+
 #[test]
 fn a_compiler_that_cannot_be_used_is_not_replaced() {
     let directory = tempfile::tempdir().expect("a directory");

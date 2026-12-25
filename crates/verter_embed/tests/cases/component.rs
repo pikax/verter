@@ -124,8 +124,9 @@ fn a_component_usage_lists_what_it_passes() {
     );
 }
 
-/// `v-model` on a component is a prop and the listener for its update. Each
-/// is where the author wrote its name, or at the directive's own name.
+/// `v-model` on a component is a prop and the listener for its update, and its
+/// modifiers are a prop of their own. Each is where the author wrote its name,
+/// or at the directive's own name.
 #[test]
 fn v_model_on_a_component_passes_a_prop_and_listens_for_its_update() {
     let source = r#"<script setup>
@@ -133,7 +134,7 @@ import Child from './Child.vue'
 let a, b, c, d, e
 </script>
 <template>
-  <Child v-model.trim="a" v-model:title="b" v-model:max-size.lazy="c" v-model:[d]="e" v-model:none />
+  <Child v-model.trim="a" v-model:title="b" v-model:max-size.lazy.trim="c" v-model:[d].number="e" v-model:none.lazy />
   <input v-model="a">
 </template>
 "#;
@@ -142,19 +143,22 @@ let a, b, c, d, e
         &texts(source, &files).usages(&alone(source)),
         r#"
         <Child> import Import Child @ Child from ./Child.vue = -
+          prop modelModifiers [trim] bound - in v-model.trim="a"
           prop modelValue [v-model] bound a in v-model.trim="a"
           prop title [title] bound b in v-model:title="b"
-          prop max-size [max-size] bound c in v-model:max-size.lazy="c"
-          prop - [[d]] bound e in v-model:[d]="e"
+          prop max-sizeModifiers [lazy.trim] bound - in v-model:max-size.lazy.trim="c"
+          prop max-size [max-size] bound c in v-model:max-size.lazy.trim="c"
+          prop - [number] bound - in v-model:[d].number="e"
+          prop - [[d]] bound e in v-model:[d].number="e"
           event update:modelValue [v-model] [] - in v-model.trim="a"
           event update:title [title] [] - in v-model:title="b"
-          event update:maxSize [max-size] [] - in v-model:max-size.lazy="c"
-          event - [[d]] [] - in v-model:[d]="e"
+          event update:maxSize [max-size] [] - in v-model:max-size.lazy.trim="c"
+          event - [[d]] [] - in v-model:[d].number="e"
           v-model - ["trim"] a in v-model.trim="a"
           v-model title [] b in v-model:title="b"
-          v-model max-size ["lazy"] c in v-model:max-size.lazy="c"
-          v-model [d] [] e in v-model:[d]="e"
-          v-model none [] - in v-model:none
+          v-model max-size ["lazy", "trim"] c in v-model:max-size.lazy.trim="c"
+          v-model [d] ["number"] e in v-model:[d].number="e"
+          v-model none ["lazy"] - in v-model:none.lazy
         "#,
     );
 }

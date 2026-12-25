@@ -195,13 +195,26 @@ fn a_plain_typescript_program_knows_the_globals_the_configuration_declares() {
     let package = installed();
     let package_root = spelled(&package);
     let root = format!("{package_root}/virtual-globals");
-    let uses = "<script setup lang=\"ts\">\nconst total: number = fromFiles + fromInclude + fromPackage\nconst wrong: string = fromFiles\n</script>\n<template>{{ total }} {{ wrong }}</template>";
+    let uses = "<script setup lang=\"ts\">\nconst total: number = fromFiles + fromInclude + fromPackage + fromTypeRoot\nconst wrong: string = fromFiles\n</script>\n<template>{{ total }} {{ wrong }}</template>";
     let files = Overlay::new(
         &root,
         [
             (
                 "tsconfig.json",
-                r#"{ "files": ["App.vue", "globals.d.ts"], "include": ["env.d.ts"], "compilerOptions": { "types": ["ambient"] } }"#,
+                r#"{ "extends": "./shared/base.json", "files": ["App.vue", "globals.d.ts"], "include": ["env.d.ts"], "compilerOptions": { "types": ["ambient", "app-env"] } }"#,
+            ),
+            (
+                "shared/base.json",
+                r#"{ "compilerOptions": { "typeRoots": ["./typings"] } }"#,
+            ),
+            (
+                "shared/typings/app-env/index.d.ts",
+                "declare const fromTypeRoot: number\n",
+            ),
+            // Installed under the same name, and not what is meant.
+            (
+                "node_modules/app-env/index.d.ts",
+                "declare const fromTypeRoot: { unrelated: true }\n",
             ),
             ("globals.d.ts", "declare const fromFiles: number\n"),
             ("env.d.ts", "declare const fromInclude: number\n"),

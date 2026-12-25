@@ -395,6 +395,53 @@ fn a_project_starts_from_its_inputs_and_the_declarations_configured_for_them() {
     );
 }
 
+/// What a configuration names in `types` and what a file refers to are looked
+/// up alike: in the type roots, then among the installed packages.
+#[test]
+fn type_references_are_found_in_the_configured_type_roots() {
+    let files = Files::new([
+        (
+            "/app/tsconfig.json",
+            r#"{ "extends": "./shared/base.json", "compilerOptions": { "types": ["app-env"] } }"#,
+        ),
+        (
+            "/app/shared/base.json",
+            r#"{ "compilerOptions": { "typeRoots": ["./typings"] } }"#,
+        ),
+        (
+            "/app/shared/typings/app-env/index.d.ts",
+            "/// <reference types=\"more\" />\n/// <reference types=\"installed\" />\n",
+        ),
+        ("/app/shared/typings/more.d.ts", "declare const more: 1\n"),
+        (
+            "/app/node_modules/app-env/index.d.ts",
+            "declare const no: 1\n",
+        ),
+        (
+            "/app/node_modules/@types/more/index.d.ts",
+            "declare const no: 1\n",
+        ),
+        (
+            "/app/node_modules/installed/index.d.ts",
+            "declare const yes: 1\n",
+        ),
+    ]);
+    let app = ComponentInput::new("/app/App.vue", "<template><p/></template>");
+    let project = virtual_project(&[app], files).expect("a project");
+    assert_eq!(
+        project.roots,
+        ["/app/App.vue.ts", "/app/shared/typings/app-env/index.d.ts"]
+    );
+    assert_lines(
+        &imports(&project),
+        "
+        /app/shared/typings/app-env/index.d.ts more -> /app/shared/typings/more.d.ts
+        /app/shared/typings/app-env/index.d.ts installed -> /app/node_modules/installed/index.d.ts (package)
+        /app/tsconfig.json app-env -> /app/shared/typings/app-env/index.d.ts
+        ",
+    );
+}
+
 #[test]
 fn inputs_that_make_no_project_are_refused() {
     let row = |path| ComponentInput::new(path, "<template><p/></template>");
@@ -410,6 +457,24 @@ fn inputs_that_make_no_project_are_refused() {
     }
     let refused = virtual_project(&[row("src/row.css")], NoFiles);
     assert!(matches!(refused, Err(AnalyzeError::UnsupportedFile { .. })));
+}
+
+#[test]
+fn a_value_of_the_template_is_not_the_type_that_shares_its_name() {
+    for source in [
+        "<script lang=\"ts\">\nexport const item = 1\n</script>\n<script setup lang=\"ts\">\ntype item = string\n</script>\n<template>{{ item }}</template>\n",
+        "<script setup lang=\"ts\">\ntype item = string\nconst item = 1\n</script>\n<template>{{ item }}</template>\n",
+        "<script setup lang=\"ts\">\nconst item = 1\ntype item = string\n</script>\n<template>{{ item }}</template>\n",
+    ] {
+        let made = document("src/Item.vue", source);
+        let member = find(&made.text, "__VerterTemplateContext({ ", "item");
+        let told = made.stands_for(member);
+        let Some(StandsFor::Construct { kind, range, .. }) = told else {
+            panic!("{source}: {told:?}");
+        };
+        let value = find(source, "const ", "item");
+        assert_eq!((kind, range), (ConstructKind::ScriptBinding, value), "{source}");
+    }
 }
 
 #[test]

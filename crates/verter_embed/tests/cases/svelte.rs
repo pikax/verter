@@ -63,6 +63,7 @@ const TYPED_BEFORE_RUNES: &str = r#"<script lang="ts">
   export async function pick<T extends object>(from: T[], at: number = 0, ...rest: string[]): Promise<T> {
     return from[at]
   }
+  export function read(start: number = 0, by: (at: number) => number = (at) => at, end: number, last = true): void {}
   export function either(value: string): string
   export function either(value: number): number
   export function either(value: any): any { return value }
@@ -188,6 +189,7 @@ fn a_surface_without_runes_is_read_from_its_exports() {
         exposed seen: - @ seen
         exposed focus: () => void @ focus
         exposed pick: <T extends object>(from: T[], at?: number, ...rest: string[]) => Promise<T> @ pick
+        exposed read: (start: number | undefined, by: ((at: number) => number) | undefined, end: number, last?) => void @ read
         exposed either: - @ either
         exposed guess: - @ guess
         exposed shown: (value?: string) => value is 'x' @ shown
