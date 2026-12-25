@@ -801,8 +801,8 @@ fn declaration_over_agrees_with_declaration_apart_from_the_provider_function() {
 #[test]
 fn declaration_over_applies_the_extras_of_other_products() {
     let extras = PublicDeclarationExtras {
-        props_intersection: Some("{ title?: string }".to_string()),
-        attrs_type: Some("{ title?: string }".to_string()),
+        props_intersection: Some("{ title?: string }".into()),
+        attrs_type: Some("{ title?: string }".into()),
         reads_setup_return: false,
     };
     let rendered = picker()
@@ -883,10 +883,8 @@ fn authored_default_declaration_extras_reach_both_public_props_sites() {
     )
     .unwrap();
     let extras = PublicDeclarationExtras {
-        props_intersection: Some(
-            "Omit<import(\"vue\").AnchorHTMLAttributes, \"title\">".to_string(),
-        ),
-        attrs_type: Some("{ href?: string }".to_string()),
+        props_intersection: Some("Omit<import(\"vue\").AnchorHTMLAttributes, \"title\">".into()),
+        attrs_type: Some("{ href?: string }".into()),
         reads_setup_return: false,
     };
     let output = contract.declaration_over("__Scope", &extras).unwrap();

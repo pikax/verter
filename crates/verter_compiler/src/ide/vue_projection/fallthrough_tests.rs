@@ -129,6 +129,7 @@ fn fallthrough_default_and_explicit_inheritance_agree() {
     assert!(disabled
         .attrs
         .attrs_type
+        .as_str()
         .contains("__VerterNativeAttributes<\"a\""));
 }
 
@@ -163,7 +164,7 @@ fn fallthrough_conditional_roots_keep_a_union_including_template_arm_roots() {
         0,
         "bare native roots require no checking host"
     );
-    let props = product.fallthrough.props_type.unwrap();
+    let props = product.fallthrough.props_type.unwrap().into_string();
     assert!(props.contains("__VerterNativeAttributes<\"input\", \"html\"> | __VerterNativeAttributes<\"a\", \"html\">"), "{props}");
     inputs.declaration();
 }
@@ -175,7 +176,7 @@ fn fallthrough_subtracts_declared_props_events_and_consumed_root_keys() {
         "<div id=\"fixed\" :tabindex=\"0\" class=\"merged\"/>",
     );
     let product = inputs.project();
-    let props = product.fallthrough.props_type.unwrap();
+    let props = product.fallthrough.props_type.unwrap().into_string();
     assert!(
         props.contains("Omit<__VerterNativeAttributes<\"div\", \"html\">, Exclude<__VerterNativeKey<\"id\"> | __VerterNativeKey<\"tabindex\">, \"class\" | \"style\">>"),
         "{props}"
@@ -207,7 +208,7 @@ fn fallthrough_component_roots_publish_specialized_declaration_extras() {
         let product = Inputs::new(setup, template).project();
         assert!(product.complete, "{product:?}");
         assert!(product.declaration_extras().props_intersection.is_some());
-        assert_eq!(product.attrs.attrs_type, "Record<string, unknown>");
+        assert_eq!(product.attrs.attrs_type.as_str(), "Record<string, unknown>");
         assert_eq!(product.statements().len(), 1);
         assert!(!product.preludes().is_empty());
     }
@@ -272,6 +273,7 @@ fn fallthrough_does_not_emit_module_references_to_setup_local_components() {
     // The public declaration reads the setup scope's return, never the
     // setup-local binding; only the in-scope statement names the instance.
     let props = product.declaration_extras().props_intersection.unwrap();
+    let props = props.as_str();
     assert!(!props.contains("Child"), "{props}");
     assert!(props.contains("__verterRootArm"), "{props}");
     let statement = statement_text(&product);
@@ -286,7 +288,7 @@ fn fallthrough_consumed_component_keys_use_the_runtime_consumer_authority() {
         "<Child :real-prop=\"42\"/>",
     );
     let product = inputs.project();
-    let props = product.fallthrough.props_type.as_ref().unwrap();
+    let props = product.fallthrough.props_type.as_ref().unwrap().as_str();
     assert!(props.contains("__verterRootArm"), "{props}");
     // The arm's consumed keys leave its instance's props where the witness
     // is in scope.
@@ -337,7 +339,7 @@ fn fallthrough_consumes_model_value_listener_and_modifier_keys() {
         let text = if in_statement {
             statement_text(&product)
         } else {
-            product.fallthrough.props_type.clone().unwrap()
+            product.fallthrough.props_type.clone().unwrap().into_string()
         };
         assert!(text.contains(expected), "{text}");
         inputs.declaration();

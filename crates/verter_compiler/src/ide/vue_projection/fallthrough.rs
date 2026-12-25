@@ -65,13 +65,13 @@ pub struct RootContractSummary {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypedFallthroughContract {
     /// Type text intersected into the caller's props; `None` when nothing falls through.
-    pub props_type: Option<String>,
+    pub(crate) props_type: Option<GeneratedText>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttrsReadContract {
     /// Type text of `$attrs` / `useAttrs()`.
-    pub attrs_type: String,
+    pub(crate) attrs_type: GeneratedText,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,7 +102,7 @@ impl FallthroughProjection {
             fallthrough: TypedFallthroughContract { props_type: None },
             root_statements: Vec::new(),
             attrs: AttrsReadContract {
-                attrs_type: String::new(),
+                attrs_type: GeneratedText::default(),
             },
         }
     }
@@ -448,11 +448,14 @@ pub fn project_fallthrough(
         }
     }
     let raw = arms.join(" | ");
-    let attrs = format!("__VerterFallthrough<({raw}), ({declared})>");
+    let mut attrs = GeneratedText::marked();
+    attrs.push_str(&format!("__VerterFallthrough<({raw}), ("));
+    attrs.push(&declared);
+    attrs.push_str(")>");
     // Reading the bridge from $attrs would feed the inferred setup return
     // back into its own input (for example a v-bind="$attrs" wrapper).
     projection.attrs.attrs_type = if has_component_root {
-        "Record<string, unknown>".to_string()
+        "Record<string, unknown>".into()
     } else {
         attrs.clone()
     };

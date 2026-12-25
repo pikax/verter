@@ -620,12 +620,14 @@ impl VuePublicConstructorContract {
 
     /// The declared caller surface, shared with products that subtract consumed
     /// prop/event keys. It excludes every template-derived contribution.
-    pub(crate) fn declared_props_type(&self) -> String {
-        let mut out = GeneratedText::unmarked();
+    pub(crate) fn declared_props_type(&self) -> GeneratedText {
+        let mut out = GeneratedText::marked();
         self.write_declared_props(&mut out);
-        out.into_string()
+        out
     }
 
+    /// Write the declared caller surface. It stands in several declarations, so
+    /// each macro's part says itself what it stands for.
     fn write_declared_props(&self, out: &mut GeneratedText) {
         out.push_str("import(\"vue\").PublicProps");
         if self.normal_default.is_some() && self.inherits_normal_props() {
@@ -633,6 +635,7 @@ impl VuePublicConstructorContract {
                 " & InstanceType<typeof {OPTIONS_CONSTRUCTOR}>[\"$props\"]"
             ));
         }
+        let start = out.len();
         match &self.props {
             DeclaredSurface::None => {}
             DeclaredSurface::TypeArgument { expression, text } => {
@@ -655,6 +658,9 @@ impl VuePublicConstructorContract {
                 " & import(\"vue\").ExtractPublicPropTypes<{}>",
                 self.hoisted_type(RUNTIME_PROPS)
             )),
+        }
+        if let Some(call) = self.calls.props {
+            out.stands_for_since(start, PublicSurface::Props.construct(call));
         }
         if !self.models.is_empty() {
             self.write_model_props(out);
@@ -797,16 +803,22 @@ impl VuePublicConstructorContract {
         out.push_str(" = ");
         self.write_declared_props(&mut out);
         if let Some(intersection) = &extras.props_intersection {
-            out.push_str(&format!(" & ({intersection})"));
+            // What falls through to the root is the component's own.
+            let start = out.len();
+            out.push_str(" & (");
+            out.push(intersection);
+            out.push_str(")");
+            out.stands_for_since(start, component);
         }
         out.push_str(";\n");
         out.stands_for_since(start, props);
 
         let emit = self.emit_type(&out);
         let slots = self.slots_type(&out);
-        let (attrs_key, attrs_member) = match &extras.attrs_type {
-            Some(attrs) => (" | \"$attrs\"", format!("  readonly $attrs: {attrs};\n")),
-            None => ("", String::new()),
+        let attrs_key = if extras.attrs_type.is_some() {
+            " | \"$attrs\""
+        } else {
+            ""
         };
         let exposed_reads_setup = provider == Some(SETUP_SCOPE_PROVIDER);
         let exposed = provider.map(|provider| {
@@ -844,7 +856,13 @@ impl VuePublicConstructorContract {
             out.push(&slots);
             out.push_str(";");
             out.stands_for_since(start, slots_macro);
-            out.push_str(&format!("\n{attrs_member}}}"));
+            out.push_str("\n");
+            if let Some(attrs) = &extras.attrs_type {
+                out.push_str("  readonly $attrs: ");
+                out.push(attrs);
+                out.push_str(";\n");
+            }
+            out.push_str("}");
             if self.normal_default.is_some() {
                 let mut omitted = format!("\"$props\" | \"$emit\" | \"$slots\"{attrs_key}");
                 if !inherits_props {
@@ -1078,6 +1096,10 @@ impl VuePublicConstructorContract {
                 options.push_str(&self.hoisted_type(RUNTIME_EMITS));
             }
         }
+        // They stand in the props as well as in `$emit`.
+        if let Some(call) = self.calls.emits {
+            options.stands_for_since(0, PublicSurface::Events.construct(call));
+        }
         Some(options)
     }
 
@@ -1099,9 +1121,9 @@ impl VuePublicConstructorContract {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PublicDeclarationExtras {
     /// Intersected into the props parameter (typed fallthrough).
-    pub props_intersection: Option<String>,
+    pub(crate) props_intersection: Option<GeneratedText>,
     /// Replaces the `$attrs` member type.
-    pub attrs_type: Option<String>,
+    pub(crate) attrs_type: Option<GeneratedText>,
     /// The props intersection reads the setup scope's return (a component
     /// root's specialized surface). That return is inferred from the
     /// template context, so the context then reads [`TEMPLATE_INSTANCE`] and
@@ -1155,15 +1177,15 @@ impl VuePublicConstructorContract {
             // Keep the authored constructor, including its statics and overloads.
             // The aliases only give the checking scope names for its instance.
             if extras.props_intersection.is_some() || extras.attrs_type.is_some() {
-                let declared = self.declared_props_type();
-                let props = extras
-                    .props_intersection
-                    .as_ref()
-                    .map_or(declared.clone(), |extra| format!("{declared} & ({extra})"));
+                let declared = self.declared_props_type().into_string();
+                let props = extras.props_intersection.as_ref().map_or_else(
+                    || declared.clone(),
+                    |extra| format!("{declared} & ({})", extra.as_str()),
+                );
                 let attrs = extras
                     .attrs_type
                     .as_ref()
-                    .map(|attrs| format!(" readonly $attrs: {attrs};"))
+                    .map(|attrs| format!(" readonly $attrs: {};", attrs.as_str()))
                     .unwrap_or_default();
                 let omit = if extras.attrs_type.is_some() {
                     "\"$props\" | \"$attrs\""
