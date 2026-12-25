@@ -2,7 +2,10 @@
 // `verter_embed` supplies and TypeScript's own library files.
 //
 // Usage: node typescript_host.cjs <typescript.js>, with the project as JSON on
-// standard input. Prints the diagnostics as JSON, in UTF-16 offsets.
+// standard input. Prints the diagnostics as JSON, in UTF-16 offsets. With
+// `follow`, a list of files, it prints instead where the names in those files
+// lead: every declaration in a document once, with the first name that led
+// there.
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -62,11 +65,44 @@ const host = {
 };
 
 const program = ts.createProgram(project.roots, options, host);
-const diagnostics = [...errors, ...ts.getPreEmitDiagnostics(program)].map((diagnostic) => ({
-  file: diagnostic.file?.fileName ?? null,
-  start: diagnostic.start ?? 0,
-  length: diagnostic.length ?? 0,
-  code: diagnostic.code,
-  message: ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"),
-}));
-process.stdout.write(JSON.stringify({ diagnostics, unknown }));
+
+function follow(names) {
+  const checker = program.getTypeChecker();
+  const documents = new Set(project.documents.map(([name]) => name));
+  const led = new Map();
+  for (const name of names) {
+    const file = program.getSourceFile(name);
+    const visit = (node) => {
+      if (ts.isIdentifier(node)) {
+        let symbol = checker.getSymbolAtLocation(node);
+        if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+        for (const declaration of symbol?.declarations ?? []) {
+          if (ts.isSourceFile(declaration)) continue;
+          const target = declaration.getSourceFile();
+          const declared = ts.getNameOfDeclaration(declaration) ?? declaration;
+          if (declared === node || !documents.has(target.fileName)) continue;
+          const at = [target.fileName, declared.getStart(target), declared.getEnd()];
+          const key = JSON.stringify(at);
+          if (!led.has(key)) led.set(key, [name, node.getStart(file), node.getEnd(), ...at]);
+        }
+      }
+      node.jsDoc?.forEach(visit);
+      ts.forEachChild(node, visit);
+    };
+    visit(file);
+  }
+  return [...led.values()];
+}
+
+function check() {
+  return [...errors, ...ts.getPreEmitDiagnostics(program)].map((diagnostic) => ({
+    file: diagnostic.file?.fileName ?? null,
+    start: diagnostic.start ?? 0,
+    length: diagnostic.length ?? 0,
+    code: diagnostic.code,
+    message: ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"),
+  }));
+}
+
+const answer = project.follow ? { led: follow(project.follow) } : { diagnostics: check() };
+process.stdout.write(JSON.stringify({ ...answer, unknown }));

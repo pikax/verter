@@ -78,7 +78,7 @@ const wrong: number = 'text'
 const MATH: &str = "export const double = (n: number): number => n * 2\n";
 
 /// What `typescript_host.cjs` reads: `project`, and the options it needs.
-fn program(project: &VirtualProject) -> Value {
+pub(super) fn program(project: &VirtualProject) -> Value {
     let mut options = json!({ "strict": true, "module": "esnext", "checkJs": true });
     for option in REQUIRED_COMPILER_OPTIONS {
         options[option.name] = match option.value {
@@ -108,7 +108,7 @@ fn program(project: &VirtualProject) -> Value {
     })
 }
 
-fn check(package: &Path, program: &Value) -> Value {
+pub(super) fn check(package: &Path, program: &Value) -> Value {
     let mut node = Command::new("node")
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/typescript_host.cjs"))
         .arg(package.join("node_modules/typescript/lib/typescript.js"))

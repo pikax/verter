@@ -78,7 +78,8 @@ use crate::ide::vue_projection::attribute_operations::{
     RuntimeKey, RuntimePropertyKeyPlan, VueAttributeOp, VueAttributeSequence, WriteValue,
 };
 use crate::ide::vue_projection::callback_reentry::{
-    CallbackReentryPlan, EXPRESSION_HANDLER_OPEN, STATEMENTS_HANDLER_OPEN,
+    push_handler_open, CallbackReentryPlan, EXPRESSION_HANDLER_OPEN, HANDLER_PARAMETER,
+    STATEMENTS_HANDLER_OPEN,
 };
 use crate::ide::vue_projection::checking_fragment::{CheckingFragment, StatementPhase};
 use crate::ide::vue_projection::generic_interop::{
@@ -203,9 +204,12 @@ impl MemberValue {
                 spelling,
                 statements: true,
                 ..
-            } => format!("{STATEMENTS_HANDLER_OPEN}{spelling};\n}}"),
+            } => format!("({HANDLER_PARAMETER}{STATEMENTS_HANDLER_OPEN}{spelling};\n}}"),
             Self::InlineHandler { spelling, .. } => {
-                format!("{EXPRESSION_HANDLER_OPEN}{})", trim_handler_body(spelling))
+                format!(
+                    "({HANDLER_PARAMETER}{EXPRESSION_HANDLER_OPEN}{})",
+                    trim_handler_body(spelling)
+                )
             }
             Self::StaticText(text) => quote(text),
             Self::Valueless => "true".to_string(),
@@ -687,11 +691,11 @@ impl<'w> FragmentWriter<'w> {
                 if !self.reentry.pending {
                     fragment.append(self.reentry.inline_handler(id, *statements));
                 } else if *statements {
-                    fragment.push_synth(STATEMENTS_HANDLER_OPEN);
+                    push_handler_open(fragment, id, STATEMENTS_HANDLER_OPEN);
                     self.expression(fragment, id);
                     fragment.push_synth(";\n}");
                 } else {
-                    fragment.push_synth(EXPRESSION_HANDLER_OPEN);
+                    push_handler_open(fragment, id, EXPRESSION_HANDLER_OPEN);
                     self.expression(fragment, id);
                     fragment.push_synth(")");
                 }

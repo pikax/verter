@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use verter_compiler::code_transform::{MappingSpan, ProjectedClass};
 use verter_compiler::framework_common::vue_projection_backend::{
-    AuthoredRole, AuthoredRoles, CheckingDialect, Restatements, PUBLIC_COMPONENT,
+    self as backend, AuthoredRole, AuthoredRoles, CheckingDialect, Constructs, Restatements,
+    PUBLIC_COMPONENT,
 };
 use verter_session::content_mapper::{CarrierAnswer, ContentMapper};
 use verter_session::sfc_projection_mapper::{
@@ -79,6 +80,7 @@ pub struct VirtualDocument {
     map: Option<Arc<ContentMapper>>,
     roles: AuthoredRoles,
     restatements: Restatements,
+    constructs: Constructs,
 }
 
 /// The language a virtual document is written in, as TypeScript's
@@ -142,6 +144,63 @@ pub enum Origin {
     Template,
 }
 
+/// What a declaration of the generated text was generated for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum StandsFor {
+    /// A construct of the component.
+    #[non_exhaustive]
+    Construct {
+        kind: ConstructKind,
+        /// The construct, in the component as given.
+        range: ByteRange,
+    },
+    /// No construct: other generated code needs it.
+    Helper,
+    /// Verter does not know.
+    Unknown,
+}
+
+/// The kind of construct a generated declaration stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum ConstructKind {
+    /// The component or its instance. The range is that of the default export,
+    /// or of the whole file when the component writes none. A component that
+    /// declares no props, events, slots or exposed members has generated types
+    /// for them all the same, and those stand for the component.
+    Component,
+    /// The `defineProps` call, one of the props in it, or the type written for
+    /// `$props()`.
+    Props,
+    /// The `defineEmits` call, or one of the events in it.
+    Emits,
+    /// The `defineSlots` call, or one of the slots in it.
+    Slots,
+    /// The `defineExpose` call.
+    Exposed,
+    /// A `defineModel` call: its prop, its modifiers and its event.
+    Model,
+    /// A type parameter in the `generic` attribute.
+    GenericParameter,
+    /// A template reference: the script's name for it.
+    TemplateRef,
+    /// A name the script declares, the result of a macro included, as the
+    /// template sees it.
+    ScriptBinding,
+    /// The use of a component in the template: its tag, or the value of `is`.
+    ComponentUse,
+    /// The use of a native element or a slot outlet: its tag.
+    Element,
+    /// The dynamic name of a slot given to a component.
+    ProvidedSlot,
+    /// An inline event handler, for its `$event`.
+    EventHandler,
+    /// Another expression of the template, such as the list of a `v-for` or a
+    /// `{@const …}`.
+    TemplateExpression,
+}
+
 /// Where a range of one text lies in the other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -196,6 +255,36 @@ impl VirtualDocument {
             let written = self.restatements.authored(asked)?;
             let range = byte_range(written);
             Some(self.mapped(range, generated, range))
+        })
+    }
+
+    /// What a declaration in the synthetic text was generated for. Ask with the
+    /// range of the declaration's name.
+    ///
+    /// The generator recorded the answer when it wrote the declaration; what it
+    /// did not record is [`StandsFor::Unknown`]. A declaration that repeats the
+    /// author's, as the type of a prop does, answers with the range of the one
+    /// repeated.
+    ///
+    /// `None` when the author wrote the text, so that
+    /// [`to_original`](Self::to_original) answers where, or when it is not a
+    /// range of the text.
+    pub fn stands_for(&self, generated: ByteRange) -> Option<StandsFor> {
+        self.text.get(generated.start..generated.end)?;
+        if self.to_original(generated).is_some() {
+            return None;
+        }
+        let asked = mapping_span(generated)?;
+        Some(match self.constructs.of(asked) {
+            backend::StandsFor::Construct(construct) => {
+                let repeated = self.restatements.authored(asked);
+                StandsFor::Construct {
+                    kind: construct_kind(construct.kind),
+                    range: byte_range(repeated.unwrap_or(construct.range)),
+                }
+            }
+            backend::StandsFor::Helper => StandsFor::Helper,
+            backend::StandsFor::Unknown => StandsFor::Unknown,
         })
     }
 
@@ -370,6 +459,7 @@ impl Generator {
         let external = |id: &str| paths.external(id).unwrap_or(id).to_owned();
         let module = result.module.as_ref();
         let restatements = module.map(|module| module.restatements.clone());
+        let constructs = module.map(|module| module.constructs.clone());
         VirtualDocument {
             path: external(canonical_id),
             file_name: external(&result.virtual_file),
@@ -385,6 +475,7 @@ impl Generator {
             complete: result.complete,
             source: Arc::clone(source),
             restatements: restatements.unwrap_or_default(),
+            constructs: constructs.unwrap_or_default(),
             map: result.plane,
             roles,
         }
@@ -426,6 +517,7 @@ impl Generator {
             complete: made.complete,
             source: Arc::clone(source),
             restatements: Restatements::default(),
+            constructs: made.constructs,
             map: made.plane,
             roles: made.roles,
         }
@@ -490,6 +582,25 @@ fn diagnostics(reported: &[MapperDiagnostic]) -> Vec<Diagnostic> {
         .collect();
     diagnostics.sort_by_key(|diagnostic| (diagnostic.range.start, diagnostic.range.end));
     diagnostics
+}
+
+fn construct_kind(kind: backend::ConstructKind) -> ConstructKind {
+    match kind {
+        backend::ConstructKind::Component => ConstructKind::Component,
+        backend::ConstructKind::Props => ConstructKind::Props,
+        backend::ConstructKind::Emits => ConstructKind::Emits,
+        backend::ConstructKind::Slots => ConstructKind::Slots,
+        backend::ConstructKind::Exposed => ConstructKind::Exposed,
+        backend::ConstructKind::Model => ConstructKind::Model,
+        backend::ConstructKind::GenericParameter => ConstructKind::GenericParameter,
+        backend::ConstructKind::TemplateRef => ConstructKind::TemplateRef,
+        backend::ConstructKind::ScriptBinding => ConstructKind::ScriptBinding,
+        backend::ConstructKind::ComponentUse => ConstructKind::ComponentUse,
+        backend::ConstructKind::Element => ConstructKind::Element,
+        backend::ConstructKind::ProvidedSlot => ConstructKind::ProvidedSlot,
+        backend::ConstructKind::EventHandler => ConstructKind::EventHandler,
+        backend::ConstructKind::TemplateExpression => ConstructKind::TemplateExpression,
+    }
 }
 
 fn byte_range(span: MappingSpan) -> ByteRange {

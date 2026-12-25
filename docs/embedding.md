@@ -176,6 +176,51 @@ TypeScript finds the declaration of a prop. `document.to_declaration(range)`
 answers as `to_original` does and also follows those repetitions, so use it for
 declarations and `to_original` for diagnostics.
 
+Most declarations in synthetic text were generated for something the author
+wrote. `document.stands_for(range)` says for what, given the range of the
+declaration's name:
+
+```rust
+use verter_embed::{ConstructKind, StandsFor};
+
+match document.stands_for(declared) {
+    // The author's own text: `to_original` answers.
+    None => {}
+    // Generated for this construct of the component.
+    Some(StandsFor::Construct { kind, range, .. }) => {
+        let declares_props = kind == ConstructKind::Props;
+        let written = &source[range.start..range.end];
+    }
+    // `Helper`: for no construct. `Unknown`: Verter does not know.
+    Some(_) => {}
+}
+```
+
+| `ConstructKind`      | The construct at `range`                                                        |
+| -------------------- | ------------------------------------------------------------------------------- |
+| `Component`          | The default export, or the whole file when there is none                        |
+| `Props`              | `defineProps(…)` or one of its props, or the type of Svelte's `$props()`        |
+| `Emits`              | `defineEmits(…)` or one of its events                                           |
+| `Slots`              | `defineSlots(…)` or one of its slots                                            |
+| `Exposed`            | `defineExpose(…)`                                                               |
+| `Model`              | `defineModel(…)`, for its prop, its modifiers and its event                     |
+| `GenericParameter`   | A parameter in `generic="…"`                                                    |
+| `TemplateRef`        | The script's name for a template reference                                      |
+| `ScriptBinding`      | A name the script declares, a macro's result among them, as the template has it |
+| `ComponentUse`       | The tag of a component in the template, or the value of its `is`                |
+| `Element`            | The tag of a native element or a `<slot>`                                       |
+| `ProvidedSlot`       | The dynamic name of a slot given to a component                                 |
+| `EventHandler`       | An inline event handler                                                         |
+| `TemplateExpression` | Another expression of the template, such as the list of a `v-for`               |
+
+A component that declares no props, events or slots has generated types for them
+all the same, and those stand for the component. The answer is recorded when the
+code is generated, never read from a generated name, so what was not recorded is
+`Unknown`. The names of generated declarations may change in any release.
+
+The members a component passes to `defineExpose` are the author's own text in
+the document, so a use of one leads to the author's text and `to_original` answers.
+
 The type parameters in a `generic="…"` attribute are checked, but the code
 generated for them is synthetic: they have no mapping. No code is generated for
 a `v-bind()` in a style, so it is neither checked nor mapped.

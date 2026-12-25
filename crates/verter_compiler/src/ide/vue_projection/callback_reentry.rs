@@ -4,18 +4,41 @@ use crate::framework_common::projection_plan::{
     AdmittedExpressionId, AttributeOpKind, HandlerShape, LexicalScopeId, OrderedAttributeOp,
     PlanSnapshotId, ProjectionPlan,
 };
+use crate::ide::constructs::ConstructKind;
 use crate::ide::vue_projection::branches::{
     GuardPolarity, GuardStep, TemplateBranchProjection, TemplateItem,
 };
-use crate::ide::vue_projection::checking_fragment::{CheckingFragment, TemplateBlockId, UseHost};
+use crate::ide::vue_projection::checking_fragment::{
+    CheckingFragment, Named, TemplateBlockId, UseHost,
+};
 
-/// Opens an inline handler whose body is a statement list. The handler reads
-/// `$event` first, as Vue's own template checker does, so `noUnusedParameters`
-/// never reports the parameter of a handler that does not use it.
-pub(super) const STATEMENTS_HANDLER_OPEN: &str = "($event) => { void $event;\n";
-/// Opens an inline handler whose body is one expression. The comma keeps the
-/// expression's value as the callback's result.
-pub(super) const EXPRESSION_HANDLER_OPEN: &str = "($event) => (void $event, ";
+/// The parameter of an inline handler.
+pub(super) const HANDLER_PARAMETER: &str = "$event";
+/// What follows the parameter of an inline handler whose body is a statement
+/// list. The handler reads `$event` first, as Vue's own template checker does,
+/// so `noUnusedParameters` never reports the parameter of a handler that does
+/// not use it.
+pub(super) const STATEMENTS_HANDLER_OPEN: &str = ") => { void $event;\n";
+/// What follows the parameter of an inline handler whose body is one
+/// expression. The comma keeps the expression's value as the callback's
+/// result.
+pub(super) const EXPRESSION_HANDLER_OPEN: &str = ") => (void $event, ";
+
+/// Open the inline handler authored as `value`; `open` is what follows its
+/// parameter.
+pub(super) fn push_handler_open(
+    fragment: &mut CheckingFragment,
+    value: &AdmittedExpressionId,
+    open: &str,
+) {
+    fragment
+        .push_synth("(")
+        .push_named(
+            HANDLER_PARAMETER,
+            Named::Expression(ConstructKind::EventHandler, value.clone()),
+        )
+        .push_synth(open);
+}
 
 /// Which framework-created callback this is. An authored arrow or function
 /// and a handler reference are never callbacks here: their closures keep
@@ -123,11 +146,11 @@ impl CallbackReentryPlan {
         }
         let mut fragment = CheckingFragment::new();
         if statements {
-            fragment.push_synth(STATEMENTS_HANDLER_OPEN);
+            push_handler_open(&mut fragment, value, STATEMENTS_HANDLER_OPEN);
             fragment.push_expression(value.clone());
             fragment.push_synth(";\n}");
         } else {
-            fragment.push_synth(EXPRESSION_HANDLER_OPEN);
+            push_handler_open(&mut fragment, value, EXPRESSION_HANDLER_OPEN);
             fragment.push_expression(value.clone());
             fragment.push_synth(")");
         }
@@ -158,7 +181,8 @@ fn guarded_callback(
     kind: CallbackKind,
     replayed: &[GuardStep],
 ) -> CheckingFragment {
-    let mut fragment = CheckingFragment::synth(STATEMENTS_HANDLER_OPEN);
+    let mut fragment = CheckingFragment::new();
+    push_handler_open(&mut fragment, value, STATEMENTS_HANDLER_OPEN);
     for step in replayed {
         push_guard(&mut fragment, step);
     }

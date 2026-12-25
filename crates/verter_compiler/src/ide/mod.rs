@@ -53,6 +53,7 @@ macro_rules! vue_jsx_intrinsic_elements_alias {
 }
 
 pub mod condition_narrowing;
+pub mod constructs;
 pub mod projection_declarations;
 pub mod projection_recovery;
 pub mod script;

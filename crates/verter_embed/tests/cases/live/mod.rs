@@ -4,6 +4,7 @@
 //! The provider lane of the CI runs this module and the provider-free gate does
 //! not, so a case that needs no installed compiler belongs outside it.
 
+mod synthesized;
 mod type_host;
 mod type_host_process;
 mod typescript;

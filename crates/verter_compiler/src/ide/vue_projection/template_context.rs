@@ -3,11 +3,14 @@
 
 use verter_parser::types::BindingType;
 
-use crate::ide::vue_projection::checking_fragment::{CheckingFragment, PreludeDeclaration};
+use crate::ide::constructs::ConstructKind;
+use crate::ide::vue_projection::checking_fragment::{CheckingFragment, Named, PreludeDeclaration};
 use crate::ide::vue_projection::public_constructor::{
     VuePublicConstructorContract, PUBLIC_INSTANCE, PUBLIC_PROPS, TEMPLATE_INSTANCE, TEMPLATE_PROPS,
 };
-use crate::ide::vue_projection::script_setup::{ScriptProjectionFacts, SetupStatementKind};
+use crate::ide::vue_projection::script_setup::{
+    ScriptProjectionFacts, SetupStatementKind, SourceRange,
+};
 
 /// Binding every qualified template identifier is read through.
 pub const TEMPLATE_CONTEXT: &str = "__VerterCtx";
@@ -28,6 +31,8 @@ pub struct ContextBinding {
     /// binding is reassignable (`let` or `var`), so a read in the template
     /// must not count as a read before a later assignment.
     pub getter: bool,
+    /// Where the script declares it.
+    pub declared: Option<SourceRange>,
 }
 
 /// The one context statement of a module.
@@ -49,41 +54,37 @@ impl TemplateContextView {
     /// assignment and stays assignable from the template.
     #[must_use]
     pub fn statement(&self) -> CheckingFragment {
-        CheckingFragment::synth(format!(
-            "const {TEMPLATE_CONTEXT} = {};\n",
-            self.call_text()
-        ))
+        let mut statement = CheckingFragment::synth(format!("const {TEMPLATE_CONTEXT} = "));
+        self.push_call(&mut statement);
+        statement
     }
 
     /// The context call alone, as a statement: keeps the listed bindings
     /// read when no emitted statement reads the context.
     #[must_use]
     pub fn unread_statement(&self) -> CheckingFragment {
-        CheckingFragment::synth(format!("{};\n", self.call_text()))
+        let mut statement = CheckingFragment::new();
+        self.push_call(&mut statement);
+        statement
     }
 
-    fn call_text(&self) -> String {
-        let members: Vec<String> = self
-            .bindings
-            .iter()
-            .map(|binding| {
-                let name = &binding.name;
-                if binding.getter {
-                    format!("get {name}() {{ return {name}; }}, set {name}(v) {{ {name} = v; }}")
-                } else {
-                    name.clone()
-                }
-            })
-            .collect();
-        let object = if members.is_empty() {
-            "{}".to_string()
-        } else {
-            format!("{{ {} }}", members.join(", "))
-        };
-        format!(
-            "__VerterTemplateContext({object}, null! as {})",
-            self.instance_type
-        )
+    fn push_call(&self, statement: &mut CheckingFragment) {
+        statement.push_synth("__VerterTemplateContext({");
+        for (index, binding) in self.bindings.iter().enumerate() {
+            statement.push_synth(if index > 0 { ", " } else { " " });
+            let name = &binding.name;
+            let member = if binding.getter {
+                format!("get {name}() {{ return {name}; }}, set {name}(v) {{ {name} = v; }}")
+            } else {
+                name.clone()
+            };
+            let names = binding.declared.map_or(Named::Unknown, |range| {
+                Named::Range(ConstructKind::ScriptBinding, range)
+            });
+            statement.push_named(member, names);
+        }
+        let close = if self.bindings.is_empty() { "" } else { " " };
+        statement.push_synth(format!("{close}}}, null! as {});\n", self.instance_type));
     }
 }
 
@@ -135,6 +136,12 @@ pub fn project_template_context(
         bindings.push(ContextBinding {
             name: name.clone(),
             getter,
+            declared: script
+                .module
+                .declared_names
+                .iter()
+                .rfind(|(declared, _)| declared == name)
+                .map(|&(_, range)| range),
         });
     }
     let args = if public.binder.is_empty() {
