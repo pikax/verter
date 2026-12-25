@@ -160,9 +160,6 @@ fn finish_workload(workload: &Workload, exit_ns: u64) -> Exited {
 /// Wait until the child has ended (see [`crate::Fault::EndBeforeRelease`]).
 /// The limit only keeps a watchdog from outliving a supervisor that gave up.
 fn hold_until_ended(workload: &Workload, wakeups: &Wakeups) {
-    if !Workload::RUNS_BEFORE_RELEASE {
-        workload.kill();
-    }
     let held = Instant::now();
     while !exited(workload.pid()) && held.elapsed() < HANDSHAKE_LIMIT * 2 {
         poll_readable(wakeups.fd(), HANDSHAKE_LIMIT);

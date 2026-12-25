@@ -59,9 +59,8 @@ use report::Report;
 /// - `telemetry-midrun`: the third telemetry observation fails.
 /// - `die-after-spawn`: the supervisor dies, as a crash would, right after
 ///   the child exists and before it is released (it prints the child's pid).
-/// - `end-before-release`: the watchdog (Unix) looks at the release request
-///   only once the child has ended. A child that is suspended until its
-///   release (macOS) cannot end by itself, so there it is killed.
+/// - `end-before-release` (Linux): the watchdog looks at the release request
+///   only once the child, which runs from its spawn, has ended.
 pub const FAULT_ENV: &str = "VERTER_SUPERVISE_FAULT";
 
 /// An injected fault (see [`FAULT_ENV`]).

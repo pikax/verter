@@ -206,20 +206,3 @@ fn assert_launched_only_inside_a_cgroup(name: &str, env: &[(&str, &str)]) {
         assert_eq!(str_field(&run.result, "backend"), Some("linux-cgroup-v2"));
     }
 }
-
-/// The program is suspended until its release, so a child that ended before
-/// it was killed from outside and never ran.
-#[cfg(target_os = "macos")]
-#[test]
-fn a_child_that_ends_before_its_release_is_refused() {
-    let dir = scratch("ends-before-release");
-    let marker = dir.join("ran");
-    let marker_text = marker.to_string_lossy().into_owned();
-    let run = supervise_in(
-        &dir,
-        LIMITS,
-        &["touch", &marker_text],
-        &[(verter_supervise::FAULT_ENV, "end-before-release")],
-    );
-    assert_refused(&run, &marker, "ended before its release");
-}
