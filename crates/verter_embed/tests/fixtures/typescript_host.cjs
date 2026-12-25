@@ -9,13 +9,9 @@
 const fs = require("node:fs");
 const path = require("node:path");
 
-const mark = (what) => console.error(what, Math.round(performance.now()));
-mark("node");
 const typescript = path.resolve(process.argv[2]);
 const ts = require(typescript);
-mark("typescript");
 const project = JSON.parse(fs.readFileSync(0, "utf8"));
-mark("input");
 
 const files = new Map([...project.documents, ...project.files]);
 const targets = new Map(
@@ -75,7 +71,6 @@ const host = {
 };
 
 const program = ts.createProgram(project.roots, options, host);
-mark("program " + program.getSourceFiles().length);
 
 function follow(names) {
   const checker = program.getTypeChecker();
@@ -117,5 +112,4 @@ function check() {
 }
 
 const answer = project.follow ? { led: follow(project.follow) } : { diagnostics: check() };
-mark("answer");
 process.stdout.write(JSON.stringify({ ...answer, unknown }));

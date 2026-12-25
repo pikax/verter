@@ -51,7 +51,7 @@ impl Session {
         let paths = ProjectPaths::new(input.path, input.root)?;
         let source: Arc<str> = input.text()?.into();
         let files = ProjectFiles::new(files, &paths, BTreeMap::new());
-        let (workspace, _) = files.workspace(&paths, &source);
+        let workspace = files.workspace(&paths, &source);
 
         let host = VerterHost::new_with_scheduler_config(
             HostConfig {
@@ -189,32 +189,38 @@ impl ProjectFiles {
         }
     }
 
-    /// The project around the file `paths` names, holding `source`, and the
-    /// configuration that file follows.
-    pub(crate) fn workspace(
-        &self,
-        paths: &ProjectPaths,
-        source: &Arc<str>,
-    ) -> (MemoryWorkspace, Option<IdeProjectConfig>) {
-        let workspace = MemoryWorkspace::new(MemoryOptions {
-            roots: vec![paths.root.clone()],
+    /// A workspace over the project around the file `paths` names, holding
+    /// `source`.
+    pub(crate) fn workspace(&self, paths: &ProjectPaths, source: &Arc<str>) -> MemoryWorkspace {
+        let workspace = self.workspace_of(&self.projects(paths));
+        workspace.inject_file(paths.file.clone(), Arc::clone(source));
+        workspace
+    }
+
+    /// The projects around the file `paths` names.
+    pub(crate) fn projects(&self, paths: &ProjectPaths) -> Projects {
+        projects(&self.unconfigured(&paths.root), paths)
+    }
+
+    /// A workspace that resolves imports the way `projects` do. It depends on
+    /// nothing else, so files with the same projects around them can share it.
+    pub(crate) fn workspace_of(&self, projects: &Projects) -> MemoryWorkspace {
+        let workspace = self.unconfigured(&projects.root);
+        workspace.configure_resolver(projects.resolver.clone());
+        workspace
+    }
+
+    fn unconfigured(&self, root: &str) -> MemoryWorkspace {
+        MemoryWorkspace::new(MemoryOptions {
+            roots: vec![root.to_owned()],
             ..MemoryOptions::default()
         })
-        .with_supplied_files(Arc::clone(&self.files));
-        workspace.inject_file(paths.file.clone(), Arc::clone(source));
-        let Projects { resolver, followed } = projects(&workspace, paths);
-        workspace.configure_resolver(resolver);
-        (workspace, followed)
+        .with_supplied_files(Arc::clone(&self.files))
     }
 
     /// The configuration that decides the options of the file `paths` names.
     pub(crate) fn configuration(&self, paths: &ProjectPaths) -> Option<String> {
-        let workspace = MemoryWorkspace::new(MemoryOptions {
-            roots: vec![paths.root.clone()],
-            ..MemoryOptions::default()
-        })
-        .with_supplied_files(Arc::clone(&self.files));
-        projects(&workspace, paths).followed?.tsconfig_path
+        self.projects(paths).followed?.tsconfig_path
     }
 
     /// What `configuration` brings into its programs without an import.
@@ -311,12 +317,14 @@ impl SuppliedFileSource for CallerFiles {
 }
 
 /// The projects around one file.
-struct Projects {
+#[derive(PartialEq, Eq)]
+pub(crate) struct Projects {
+    root: String,
     /// Those imports are resolved with: every configuration looked at, and a
     /// project without configuration for the files none of them covers.
     resolver: Vec<IdeProjectConfig>,
     /// The configuration the file follows.
-    followed: Option<IdeProjectConfig>,
+    pub(crate) followed: Option<IdeProjectConfig>,
 }
 
 /// The projects around the file `paths` names. The configurations are the
@@ -379,7 +387,11 @@ fn projects(workspace: &MemoryWorkspace, paths: &ProjectPaths) -> Projects {
         }
     };
     resolver.push(uncovered);
-    Projects { resolver, followed }
+    Projects {
+        root: paths.root.clone(),
+        resolver,
+        followed,
+    }
 }
 
 /// Add the project of `config` and of every one it references to `projects`,

@@ -217,14 +217,7 @@ fn accounted_for(half: fn(&[String]) -> &[String], also: &[&str]) {
             .iter()
             .map(|path| ComponentInput::new(path, &sources[&**path]).with_root(&root))
             .collect();
-        let begun = std::time::Instant::now();
         let project = virtual_project(&inputs, examples.clone()).expect("the project");
-        eprintln!(
-            "project {:?}: {} documents, {} files",
-            begun.elapsed(),
-            project.documents.len(),
-            project.files.len()
-        );
         let follow: Vec<&str> = project
             .documents
             .iter()
