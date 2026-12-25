@@ -111,7 +111,7 @@ fn a_shorthand_named_by_a_reserved_word_keeps_the_companion_module() {
 }
 
 /// Every component and TypeScript module below a directory.
-fn sources(directory: &Path, found: &mut Vec<PathBuf>) {
+pub(crate) fn sources(directory: &Path, found: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(directory).expect("the directory") {
         let path = entry.expect("an entry").path();
         if path.is_dir() {

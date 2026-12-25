@@ -5,7 +5,8 @@
 // standard input. Prints the diagnostics as JSON, in UTF-16 offsets. With
 // `follow`, a list of files, it prints instead where the names in those files
 // lead: every declaration in a document once, with the first name that led
-// there.
+// there. With `declared` it prints where the names are that each document
+// declares.
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -101,6 +102,31 @@ function follow(names) {
   return [...led.values()];
 }
 
+// The names each document declares, as TypeScript binds them. Only an import is
+// left out, which leads on to what it names, and a declaration without a name.
+function declared() {
+  // Asking for the checker binds the files.
+  program.getTypeChecker();
+  return project.documents.map(([name]) => {
+    const file = program.getSourceFile(name);
+    const found = new Map();
+    const visit = (node) => {
+      const symbol = ts.isSourceFile(node) ? undefined : node.symbol;
+      if (symbol && !(symbol.flags & ts.SymbolFlags.Alias)) {
+        const named = ts.getNameOfDeclaration(node);
+        if (named || symbol.escapedName === "default") {
+          const at = [(named ?? node).getStart(file), (named ?? node).getEnd()];
+          found.set(at.join(), at);
+        }
+      }
+      node.jsDoc?.forEach(visit);
+      ts.forEachChild(node, visit);
+    };
+    visit(file);
+    return [...found.values()];
+  });
+}
+
 function check() {
   return [...errors, ...ts.getPreEmitDiagnostics(program)].map((diagnostic) => ({
     file: diagnostic.file?.fileName ?? null,
@@ -111,5 +137,9 @@ function check() {
   }));
 }
 
-const answer = project.follow ? { led: follow(project.follow) } : { diagnostics: check() };
+const answer = project.declared
+  ? { declared: declared() }
+  : project.follow
+    ? { led: follow(project.follow) }
+    : { diagnostics: check() };
 process.stdout.write(JSON.stringify({ ...answer, unknown }));
