@@ -185,6 +185,43 @@ fn template_facts_match_the_legacy_compile_at_its_edges() {
     }
 }
 
+/// An expression written with character references says what it says without
+/// them, and its ranges cover it as it is written.
+#[test]
+fn recovered_facts_read_the_decoded_expression_at_its_written_range() {
+    let written = r#"<script setup>const foobar = 1</script><template><Child :a="foo&#98;ar === 'a&amp;b'" :b="ok +" /></template>"#;
+    let plain = written.replace("&#98;", "b").replace("&amp;", "&");
+    let facts = |source: &str| {
+        VueSemanticAuthority
+            .recovered_template_facts(source, &artifact_for(source))
+            .expect("facts")
+    };
+    let (read, expected) = (facts(written), facts(&plain));
+
+    let directive = &read.data.elements[0].directives[0];
+    assert_eq!(directive.expression.as_deref(), Some("foobar === 'a&b'"));
+    let range = directive.expression_span.expect("a value");
+    assert_eq!(range.slice(written), "foo&#98;ar === 'a&amp;b'");
+
+    let reference = &read.data.identifier_references[0];
+    assert_eq!(reference.name, "foobar");
+    assert_eq!(reference.span.slice(written), "foo&#98;ar");
+
+    // The broken expression after them is reported at the same place.
+    let reported = |facts: &TemplateFactsProduct, source: &str| -> Vec<_> {
+        facts
+            .diagnostics
+            .iter()
+            .map(|diagnostic| {
+                let rest = source[diagnostic.span.start as usize..].to_owned();
+                (diagnostic.code.clone(), diagnostic.span.len(), rest)
+            })
+            .collect()
+    };
+    assert!(!expected.diagnostics.is_empty());
+    assert_eq!(reported(&read, written), reported(&expected, &plain));
+}
+
 #[test]
 fn the_authority_and_the_builder_agree() {
     let source = r#"<template><Child :n="count" /><KeepAlive /><x-y /></template>"#;
