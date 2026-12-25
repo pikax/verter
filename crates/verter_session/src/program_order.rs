@@ -38,7 +38,7 @@ use verter_session_query::resolution::path_utils::{join_paths, parent_dir};
 use verter_session_query::resolution::{
     AmbientSymbolHit, ProjectId, ProjectStableKey, SemanticCompilerOptions,
 };
-use verter_workspace::config::declarations_package;
+use verter_workspace::package_index::declarations_package;
 use verter_workspace::{
     AmbientLibsByProject, CanonicalPath, ProjectPayload, WorkspaceAccess, WorkspaceSnapshot,
 };

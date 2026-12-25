@@ -9,7 +9,7 @@ use verter_parser::utils::oxc::script::route_inventory::{modules_named_by, Named
 use verter_session_query::resolution::{
     join_paths, ResolutionContext, ResolvePhase, ResolveRequestKind,
 };
-use verter_workspace::config::declarations_package;
+use verter_workspace::package_index::declarations_package;
 use verter_workspace::{MemoryWorkspace, WorkspaceRead};
 
 use crate::input::{AnalyzeError, ComponentInput, FileAccess, RequestedFile};
