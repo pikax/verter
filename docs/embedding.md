@@ -117,7 +117,9 @@ On a component, `v-model:title="title"` is listed as the prop `title`, the event
 leaves the prop and the event without a name.
 
 `type_text` is a type as its author wrote it, such as `string | undefined` or
-`[String, Number]`. Nothing is inferred: it is absent where no type is written.
+`[String, Number]`. A function a Svelte component exports is written as the type
+`(id: number) => void`. Nothing is inferred: it is absent where no type is
+written, a function's return type included.
 
 ## Virtual code
 
@@ -419,13 +421,17 @@ A few things have no counterpart in Vue:
 
 What Verter does not know is reported, never left out in silence:
 
-| Code                           | Meaning                                                              |
-| ------------------------------ | -------------------------------------------------------------------- |
-| `svelte-unsupported-construct` | A block, tag, `svelte:` element or directive Verter does not support |
-| `svelte-unreadable-expression` | An expression that is not valid JavaScript or TypeScript             |
+| Code                           | Meaning                                                                                 |
+| ------------------------------ | --------------------------------------------------------------------------------------- |
+| `svelte-unsupported-construct` | A block, tag, `svelte:` element or directive Verter does not support                    |
+|                                | A `$props()` that takes props neither a pattern nor a type names                        |
+| `svelte-unreadable-expression` | An expression that is not valid JavaScript or TypeScript                                |
+| `nesting-too-deep`             | An element or block inside 128 others; neither its content nor what follows it was read |
 
-Either sets `template_status` to `Partial` and leaves the virtual document not
-`complete`; the names and components in the rest of the markup are still listed.
+Each sets `template_status` to `Partial` and leaves the virtual document not
+`complete`; except after `nesting-too-deep`, the names and components in the rest
+of the markup are still listed. The `$props()` case is about the script: it
+leaves only `surface` not `complete`.
 
 A module of runes (`.svelte.ts`, `.svelte.js`) is a script, not a
 component, and is refused.

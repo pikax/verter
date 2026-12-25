@@ -45,8 +45,11 @@ pub struct SvelteTemplateInventory {
     pub unsupported: Vec<SvelteUnsupportedMarkup>,
     /// The expressions and patterns that do not parse.
     pub unread: Vec<Span>,
-    /// An expression could not be read or a construct is unknown, so names
-    /// may be missing or resolved in the wrong scope.
+    /// The markup nests too deep, so whatever follows that point is missing
+    /// from every list, scripts included.
+    pub cut_short: bool,
+    /// The markup is cut short, an expression could not be read or a construct
+    /// is unknown, so names may be missing or resolved in the wrong scope.
     pub incomplete: bool,
 }
 
@@ -183,7 +186,9 @@ impl SvelteTemplateInventory {
         let identifiers = identifiers.finish();
         found.references = identifiers.references;
         found.unread = identifiers.unread;
-        found.incomplete = identifiers.incomplete || !found.unsupported.is_empty();
+        found.cut_short = parsed.nested_too_deep.is_some();
+        found.incomplete =
+            found.cut_short || identifiers.incomplete || !found.unsupported.is_empty();
         found.usages.sort_by_key(|usage| usage.span.start);
         found
     }

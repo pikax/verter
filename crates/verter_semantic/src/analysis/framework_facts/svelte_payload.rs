@@ -305,6 +305,7 @@ pub(super) fn stable_candidate_hash(candidates: &SvelteScriptCandidates) -> [u8;
         export.local_name.hash(&mut hasher);
         export.owner.hash(&mut hasher);
         export.binding_key.hash(&mut hasher);
+        export.type_text.hash(&mut hasher);
     }
     for export in &candidates.module_exports {
         export.exported_name.hash(&mut hasher);
@@ -315,6 +316,7 @@ pub(super) fn stable_candidate_hash(candidates: &SvelteScriptCandidates) -> [u8;
     for p in &candidates.legacy_props {
         p.name.hash(&mut hasher);
         p.default_value.hash(&mut hasher);
+        p.type_text.hash(&mut hasher);
     }
     for declaration in &candidates.implicit_declarations {
         declaration.name.hash(&mut hasher);

@@ -134,6 +134,13 @@ pub fn compile_client<'a>(
     //
     // (0) SSR requests the server backend (fails closed until it lands).
     refuse_unproducible_runtime_surface(ssr)?;
+    // A tree the parser cut short is not the component, so nothing below may
+    // judge it or emit from it.
+    if let Some(span) = parsed.nested_too_deep {
+        return Err(ClientCompileError::Unsupported(
+            UnsupportedSvelteRuntimeSurface::NestingTooDeep { span },
+        ));
+    }
     // (1) `official_reject_gate` — the OFFICIAL-REJECT parity gate. Refuse the
     // MALFORMED-input classes official ALSO compile-errors (a duplicate / mis-context
     // `<script>`, a `$`-prefixed binding, a duplicate accepted declaration, a global

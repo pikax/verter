@@ -323,6 +323,7 @@ mod tests {
                     owner: instance_owner,
                     binding_key: DeclBindingKey::new(instance_owner, "focus"),
                     source_span: verter_span::Span::new(0, 5),
+                    type_text: None,
                 },
                 SvelteInstanceExport {
                     exported_name: "reset".to_string(),
@@ -330,6 +331,7 @@ mod tests {
                     owner: instance_owner,
                     binding_key: DeclBindingKey::new(instance_owner, "reset"),
                     source_span: verter_span::Span::new(6, 11),
+                    type_text: None,
                 },
             ],
             ..Default::default()
@@ -365,11 +367,13 @@ mod tests {
                     name: "name".to_string(),
                     name_span: verter_span::Span::new(0, 4),
                     default_value: None,
+                    type_text: None,
                 },
                 SvelteLegacyProp {
                     name: "count".to_string(),
                     name_span: verter_span::Span::new(5, 10),
                     default_value: Some("0".to_string()),
+                    type_text: None,
                 },
             ],
             ..Default::default()

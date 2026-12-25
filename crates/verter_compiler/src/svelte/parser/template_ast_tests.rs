@@ -8,7 +8,7 @@
 //! resolver tests; here we only prove parse-without-crash + the AST shape.
 
 use super::template_ast::*;
-use super::tokenizer::parse_svelte;
+use super::tokenizer::{parse_svelte, MAX_TEMPLATE_NESTING};
 
 /// Parse a Svelte source and assert it produced no fatal diagnostics (a clean
 /// matrix-row fixture should never trip an `unterminated-*` recovery).
@@ -1449,6 +1449,102 @@ fn official_valid_lexical_edges_do_not_mint_parse_defects() {
                 .iter()
                 .all(|diagnostic| diagnostic.span.end as usize <= source.len()),
             "diagnostic geometry escaped the source: {source:?}"
+        );
+    }
+}
+
+#[test]
+fn nesting_past_the_limit_ends_the_template_with_one_diagnostic() {
+    // The clause bodies count like the block's own.
+    for (open, close, cut) in [
+        ("<div>", "</div>", "<div>"),
+        ("<Card>", "</Card>", "<Card>"),
+        ("{#if a}", "{/if}", "{#if a}"),
+        ("{#if a}{:else}", "{/if}", "{#if a}"),
+        ("{#each a as b}", "{/each}", "{#each a as b}"),
+        ("{#await a}{:then b}", "{/await}", "{#await a}"),
+        ("{#key a}", "{/key}", "{#key a}"),
+        ("{#snippet a()}", "{/snippet}", "{#snippet a()}"),
+        ("{#wat a}", "{/wat}", "{#wat a}"),
+    ] {
+        let nest =
+            |times: usize| format!("{}x{}<i>after</i>", open.repeat(times), close.repeat(times));
+
+        let within = nest(MAX_TEMPLATE_NESTING);
+        let parsed = parse_svelte(&within);
+        assert_eq!(parsed.nested_too_deep, None, "{open}");
+        assert!(
+            !parsed
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == "nesting-too-deep"),
+            "{open}"
+        );
+        let mut found = Vec::new();
+        elements(&parsed.template, &mut found);
+        assert_eq!(
+            found.last().map(|element| element.name.as_str()),
+            Some("i"),
+            "{open}"
+        );
+
+        for times in [MAX_TEMPLATE_NESTING + 1, 20_000] {
+            let past = nest(times);
+            let parsed = parse_svelte(&past);
+            let start = MAX_TEMPLATE_NESTING * open.len();
+            let span = parsed.nested_too_deep.expect("the nesting is reported");
+            assert_eq!(span.start as usize, start, "{open}");
+            assert_eq!(&past[start..span.end as usize], cut);
+            let reported: Vec<_> = parsed
+                .diagnostics
+                .iter()
+                .filter(|diagnostic| diagnostic.code != "unknown-block")
+                .map(|diagnostic| (diagnostic.code, diagnostic.span))
+                .collect();
+            assert_eq!(reported, [("nesting-too-deep", span)], "{open}");
+            assert!(parsed.close_tag_violations.is_empty(), "{open}");
+            let mut found = Vec::new();
+            elements(&parsed.template, &mut found);
+            assert!(found.iter().all(|element| element.name != "i"), "{open}");
+        }
+    }
+}
+
+#[test]
+fn siblings_do_not_count_as_nesting() {
+    let source = "<div>{#if a}<p>x</p>{:else}y{/if}</div>".repeat(MAX_TEMPLATE_NESTING + 1);
+    let parsed = parse_clean(&source);
+    assert_eq!(parsed.nested_too_deep, None);
+    assert_eq!(parsed.template.len(), MAX_TEMPLATE_NESTING + 1);
+}
+
+#[test]
+fn template_literals_nest_to_any_depth_in_an_expression() {
+    // The braces in the innermost string and in the literals' text close nothing.
+    let deep = 100_000;
+    let text = format!("{}\"}}\"{}}}", "`${".repeat(deep), "}`".repeat(deep));
+    assert_eq!(
+        super::tokenizer_scan::find_matching_brace_in(text.as_bytes(), 0),
+        text.len() - 1
+    );
+    for (text, end) in [
+        ("`}${ { a: '}' } }}`}", 19),
+        (r"`\`}${a}`}", 9),
+        ("`${a} / }`}", 10),
+        ("`$}`}", 4),
+    ] {
+        assert_eq!(
+            super::tokenizer_scan::find_matching_brace_in(text.as_bytes(), 0),
+            end,
+            "{text}"
+        );
+    }
+    // Neither the literal nor the brace is closed.
+    for text in ["`}", "`${a}", "`${a"] {
+        assert_eq!(
+            super::tokenizer_scan::find_matching_brace_in(text.as_bytes(), 0),
+            text.len(),
+            "{text}"
         );
     }
 }

@@ -64,12 +64,15 @@ use payload::*;
 #[path = "svelte_ordinal.rs"]
 mod ordinal;
 use ordinal::{capture_ordinal_macro_call, MacroOrdinalWalk, OrdinalMacroCall};
+#[path = "svelte_written_types.rs"]
+mod written_types;
 use verter_type_expr::locators::{
     AuthoredAnchor, AuthoredBodyLocator, AuthoredTypePayloadRef, LocatorSymbolSpace,
     MacroPayloadLocator, MacroPayloadPosition,
 };
 use verter_type_expr::TypeExpr;
 use verter_type_expr_oxc::lower_ts_type;
+use written_types::WrittenTypes;
 
 use crate::analysis::jsdoc::extract_jsdoc_type_at_offset;
 use verter_session_query::analysis::types::AnalyzedDefaultValue;
@@ -281,6 +284,8 @@ pub struct SvelteLegacyProp {
     pub name_span: Span,
     /// Source text of the initializer, which makes the prop optional.
     pub default_value: Option<String>,
+    /// The type written on the declaration, for display only.
+    pub type_text: Option<String>,
 }
 
 /// One instance-script variable a `$:` statement declares by assigning to a
@@ -311,6 +316,9 @@ pub struct SvelteInstanceExport {
     pub binding_key: verter_type_expr::DeclBindingKey,
     /// The authored export-name token span in the owning Svelte file.
     pub source_span: Span,
+    /// The type written on the local declaration, for display only. A function
+    /// with a written result type reads `(id: number) => void`.
+    pub type_text: Option<String>,
 }
 
 /// One public module-script export with its exact owner-qualified binding.
@@ -577,7 +585,10 @@ impl SvelteScriptProvider {
     /// `13` — the schemas carry the variables `$:` assignments declare, and a
     /// legacy prop's initializer text. Old candidate and resolved-fact keys
     /// intentionally miss.
-    pub const VERSION: u32 = 13;
+    ///
+    /// `14` — legacy props and instance exports carry the type written on their
+    /// declaration. Old candidate and resolved-fact keys intentionally miss.
+    pub const VERSION: u32 = 14;
 }
 
 impl ScriptFactProvider for SvelteScriptProvider {
@@ -908,6 +919,15 @@ fn capture_svelte_candidates(
     // its source-order ordinal; the candidate builders below only CONSUME the
     // yielded `(ordinal, call)` pairs.
     let mut walk = MacroOrdinalWalk::new();
+    // A specifier may name a declaration that follows it, so the declarations
+    // are indexed before the export walk.
+    let mut written_types = WrittenTypes::default();
+    for (statement_index, stmt) in program.body.iter().enumerate() {
+        let owner = top_level_owners.statement(statement_index).owner;
+        if matches!(owner.kind(), verter_type_expr::TopLevelOwnerKind::Instance) {
+            written_types.add_statement(stmt);
+        }
+    }
 
     for (statement_index, stmt) in program.body.iter().enumerate() {
         let owner = top_level_owners.statement(statement_index).owner;
@@ -977,12 +997,14 @@ fn capture_svelte_candidates(
                         }
                     } else {
                         for (name, source_span) in declaration_names {
+                            let type_text = written_types.text(&name, source);
                             push_instance_export(
                                 &mut out.instance_exports,
                                 name.clone(),
                                 name,
                                 owner,
                                 source_span,
+                                type_text,
                             );
                         }
                     }
@@ -1013,6 +1035,7 @@ fn capture_svelte_candidates(
                                 // which this layer does not resolve — default to
                                 // required (a conservative, non-optional prop).
                                 default_value: None,
+                                type_text: written_types.text(local_name.as_ref(), source),
                             });
                         }
                         continue;
@@ -1035,12 +1058,17 @@ fn capture_svelte_candidates(
                         // A source re-export has no same-file local binding. Its
                         // exported name is the shallow export root the shared
                         // `typeof` resolver follows through the re-export edge.
+                        let type_text = match export.source {
+                            Some(_) => None,
+                            None => written_types.text(local_name.as_ref(), source),
+                        };
                         push_instance_export(
                             &mut out.instance_exports,
                             exported_name,
                             value_root,
                             owner,
                             oxc_span_to_verter(spec.exported.span()),
+                            type_text,
                         );
                     }
                 }
@@ -1052,7 +1080,7 @@ fn capture_svelte_candidates(
                 // by the shared ordinal walk above (same instance-only gate).
                 if in_instance_block && !runes_mode {
                     if let Some(decl) = export.declaration {
-                        capture_legacy_export_let(decl, source, &mut out, true);
+                        capture_legacy_export_let(decl, source, &written_types, &mut out, true);
                     }
                 }
             }
@@ -1096,6 +1124,7 @@ fn push_instance_export(
     local_name: String,
     owner: verter_type_expr::TopLevelOwnerId,
     source_span: Span,
+    type_text: Option<String>,
 ) {
     if exports
         .iter()
@@ -1109,6 +1138,7 @@ fn push_instance_export(
         local_name,
         owner,
         source_span,
+        type_text,
     });
 }
 
@@ -1601,6 +1631,7 @@ fn collect_dispatcher_imports(
 fn capture_legacy_export_let(
     decl: &Declaration<'_>,
     source: &str,
+    written_types: &WrittenTypes<'_, '_>,
     out: &mut SvelteScriptCandidates,
     is_export: bool,
 ) {
@@ -1622,6 +1653,7 @@ fn capture_legacy_export_let(
             }
             if let Some(name) = binding_name(&d.id) {
                 out.legacy_props.push(SvelteLegacyProp {
+                    type_text: written_types.text(&name, source),
                     name,
                     name_span: oxc_span_to_verter(d.id.span()),
                     default_value: d.init.as_ref().map(|init| {
