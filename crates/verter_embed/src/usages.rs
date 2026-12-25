@@ -1,7 +1,7 @@
 //! The components a template uses, and what each usage passes in.
 
-use verter_compiler::builtin_component;
 use verter_compiler::svelte::template_inventory::{SvelteComponentUsage, SvelteUsageKind};
+use verter_compiler::{builtin_component, camelize};
 use verter_session::SvelteMarkup;
 use verter_session_query::analysis::file_analysis::FileAnalysisSnapshot;
 use verter_session_query::analysis::template::{
@@ -220,15 +220,63 @@ fn pass_in(usage: &mut ComponentUsage, element: &TemplateElement) {
                 handler_range: value_range,
                 modifiers: directive.modifiers.clone(),
             }),
-            (name, _) => usage.directives.push(UsedDirective {
-                name: name.to_owned(),
-                argument: directive.argument.clone(),
-                modifiers: directive.modifiers.clone(),
-                range,
-                value_range,
-            }),
+            (name, _) => {
+                if name == "model" {
+                    pass_in_model(usage, directive);
+                }
+                usage.directives.push(UsedDirective {
+                    name: name.to_owned(),
+                    argument: directive.argument.clone(),
+                    modifiers: directive.modifiers.clone(),
+                    range,
+                    value_range,
+                });
+            }
         }
     }
+}
+
+/// `v-model` passes a prop and listens for its update. One without an
+/// expression passes nothing, as in Vue.
+fn pass_in_model(usage: &mut ComponentUsage, directive: &TemplateDirective) {
+    let written = directive.expression.as_deref().unwrap_or_default();
+    let Some(value) = directive
+        .expression_span
+        .filter(|_| !written.trim().is_empty())
+    else {
+        return;
+    };
+    let argument = directive.arg_span.filter(|argument| !argument.is_empty());
+    let (name, event, name_span) = match argument {
+        Some(argument) => {
+            let name = static_argument(directive);
+            let event = name
+                .as_deref()
+                .map(|name| format!("update:{}", camelize(name)));
+            (name, event, argument)
+        }
+        None => (
+            Some("modelValue".to_owned()),
+            Some("update:modelValue".to_owned()),
+            Span::new(directive.span.start, directive.name_end),
+        ),
+    };
+    let name_range = byte_range(name_span);
+    let range = byte_range(directive.span);
+    usage.props.push(UsedProp {
+        name,
+        name_range,
+        range,
+        value_range: Some(byte_range(value)),
+        bound: true,
+    });
+    usage.events.push(UsedEvent {
+        name: event,
+        name_range,
+        range,
+        handler_range: None,
+        modifiers: Vec::new(),
+    });
 }
 
 /// The argument, unless an expression computes it.

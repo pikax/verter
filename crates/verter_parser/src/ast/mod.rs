@@ -15,6 +15,7 @@ use crate::parser::types::{RootNodeTemplate, RootNodeTemplateContent};
 use crate::types::NodeId;
 
 pub mod builder;
+mod offsets;
 pub mod types;
 
 impl TemplateAst {

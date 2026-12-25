@@ -111,6 +111,11 @@ file.
 | `template_status` | Whether `references` and `usages` cover the whole template                                           |
 | `requested_files` | Every path asked for                                                                                 |
 
+On a component, `v-model:title="title"` is listed as the prop `title`, the event
+`update:title` and the directive `model`. Without an argument the prop is
+`modelValue`. Modifiers are on the directive alone, and a dynamic argument
+leaves the prop and the event without a name.
+
 `type_text` is a type as its author wrote it, such as `string | undefined` or
 `[String, Number]`. Nothing is inferred: it is absent where no type is written.
 
