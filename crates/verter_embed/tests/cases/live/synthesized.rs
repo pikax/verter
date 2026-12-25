@@ -180,6 +180,38 @@ impl FileAccess for Examples {
 }
 
 #[test]
+fn the_examples_as_one_project() {
+    let package = installed();
+    let root = spelled(&package);
+    let examples = Examples {
+        on_disk: Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples"),
+        shown: format!("{root}/virtual-examples"),
+    };
+    let mut paths = Vec::new();
+    examples.components(&format!("{}/src", examples.shown), &mut paths);
+    paths.sort();
+    let sources: Vec<String> = paths
+        .iter()
+        .map(|path| String::from_utf8(examples.read_file(path).expect("it")).expect("UTF-8"))
+        .collect();
+    let inputs: Vec<_> = paths
+        .iter()
+        .zip(&sources)
+        .map(|(path, text)| ComponentInput::new(path, text).with_root(&root))
+        .collect();
+    let project = virtual_project(&inputs, examples.clone()).expect("the project");
+    println!("LIBRARIES {root}");
+    for line in program(&project).to_string().as_bytes().chunks(60_000) {
+        println!(
+            "PROJECT {}",
+            line.iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        );
+    }
+}
+
+#[test]
 fn every_declaration_the_first_half_of_the_examples_leads_to_is_accounted_for() {
     accounted_for(|paths| &paths[..paths.len() / 2], &[]);
 }
