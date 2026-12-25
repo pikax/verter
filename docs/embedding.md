@@ -196,6 +196,8 @@ let inputs = [ComponentInput::new("/app/src/App.vue", &source).with_root("/app")
 let project = virtual_project(&inputs, Disk)?;
 ```
 
+- `roots` lists the files to start the program from: your inputs, and the global
+  declarations their `tsconfig.json` brings in.
 - `documents` holds the virtual document of each component, given or imported.
 - `files` holds the text of every other source file of the program: the modules
   you gave, the modules and declaration files they import, and Vue's own
@@ -204,7 +206,8 @@ let project = virtual_project(&inputs, Disk)?;
   is its virtual file.
 - `requested_files` lists every path asked of your `FileAccess`.
 
-So a compiler host needs no file system beyond TypeScript's own `lib.*.d.ts`:
+Call `ts.createProgram` with `roots`, and a compiler host needs no file system
+beyond TypeScript's own `lib.*.d.ts`:
 
 | Compiler host method                      | Answer                                                                    |
 | ----------------------------------------- | ------------------------------------------------------------------------- |
@@ -215,6 +218,15 @@ So a compiler host needs no file system beyond TypeScript's own `lib.*.d.ts`:
 An import without a `target` was not found; answer "not resolved" and TypeScript
 reports it. A target that is a package's JavaScript file is not in `files`: the
 package has no types.
+
+The global declarations are the declaration files a `tsconfig.json` names in
+`files`, or in `include` without a pattern, and the packages in its `types`. Leave
+`types` out of the program's own options, since `roots` has those packages. A
+directory cannot be listed through `FileAccess`, so two kinds of file are not
+found: a declaration file that only a pattern such as `src/**/*` matches, which you
+pass as an input, and an `@types` package that no `types` names, which you add to
+`types`. The other modules a `tsconfig.json` names are not part of the program
+unless something imports them.
 
 Vue has to be installed where the components can import it, since its
 declarations are read from the project. A diagnostic of a virtual document maps
@@ -338,8 +350,12 @@ neither in `files` or `program_files` nor imported by one of those is answered
 in a program of its own, which TypeScript has to make first. To ask about many
 files, name them in `program_files`, and one program holds them all.
 
-Compiler options come from the nearest `tsconfig.json` or `jsconfig.json` that
-covers a file, or from the one you pass to `tsconfig`.
+Compiler options come from the `tsconfig.json` or `jsconfig.json` an editor would
+choose for the file, or from the one you pass to `tsconfig`. That is the nearest
+one that covers the file, itself or through its `references`; the search goes on
+in the directories above unless `disableSolutionSearching` ends it. For a file
+that none of them covers an editor has no project. Here the options of the nearest
+one apply.
 
 ### Queries
 

@@ -1,9 +1,10 @@
 //! One component loaded into the engine every Verter product runs on.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use verter_execution::pool_size::PoolSize;
+use verter_language::{LanguageRegistry, ScriptSourceType, StaticClassification};
 use verter_scheduler::scheduler::SchedulerConfig;
 use verter_semantic::analysis::AnalysisScope;
 use verter_session::{
@@ -11,11 +12,14 @@ use verter_session::{
     VerterHost,
 };
 use verter_session_query::analysis::file_analysis::FileAnalysisSnapshot;
-use verter_session_query::resolution::IdeProjectConfig;
+use verter_session_query::resolution::{CompiledGlob, IdeProjectConfig};
 use verter_span::Span;
-use verter_workspace::config::{load_compiler_options, load_project_references};
+use verter_workspace::config::{load_project_references, load_type_packages};
 use verter_workspace::resolver::ide_project_config;
-use verter_workspace::snapshot_builder::configured_ide_project;
+use verter_workspace::snapshot_builder::{
+    build_selected_projects_snapshot, configured_ide_project,
+};
+use verter_workspace::workspace_snapshot::SnapshotGeneration;
 use verter_workspace::{
     CanonicalPath, MemoryOptions, MemoryWorkspace, SuppliedFileSource, SuppliedFiles,
     WorkspaceAccess, WorkspaceRead,
@@ -46,7 +50,7 @@ impl Session {
         let paths = ProjectPaths::new(input.path, input.root)?;
         let source: Arc<str> = input.text()?.into();
         let files = ProjectFiles::new(files, &paths, BTreeMap::new());
-        let workspace = files.workspace(&paths, &source);
+        let (workspace, _) = files.workspace(&paths, &source);
 
         let host = VerterHost::new_with_scheduler_config(
             HostConfig {
@@ -184,16 +188,22 @@ impl ProjectFiles {
         }
     }
 
-    /// The project around the file `paths` names, holding `source`.
-    pub(crate) fn workspace(&self, paths: &ProjectPaths, source: &Arc<str>) -> MemoryWorkspace {
+    /// The project around the file `paths` names, holding `source`, and the
+    /// configuration that file follows.
+    pub(crate) fn workspace(
+        &self,
+        paths: &ProjectPaths,
+        source: &Arc<str>,
+    ) -> (MemoryWorkspace, Option<IdeProjectConfig>) {
         let workspace = MemoryWorkspace::new(MemoryOptions {
             roots: vec![paths.root.clone()],
             ..MemoryOptions::default()
         })
         .with_supplied_files(Arc::clone(&self.files));
         workspace.inject_file(paths.file.clone(), Arc::clone(source));
-        workspace.configure_resolver(projects(&workspace, paths).0);
-        workspace
+        let Projects { resolver, followed } = projects(&workspace, paths);
+        workspace.configure_resolver(resolver);
+        (workspace, followed)
     }
 
     /// The configuration that decides the options of the file `paths` names.
@@ -203,7 +213,20 @@ impl ProjectFiles {
             ..MemoryOptions::default()
         })
         .with_supplied_files(Arc::clone(&self.files));
-        projects(&workspace, paths).1
+        projects(&workspace, paths).followed?.tsconfig_path
+    }
+
+    /// What `configuration` brings into its programs without an import.
+    pub(crate) fn ambient(
+        workspace: &MemoryWorkspace,
+        configuration: &IdeProjectConfig,
+    ) -> Ambient {
+        let config = configuration.tsconfig_path.clone().unwrap_or_default();
+        Ambient {
+            declarations: named_declarations(configuration),
+            packages: load_type_packages(workspace, &config),
+            config,
+        }
     }
 
     /// The text of the file at `canonical_id`.
@@ -236,6 +259,16 @@ impl ProjectFiles {
             })
             .collect()
     }
+}
+
+/// The global declarations of a configuration's programs.
+pub(crate) struct Ambient {
+    /// The configuration's canonical id.
+    pub(crate) config: String,
+    /// The declaration files it names, by canonical id. One may not exist.
+    pub(crate) declarations: Vec<String>,
+    /// The packages of its `types`.
+    pub(crate) packages: Vec<String>,
 }
 
 /// The caller's files under the engine's ids.
@@ -273,17 +306,26 @@ impl SuppliedFileSource for CallerFiles {
     }
 }
 
-/// The projects imports are resolved with: the nearest configuration that
-/// covers the component together with the projects it references, and a
-/// project without configuration for the files none of them covers. With them,
-/// the path of the configuration whose options the component follows.
-fn projects(
-    workspace: &MemoryWorkspace,
-    paths: &ProjectPaths,
-) -> (Vec<IdeProjectConfig>, Option<String>) {
+/// The projects around one file.
+struct Projects {
+    /// Those imports are resolved with: every configuration looked at, and a
+    /// project without configuration for the files none of them covers.
+    resolver: Vec<IdeProjectConfig>,
+    /// The configuration the file follows.
+    followed: Option<IdeProjectConfig>,
+}
+
+/// The projects around the file `paths` names. The configurations are the
+/// nearest one and those it references, then the ones in the directories above
+/// until one of them owns the file.
+///
+/// Which one owns it is the workspace's own decision, the one an editor makes.
+/// A file none of them owns has no project there; here it follows the nearest
+/// configuration, since the caller asked about this very file.
+fn projects(workspace: &MemoryWorkspace, paths: &ProjectPaths) -> Projects {
     let file = CanonicalPath::new(&paths.file);
-    let mut uncovered = ide_project_config(paths.root.clone(), paths.root.clone(), None);
-    let mut nearest = None;
+    let mut resolver: Vec<IdeProjectConfig> = Vec::new();
+    let mut owner = None;
     for directory in paths.directories() {
         let Some(config) = ["tsconfig.json", "jsconfig.json"]
             .iter()
@@ -292,40 +334,96 @@ fn projects(
         else {
             continue;
         };
-        let mut projects = with_references(workspace, &config, &paths.root);
-        let covering = projects
+        add_with_references(workspace, &config, &paths.root, &mut resolver);
+        let configurations: Vec<_> = resolver
             .iter()
-            .find(|project| project.membership.contains(&file));
-        if let Some(covering) = covering {
-            let chosen = covering.tsconfig_path.clone();
-            projects.push(uncovered);
-            return (projects, chosen);
+            .filter_map(|project| project.tsconfig_path.clone())
+            .collect();
+        let snapshot = build_selected_projects_snapshot(
+            workspace,
+            &configurations,
+            &paths.root,
+            SnapshotGeneration::default(),
+        );
+        // By what the configurations say, since no directory can be listed.
+        if let Some(found) = snapshot.default_configured_owner_for_generated_unit(&file) {
+            owner = snapshot
+                .tsconfig_path(found)
+                .map(|path| path.as_str().to_owned());
+            break;
         }
-        nearest.get_or_insert(config);
+        let ends_search = resolver.iter().any(|project| {
+            project.tsconfig_path.as_ref() == Some(&config)
+                && project.compiler_options.disable_solution_searching
+        });
+        if ends_search {
+            break;
+        }
     }
-    // A component no configuration covers still follows the options beside it,
-    // as an editor shows it.
-    if let Some(config) = &nearest {
-        uncovered.compiler_options = load_compiler_options(workspace, config);
-    }
-    (vec![uncovered], nearest)
+    let mut uncovered = ide_project_config(paths.root.clone(), paths.root.clone(), None);
+    let followed = match owner {
+        Some(owner) => resolver
+            .iter()
+            .find(|project| project.tsconfig_path.as_ref() == Some(&owner))
+            .cloned(),
+        None => {
+            let nearest = resolver.first().cloned();
+            if let Some(nearest) = &nearest {
+                uncovered.compiler_options = nearest.compiler_options.clone();
+            }
+            nearest
+        }
+    };
+    resolver.push(uncovered);
+    Projects { resolver, followed }
 }
 
-fn with_references(workspace: &MemoryWorkspace, config: &str, root: &str) -> Vec<IdeProjectConfig> {
-    let mut pending = vec![config.to_owned()];
-    let mut projects = Vec::new();
-    let mut next = 0;
-    while let Some(config) = pending.get(next).cloned() {
-        next += 1;
+/// Add the project of `config` and of every one it references to `projects`,
+/// each once.
+fn add_with_references(
+    workspace: &MemoryWorkspace,
+    config: &str,
+    root: &str,
+    projects: &mut Vec<IdeProjectConfig>,
+) {
+    let mut pending = VecDeque::from([config.to_owned()]);
+    while let Some(config) = pending.pop_front() {
+        let known = |project: &IdeProjectConfig| project.tsconfig_path.as_ref() == Some(&config);
+        if projects.iter().any(known) {
+            continue;
+        }
         let directory = parent(&config).unwrap_or(root).to_owned();
         let mut project = configured_ide_project(workspace, directory, root.to_owned(), &config);
         project.references = load_project_references(workspace, &config);
-        for reference in &project.references {
-            if !pending.contains(reference) {
-                pending.push(reference.clone());
-            }
-        }
+        pending.extend(project.references.iter().cloned());
         projects.push(project);
     }
-    projects
+}
+
+/// The files `project` names one by one that hold declarations: nothing has to
+/// import those for them to be part of the program. What a pattern of its
+/// `include` matches is not known, since no directory can be listed.
+fn named_declarations(project: &IdeProjectConfig) -> Vec<String> {
+    let spec = &project.membership.spec;
+    let files = spec.files.iter().map(CanonicalPath::as_str);
+    let included = spec.include.iter().map(CompiledGlob::as_str);
+    let included = included
+        .filter(|entry| !entry.contains(['*', '?', '[']))
+        .filter(|entry| spec.matches(&CanonicalPath::new(entry)));
+    let mut named: Vec<String> = Vec::new();
+    for id in files.chain(included).filter(|id| is_declaration(id)) {
+        if !named.iter().any(|known| known == id) {
+            named.push(id.to_owned());
+        }
+    }
+    named
+}
+
+fn is_declaration(id: &str) -> bool {
+    match LanguageRegistry::global().classify_static(id) {
+        StaticClassification::Resolved(language) => {
+            language.script_source_type() == Some(ScriptSourceType::Dts)
+        }
+        StaticClassification::Gated(_) | StaticClassification::Unknown => false,
+    }
 }

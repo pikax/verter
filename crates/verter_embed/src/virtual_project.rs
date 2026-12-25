@@ -13,7 +13,7 @@ use verter_workspace::{MemoryWorkspace, WorkspaceRead};
 
 use crate::input::{AnalyzeError, ComponentInput, FileAccess, RequestedFile};
 use crate::paths::{parent, ProjectPaths};
-use crate::session::{internal, ProjectFiles};
+use crate::session::{internal, Ambient, ProjectFiles};
 use crate::virtual_code::{Generator, VirtualDocument};
 
 /// The TypeScript versions virtual documents are written for, as an npm version
@@ -83,7 +83,8 @@ pub struct VirtualProject {
     /// them.
     pub files: Vec<ProjectFile>,
     /// What every import in `documents` and `files` names, by importer and then
-    /// in the order the importer writes them.
+    /// in the order the importer writes them. The packages in a configuration's
+    /// `types` are listed too, with the configuration as the importer.
     pub imports: Vec<ResolvedImport>,
     /// Every path asked of [`FileAccess`], in path order.
     pub requested_files: Vec<RequestedFile>,
@@ -142,9 +143,15 @@ pub struct ImportTarget {
 /// An input is a component, or a TypeScript or JavaScript module that uses
 /// some. Imports are followed from the inputs, through components, modules and
 /// declaration files, and resolved the way TypeScript resolves them with the
-/// `tsconfig.json` nearest to each input. Whatever is needed besides the inputs
-/// is read through `files`, each path at most once; an input is never asked
-/// for.
+/// `tsconfig.json` each input belongs to.
+///
+/// That configuration's global declarations are followed too: the declaration
+/// files it names in `files` or, without a pattern, in `include`, and the
+/// packages in its `types`. A directory cannot be listed, so give a declaration
+/// file that only a pattern matches as an input.
+///
+/// Whatever is needed besides the inputs is read through `files`, each path at
+/// most once; an input is never asked for.
 ///
 /// # Errors
 ///
@@ -189,13 +196,23 @@ pub fn virtual_project(
         imports: Vec::new(),
     };
     let supplied = ProjectFiles::new(Arc::new(files), &walk.paths, given.clone());
+    let mut entries: Vec<String> = roots.iter().map(|root| root.file.clone()).collect();
+    let mut configured = BTreeSet::new();
     for root in &roots {
-        let workspace = supplied.workspace(root, &given[&root.file]);
+        let (workspace, configuration) = supplied.workspace(root, &given[&root.file]);
         walk.follow(&workspace, &root.file)?;
+        let Some(configuration) = configuration else {
+            continue;
+        };
+        let ambient = ProjectFiles::ambient(&workspace, &configuration);
+        if configured.insert(ambient.config.clone()) {
+            entries.extend(walk.ambient(&workspace, ambient)?);
+        }
     }
-    let names = roots.iter().filter_map(|root| walk.name(&root.file));
+    let mut listed = BTreeSet::new();
+    let entries = entries.iter().filter(|id| listed.insert(*id));
     let mut project = VirtualProject {
-        roots: names.collect(),
+        roots: entries.filter_map(|id| walk.name(id)).collect(),
         documents: walk.documents.into_values().map(|(d, _)| d).collect(),
         files: walk.files.into_values().collect(),
         imports: walk.imports,
@@ -263,6 +280,33 @@ impl Walk {
             }
         }
         Ok(())
+    }
+
+    /// Take in what a configuration declares globally, and answer the canonical
+    /// ids of its files.
+    fn ambient(
+        &mut self,
+        workspace: &MemoryWorkspace,
+        ambient: Ambient,
+    ) -> Result<Vec<String>, AnalyzeError> {
+        let mut ids = ambient.declarations;
+        let importer = self.paths.external(&ambient.config).map(str::to_owned);
+        for specifier in ambient.packages {
+            let found = self.resolve(workspace, &ambient.config, &specifier);
+            let (target, id) = found.unzip();
+            ids.extend(id);
+            self.imports
+                .extend(importer.clone().map(|importer| ResolvedImport {
+                    importer,
+                    kind: ImportKind::TypeReference,
+                    specifier,
+                    target,
+                }));
+        }
+        for id in &ids {
+            self.follow(workspace, id)?;
+        }
+        Ok(ids)
     }
 
     /// What the file at `id` is called in the program, if that holds it.

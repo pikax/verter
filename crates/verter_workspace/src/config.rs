@@ -1003,6 +1003,36 @@ pub fn raw_paths_json(
     raw_paths_json_inner(ws, tsconfig_path, 0).map(|acc| (acc.base_url, acc.paths))
 }
 
+/// The packages `compilerOptions.types` names: those whose global declarations
+/// are part of every program of the configuration. A configuration that does not
+/// name any takes over what it extends, the last base winning.
+pub fn load_type_packages(ws: &dyn WorkspaceRead, tsconfig_path: &str) -> Vec<String> {
+    type_packages_inner(ws, tsconfig_path, 0).unwrap_or_default()
+}
+
+/// `None` when neither the configuration nor what it extends declares `types`.
+fn type_packages_inner(
+    ws: &dyn WorkspaceRead,
+    tsconfig_path: &str,
+    depth: u8,
+) -> Option<Vec<String>> {
+    if depth > MAX_TSCONFIG_EXTENDS_DEPTH {
+        return None;
+    }
+    let content = ws.read_file(tsconfig_path)?;
+    let json: serde_json::Value = serde_json::from_str(&strip_json_comments(&content)).ok()?;
+    if let Some(options) = json.get("compilerOptions") {
+        if options.get("types").is_some() {
+            return Some(json_string_array(options, "types"));
+        }
+    }
+    let directory = parent_dir(tsconfig_path);
+    let bases = extends_specs(&json).into_iter().rev();
+    bases
+        .filter_map(|spec| resolve_tsconfig_extends(ws, &directory, spec))
+        .find_map(|base| type_packages_inner(ws, &base, depth + 1))
+}
+
 /// Array-`extends` overlay for `raw_paths_json`: last-wins per declared key.
 /// A later base that never mentioned `paths` must not replace inherited
 /// mappings with the empty-object fallback a config-without-`paths` returns.
