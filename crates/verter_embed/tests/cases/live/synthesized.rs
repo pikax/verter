@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 use verter_embed::{
-    virtual_document, virtual_project, ByteRange, ComponentInput, StandsFor, VirtualDocument,
-    VirtualProject,
+    virtual_document, virtual_project, ByteRange, ComponentInput, FileAccess, StandsFor,
+    VirtualDocument, VirtualProject,
 };
 
 use super::super::companion::sources;
@@ -135,23 +135,275 @@ fn a_use_of_each_part_of_a_component_leads_to_what_declares_it() {
     }
 }
 
+/// How many declarations there are of each kind.
+#[derive(Default)]
+struct Census {
+    kinds: BTreeMap<String, usize>,
+    unknown: Vec<String>,
+}
+
+impl Census {
+    /// Count what `declared` stands for in `source`.
+    fn count(&mut self, document: &VirtualDocument, source: &str, declared: ByteRange) {
+        let path = &document.path;
+        let answer = match document.stands_for(declared) {
+            None => {
+                let written = document.to_original(declared);
+                assert!(written.is_some(), "{path}: {declared:?}");
+                "written".to_owned()
+            }
+            Some(StandsFor::Construct { kind, range, .. }) => {
+                // The whole of an empty component is empty.
+                let written = !range.slice(source).is_empty();
+                assert!(written || source.is_empty(), "{path}: {kind:?} {range:?}");
+                format!("{kind:?}")
+            }
+            Some(StandsFor::Unknown) => {
+                let name = declared.slice(&document.text);
+                self.unknown.push(format!("{path}: {name}"));
+                return;
+            }
+            Some(other) => format!("{other:?}"),
+        };
+        *self.kinds.entry(answer).or_default() += 1;
+    }
+
+    /// The counts, when something is known of every declaration.
+    fn known(self) -> BTreeMap<String, usize> {
+        let unknown = self.unknown;
+        assert!(unknown.is_empty(), "nothing is known of {unknown:#?}");
+        self.kinds
+    }
+}
+
+/// The examples, as if they were in a project that has Vue installed.
+#[derive(Clone)]
+struct Examples {
+    on_disk: PathBuf,
+    shown: String,
+}
+
+impl Examples {
+    /// Where one of the examples is on disk.
+    fn on_disk(&self, path: &str) -> Option<PathBuf> {
+        let rest = path.strip_prefix(&self.shown)?.strip_prefix('/')?;
+        Some(self.on_disk.join(rest))
+    }
+}
+
+impl FileAccess for Examples {
+    fn read_file(&self, path: &str) -> Option<Vec<u8>> {
+        match self.on_disk(path) {
+            Some(path) => std::fs::read(path).ok(),
+            None => Disk.read_file(path),
+        }
+    }
+
+    fn real_path(&self, path: &str) -> Option<String> {
+        match self.on_disk(path) {
+            Some(on_disk) => on_disk.exists().then(|| path.to_owned()),
+            None => Disk.real_path(path),
+        }
+    }
+}
+
+/// How many parts the examples are asked about in: a program over all of them
+/// takes too long for one test.
+const PARTS: usize = 6;
+
+// What the names in the examples lead to, by its kind. A number changes with
+// the examples, and with which declarations a name in them leads to.
+
+#[test]
+fn what_the_examples_lead_to_is_accounted_for_in_part_1() {
+    accounted_for(
+        0,
+        r"
+        Component 122
+        ComponentUse 23
+        Element 306
+        EventHandler 37
+        Exposed 2
+        GenericParameter 3
+        Helper 3461
+        Props 9
+        ScriptBinding 145
+        TemplateExpression 24
+        TemplateRef 7
+        written 381
+        ",
+    );
+}
+
+#[test]
+fn what_the_examples_lead_to_is_accounted_for_in_part_2() {
+    accounted_for(
+        1,
+        r"
+        Component 122
+        ComponentUse 55
+        Element 258
+        Emits 3
+        EventHandler 30
+        Exposed 2
+        GenericParameter 4
+        Helper 4017
+        Props 14
+        ScriptBinding 149
+        TemplateExpression 29
+        TemplateRef 6
+        written 428
+        ",
+    );
+}
+
+#[test]
+fn what_the_examples_lead_to_is_accounted_for_in_part_3() {
+    accounted_for(
+        2,
+        r"
+        Component 129
+        ComponentUse 45
+        Element 217
+        EventHandler 30
+        Exposed 1
+        GenericParameter 13
+        Helper 3626
+        Props 14
+        ProvidedSlot 1
+        ScriptBinding 117
+        Slots 2
+        TemplateExpression 14
+        TemplateRef 1
+        written 380
+        ",
+    );
+}
+
+#[test]
+fn what_the_examples_lead_to_is_accounted_for_in_part_4() {
+    accounted_for(
+        3,
+        r"
+        Component 127
+        ComponentUse 57
+        Element 255
+        EventHandler 39
+        GenericParameter 4
+        Helper 3868
+        Model 1
+        Props 9
+        ScriptBinding 111
+        TemplateExpression 25
+        written 395
+        ",
+    );
+}
+
+#[test]
+fn what_the_examples_lead_to_is_accounted_for_in_part_5() {
+    accounted_for(
+        4,
+        r"
+        Component 131
+        ComponentUse 64
+        Element 247
+        Emits 2
+        EventHandler 35
+        Exposed 1
+        Helper 3908
+        Model 4
+        Props 17
+        ScriptBinding 101
+        TemplateExpression 22
+        TemplateRef 9
+        written 449
+        ",
+    );
+}
+
+#[test]
+fn what_the_examples_lead_to_is_accounted_for_in_part_6() {
+    accounted_for(
+        5,
+        r"
+        Component 127
+        ComponentUse 18
+        Element 278
+        EventHandler 36
+        Exposed 2
+        Helper 3323
+        Props 17
+        ScriptBinding 111
+        TemplateExpression 21
+        TemplateRef 8
+        written 404
+        ",
+    );
+}
+
+/// Follows every name in one part of the examples to its declarations, in a
+/// project with all they import, and counts each declaration once.
+fn accounted_for(part: usize, expected: &str) {
+    let package = installed();
+    let root = spelled(&package);
+    let examples = Examples {
+        on_disk: Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples"),
+        shown: format!("{root}/virtual-examples"),
+    };
+    let mut paths = Vec::new();
+    sources(&examples.on_disk.join("src"), &mut paths);
+    paths.retain(|path| path.extension().is_some_and(|extension| extension == "vue"));
+    paths.sort();
+    let texts: BTreeMap<String, String> = paths
+        .iter()
+        .map(|path| {
+            let shown = path.strip_prefix(&examples.on_disk).expect("below it");
+            let shown = format!("{}/{}", examples.shown, spelled(shown));
+            let text = std::fs::read_to_string(path).expect("a UTF-8 example");
+            (shown, text)
+        })
+        .collect();
+
+    let chosen = || texts.iter().skip(part).step_by(PARTS);
+    let inputs: Vec<_> = chosen()
+        .map(|(path, text)| ComponentInput::new(path, text).with_root(&root))
+        .collect();
+    let project = virtual_project(&inputs, examples.clone()).expect("the project");
+    let follow: Vec<&str> = project
+        .documents
+        .iter()
+        .filter(|document| chosen().any(|(path, _)| *path == document.path))
+        .map(|document| &*document.file_name)
+        .collect();
+    assert_eq!(follow.len(), inputs.len());
+
+    let mut census = Census::default();
+    for led in led(&package, &project, &follow) {
+        let source = texts.get(&led.to.path).expect("an example");
+        census.count(led.to, source, led.declared);
+    }
+    let counts = census.known();
+    let line = |(kind, count): (&String, &usize)| format!("{kind} {count}");
+    assert_lines(&counts.iter().map(line).collect::<Vec<_>>(), expected);
+}
+
 #[test]
 fn every_declaration_in_the_first_half_of_the_examples_is_accounted_for() {
-    accounted_for(|paths| &paths[..paths.len() / 2]);
+    inventoried(|paths| &paths[..paths.len() / 2]);
 }
 
 #[test]
 fn every_declaration_in_the_second_half_of_the_examples_is_accounted_for() {
-    accounted_for(|paths| &paths[paths.len() / 2..]);
+    inventoried(|paths| &paths[paths.len() / 2..]);
 }
 
 /// Asks what each declaration stands for in the documents of the examples
 /// `half` chooses. Each half holds most kinds there are.
 ///
-/// TypeScript finds the declarations when it binds the documents, so the types
-/// of Vue and of the browser are not needed: a name leads to one of these,
-/// whatever its type is.
-fn accounted_for(half: fn(&[PathBuf]) -> &[PathBuf]) {
+/// This also holds those no name leads to. TypeScript finds them when it binds
+/// the documents, so the types of Vue and of the browser are not needed.
+fn inventoried(half: fn(&[PathBuf]) -> &[PathBuf]) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/src");
     let mut paths = Vec::new();
     sources(&root, &mut paths);
@@ -187,39 +439,16 @@ fn accounted_for(half: fn(&[PathBuf]) -> &[PathBuf]) {
         "an answer for each document"
     );
 
-    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    let mut unknown = Vec::new();
+    let mut census = Census::default();
     for ((document, source), names) in examples.iter().zip(declared) {
         let offsets = document.offsets();
         for name in names.as_array().expect("a list") {
             let number = |at: usize| name[at].as_u64().expect("a number") as usize;
             let range = offsets.range_to_bytes(number(0)..number(1));
-            let range = range.expect("a range of the document");
-            let answer = match document.stands_for(range) {
-                None => {
-                    assert!(document.to_original(range).is_some(), "{range:?}");
-                    "written".to_owned()
-                }
-                Some(StandsFor::Construct { kind, range, .. }) => {
-                    // The whole of an empty component is empty.
-                    let written = !range.slice(source).is_empty();
-                    assert!(written || source.is_empty(), "{kind:?} {range:?}");
-                    format!("{kind:?}")
-                }
-                Some(StandsFor::Unknown) => {
-                    unknown.push(format!(
-                        "{}: {}",
-                        document.path,
-                        range.slice(&document.text)
-                    ));
-                    continue;
-                }
-                Some(other) => format!("{other:?}"),
-            };
-            *counts.entry(answer).or_default() += 1;
+            census.count(document, source, range.expect("a range of the document"));
         }
     }
-    assert!(unknown.is_empty(), "nothing is known of {unknown:#?}");
+    let counts = census.known();
     for kind in [
         "Component",
         "ComponentUse",
