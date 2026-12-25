@@ -12,8 +12,11 @@ which runs that compiler, starts a process.
 
 ## Add the crate
 
-The crate is used from a checkout of Verter or by Git tag; it is not on
-crates.io.
+A released version of the crate is Verter's Git tag of that version, `v<version>`
+(the first with the crate is the one after `v0.0.1-beta.7`), which you pin by its
+revision in your manifest, `git = "https://github.com/pikax/verter"` with
+`rev = "<revision of the tag>"`; the crate is not published to crates.io. From a
+checkout of Verter it is a path dependency:
 
 ```toml
 [dependencies]
