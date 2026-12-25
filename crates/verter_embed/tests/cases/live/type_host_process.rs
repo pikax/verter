@@ -2,114 +2,25 @@
 //! that none is left.
 
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
-use std::{io, thread};
 
 use verter_embed::{
-    Answer, CancelToken, Compiler, CompilerKind, FileAccess, HostProcess, ProcessSpec, Query,
-    RequestOptions, StartProcess, TypeHost, TypeHostError, TypeHostOptions,
+    Answer, CancelToken, Compiler, CompilerKind, FileAccess, ProcessSpec, Query, RequestOptions,
+    TypeHost, TypeHostError, TypeHostOptions,
 };
 
-use super::support::{installed, spelled};
-use super::type_host::{compiler, node, options, Overlay};
+use super::super::processes::{files, Watch, ROOT};
+use super::super::support::{node, options, spelled, Overlay};
+use super::{compiler, installed};
 
 const KINDS: [CompilerKind; 2] = [CompilerKind::Classic, CompilerKind::Native];
 
-/// A directory that exists nowhere.
-const ROOT: &str = if cfg!(windows) {
-    "c:/no-such-project"
-} else {
-    "/no-such-project"
-};
-
 /// When a caller that should have been answered is taken to wait for ever.
 const FOR_EVER: Duration = Duration::from_secs(20);
-
-/// Starts processes as it is told to, and knows how many are left.
-#[derive(Clone, Default)]
-struct Watch {
-    /// Given to every process instead of its own arguments.
-    instead: Option<&'static [&'static str]>,
-    specs: Arc<Mutex<Vec<ProcessSpec>>>,
-    children: Arc<Mutex<Vec<Arc<Mutex<Child>>>>>,
-    left: Arc<AtomicUsize>,
-}
-
-struct Watched {
-    child: Arc<Mutex<Child>>,
-    left: Arc<AtomicUsize>,
-}
-
-impl Watch {
-    fn started(&self) -> Vec<ProcessSpec> {
-        self.specs.lock().expect("no panic").clone()
-    }
-
-    fn left(&self) -> usize {
-        self.left.load(Ordering::SeqCst)
-    }
-
-    fn kill_all(&self) {
-        for child in &*self.children.lock().expect("no panic") {
-            // One that has ended is no concern.
-            let _ = child.lock().expect("no panic").kill();
-        }
-    }
-}
-
-impl StartProcess for Watch {
-    fn start(&self, spec: &ProcessSpec) -> io::Result<Box<dyn HostProcess>> {
-        self.specs.lock().expect("no panic").push(spec.clone());
-        let mut command = Command::new(&spec.program);
-        match self.instead {
-            Some(args) => command.args(args),
-            None => command.args(&spec.args),
-        };
-        let child = command
-            .env_clear()
-            .envs(&spec.env)
-            .current_dir(&spec.cwd)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()?;
-        let child = Arc::new(Mutex::new(child));
-        self.children
-            .lock()
-            .expect("no panic")
-            .push(Arc::clone(&child));
-        self.left.fetch_add(1, Ordering::SeqCst);
-        let left = Arc::clone(&self.left);
-        Ok(Box::new(Watched { child, left }))
-    }
-}
-
-impl HostProcess for Watched {
-    fn take_stdin(&mut self) -> Option<Box<dyn io::Write + Send>> {
-        self.child.lock().expect("no panic").take_stdin()
-    }
-
-    fn take_stdout(&mut self) -> Option<Box<dyn io::Read + Send>> {
-        self.child.lock().expect("no panic").take_stdout()
-    }
-
-    fn kill(&mut self) -> io::Result<()> {
-        self.child.lock().expect("no panic").kill()
-    }
-
-    fn try_wait(&mut self) -> io::Result<Option<bool>> {
-        HostProcess::try_wait(&mut *self.child.lock().expect("no panic"))
-    }
-
-    fn wait(&mut self) -> io::Result<()> {
-        HostProcess::wait(&mut *self.child.lock().expect("no panic"))?;
-        self.left.fetch_sub(1, Ordering::SeqCst);
-        Ok(())
-    }
-}
 
 /// Files that call a function when one of them is read.
 struct Told<F>(Overlay, &'static str, F);
@@ -123,13 +34,6 @@ impl<F: Fn() + Send + Sync> FileAccess for Told<F> {
     }
 }
 
-fn files() -> Overlay {
-    Overlay::new(
-        ROOT,
-        [("a.ts", "export const a = 1\n"), ("b.ts", "let b = ''\n")],
-    )
-}
-
 fn type_of(host: &TypeHost, file: &str, options: &RequestOptions) -> Result<Answer, TypeHostError> {
     let offset = if file == "a.ts" { 13 } else { 4 };
     host.query_one(&Query::type_at(file, offset), options)
@@ -139,13 +43,10 @@ fn text(answer: &str) -> Result<Answer, TypeHostError> {
     Ok(Answer::Type(Some(answer.to_owned())))
 }
 
-/// Run `case` with every kind of compiler that is installed.
+/// Run `case` with every kind of compiler.
 fn for_each_kind(case: impl Fn(CompilerKind, TypeHostOptions, Watch)) {
     for kind in KINDS {
-        let Some(compiler) = compiler(kind) else {
-            eprintln!("skipped: a {kind:?} TypeScript is not installed");
-            continue;
-        };
+        let compiler = compiler(kind);
         let watch = Watch::default();
         case(
             kind,
@@ -192,10 +93,7 @@ fn every_process_is_started_by_the_caller_and_none_is_left() {
 
 #[test]
 fn a_compiler_inside_the_root_runs_only_when_allowed() {
-    let Some(root) = installed() else {
-        eprintln!("skipped: TypeScript is not installed");
-        return;
-    };
+    let root = installed();
     let root = spelled(&root);
     // The package manager stores the package elsewhere and links to it.
     let package = format!("{root}/node_modules/typescript");
@@ -217,139 +115,6 @@ fn a_compiler_inside_the_root_runs_only_when_allowed() {
     assert!(host.capabilities().allowed.workspace_compiler);
     drop(host);
     assert_eq!((watch.started().len(), watch.left()), (1, 0));
-}
-
-#[test]
-fn a_compiler_that_cannot_be_used_is_not_replaced() {
-    let directory = tempfile::tempdir().expect("a directory");
-    let package = |name: &str, manifest: &str| {
-        let package = directory.path().join(name);
-        std::fs::create_dir_all(&package).expect("a directory");
-        std::fs::write(package.join("package.json"), manifest).expect("a file");
-        package
-    };
-    let missing = directory.path().join("nowhere");
-    let old = package("old", r#"{ "name": "typescript", "version": "4.9.5" }"#);
-    let native = package("new", r#"{ "name": "typescript", "version": "7.0.0" }"#);
-    let other = package("other", r#"{ "name": "something", "version": "5.9.0" }"#);
-    let watch = Watch::default();
-    let start = |compiler| {
-        let options = options(ROOT, compiler).start_process(watch.clone());
-        TypeHost::start(options, files()).expect_err("it cannot be used")
-    };
-
-    for compiler in [
-        Compiler::classic(&missing, node()),
-        Compiler::native(&missing),
-    ] {
-        let error = start(compiler);
-        assert!(matches!(error, TypeHostError::NotFound { .. }), "{error:?}");
-        let named = missing.display().to_string();
-        assert!(error.to_string().contains(&named), "{error}");
-    }
-    for (package, version) in [(&old, "4.9.5"), (&native, "7.0.0")] {
-        let error = start(Compiler::classic(package, node()));
-        assert!(
-            matches!(&error, TypeHostError::UnsupportedVersion { version: found, .. }
-                if found == version),
-            "{error:?}"
-        );
-    }
-    let error = start(Compiler::classic(&other, node()));
-    assert!(
-        matches!(error, TypeHostError::NotACompiler { .. }),
-        "{error:?}"
-    );
-    assert_eq!(watch.started(), [], "none of these is run");
-
-    // It has to be run to be known.
-    let error = start(Compiler::native(node()));
-    assert!(
-        matches!(
-            error,
-            TypeHostError::NotACompiler { .. } | TypeHostError::UnsupportedVersion { .. }
-        ),
-        "{error:?}"
-    );
-    assert_eq!((watch.started().len(), watch.left()), (1, 0));
-}
-
-/// A backslash is a character like any other here, and a separator to
-/// TypeScript.
-#[cfg(unix)]
-#[test]
-fn a_compiler_is_judged_by_where_it_is_and_not_by_another_reading_of_its_path() {
-    let directory = tempfile::tempdir().expect("a directory");
-    let base = directory.path().canonicalize().expect("it exists");
-    let package = |name: &str| {
-        let package = base.join(name);
-        std::fs::create_dir_all(package.join("lib")).expect("a directory");
-        let manifest = r#"{ "name": "typescript", "version": "5.9.0" }"#;
-        std::fs::write(package.join("package.json"), manifest).expect("a file");
-        std::fs::write(package.join("lib/typescript.js"), "").expect("a file");
-        package
-    };
-    let root = spelled(&base.join("root"));
-    let start = |package: &Path| {
-        let watch = Watch::default();
-        let runtime = package.join("package.json");
-        let options = options(&root, Compiler::classic(package, runtime));
-        let error = TypeHost::start(options.start_process(watch.clone()), files());
-        assert_eq!(watch.started(), [], "{}", package.display());
-        error.expect_err("it cannot be used")
-    };
-
-    // Read the other way, this is `outside/typescript` beside the root.
-    let inside = start(&package("root/..\\outside/typescript"));
-    assert!(
-        matches!(inside, TypeHostError::InsideWorkspace { .. }),
-        "{inside:?}"
-    );
-    // Outside the root, and the compiler could only be told of the other one.
-    package("other/typescript");
-    let unspeakable = start(&package("x\\..\\other/typescript"));
-    assert!(
-        matches!(unspeakable, TypeHostError::InvalidPath { .. }),
-        "{unspeakable:?}"
-    );
-}
-
-#[test]
-fn a_start_that_fails_leaves_no_process() {
-    let Some(compiler) = compiler(CompilerKind::Classic) else {
-        eprintln!("skipped: TypeScript is not installed");
-        return;
-    };
-    let start = |instead, timeout| {
-        let watch = Watch {
-            instead: Some(instead),
-            ..Watch::default()
-        };
-        let mut options = options(ROOT, compiler.clone()).start_process(watch.clone());
-        if let Some(timeout) = timeout {
-            options = options.start_timeout(timeout);
-        }
-        let error = TypeHost::start(options, files()).expect_err("nothing answers");
-        assert_eq!((watch.started().len(), watch.left()), (1, 0));
-        error
-    };
-    let ends = start(&["-e", ""], None);
-    assert!(
-        matches!(ends, TypeHostError::StartFailed { .. }),
-        "{ends:?}"
-    );
-    let silent = start(
-        &["-e", "setInterval(() => {}, 1e6)"],
-        Some(Duration::from_millis(20)),
-    );
-    assert_eq!(silent, TypeHostError::Timeout);
-
-    let refuse = |_: &ProcessSpec| -> io::Result<Box<dyn HostProcess>> {
-        Err(io::Error::other("not in this sandbox"))
-    };
-    let options = options(ROOT, compiler.clone()).start_process(refuse);
-    let error = TypeHost::start(options, files()).expect_err("it is refused");
-    assert!(error.to_string().contains("not in this sandbox"), "{error}");
 }
 
 #[test]
@@ -493,10 +258,7 @@ fn shutting_down_ends_requests_while_a_file_is_held() {
 
 #[test]
 fn hosts_run_side_by_side_and_share_nothing() {
-    let Some(compiler) = compiler(CompilerKind::Classic) else {
-        eprintln!("skipped: TypeScript is not installed");
-        return;
-    };
+    let compiler = compiler(CompilerKind::Classic);
     // Each is held at its file until the other has come as far.
     let together = Arc::new(std::sync::Barrier::new(2));
     let answers: Vec<_> = thread::scope(|scope| {
@@ -524,10 +286,7 @@ fn hosts_run_side_by_side_and_share_nothing() {
 
 #[test]
 fn code_of_the_project_runs_only_when_allowed() {
-    let Some(compiler) = compiler(CompilerKind::Classic) else {
-        eprintln!("skipped: TypeScript is not installed");
-        return;
-    };
+    let compiler = compiler(CompilerKind::Classic);
     let directory = tempfile::tempdir().expect("a directory");
     let real = directory.path().canonicalize().expect("it exists");
     let root = spelled(&real);
@@ -597,30 +356,4 @@ fn code_of_the_project_runs_only_when_allowed() {
         matches!(error, Err(TypeHostError::ScriptFailed { .. })),
         "{error:?}"
     );
-}
-
-#[test]
-fn an_option_a_compiler_cannot_honour_is_refused() {
-    let compiler = Compiler::native(node());
-    for (options, option) in [
-        (
-            options(ROOT, compiler.clone()).allow_plugins(),
-            "allow_plugins",
-        ),
-        (
-            options(ROOT, compiler).allow_transformers(),
-            "allow_transformers",
-        ),
-    ] {
-        let watch = Watch::default();
-        let error = TypeHost::start(options.start_process(watch.clone()), files());
-        assert_eq!(
-            error.err(),
-            Some(TypeHostError::UnsupportedOption {
-                kind: CompilerKind::Native,
-                option,
-            })
-        );
-        assert_eq!(watch.started(), []);
-    }
 }

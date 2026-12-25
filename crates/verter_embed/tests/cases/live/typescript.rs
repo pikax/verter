@@ -1,8 +1,7 @@
 //! Virtual documents checked by a plain TypeScript program, which is given only
 //! what the library supplies.
 //!
-//! The workspace's installed TypeScript and Vue are used. Without them the case
-//! is skipped, unless `CI` or `VERTER_REQUIRE_TYPECHECKER` asks for it.
+//! The workspace's installed TypeScript and Vue are used.
 
 use std::io::Write;
 use std::path::Path;
@@ -14,9 +13,9 @@ use verter_embed::{
 };
 use verter_session::CompileProfile;
 
-use super::companion::{companion, reserved_word_shorthands};
-use super::support::{installed, spelled, Disk};
-use super::type_host::Overlay;
+use super::super::companion::{companion, reserved_word_shorthands};
+use super::super::support::{spelled, Disk, Overlay};
+use super::installed;
 
 const APP: &str = r#"<script setup lang="ts" generic="T extends string">
 import { ref, computed } from 'vue'
@@ -129,10 +128,7 @@ fn check(package: &Path, program: &Value) -> Value {
 
 #[test]
 fn a_plain_typescript_program_checks_components_and_its_errors_map_back() {
-    let Some(package) = installed() else {
-        eprintln!("skipped: TypeScript and Vue are not installed");
-        return;
-    };
+    let package = installed();
     let root = spelled(&package);
     let at = |name: &str| format!("{root}/virtual-app/{name}");
     // None of these is on disk; Vue is.
@@ -196,10 +192,7 @@ fn a_plain_typescript_program_checks_components_and_its_errors_map_back() {
 /// configuration names, and nothing imports those.
 #[test]
 fn a_plain_typescript_program_knows_the_globals_the_configuration_declares() {
-    let Some(package) = installed() else {
-        eprintln!("skipped: TypeScript and Vue are not installed");
-        return;
-    };
+    let package = installed();
     let package_root = spelled(&package);
     let root = format!("{package_root}/virtual-globals");
     let uses = "<script setup lang=\"ts\">\nconst total: number = fromFiles + fromInclude + fromPackage\nconst wrong: string = fromFiles\n</script>\n<template>{{ total }} {{ wrong }}</template>";
@@ -248,10 +241,7 @@ fn a_plain_typescript_program_knows_the_globals_the_configuration_declares() {
 /// to anything.
 #[test]
 fn the_re_export_of_an_ide_document_leads_to_the_companion_module() {
-    let Some(package) = installed() else {
-        eprintln!("skipped: TypeScript and Vue are not installed");
-        return;
-    };
+    let package = installed();
     let directory = format!("{}/virtual-companions", spelled(&package));
     let uses = format!("{directory}/uses.ts");
     let vue = [ComponentInput::new(&uses, "import 'vue'\n")];
