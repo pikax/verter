@@ -711,3 +711,19 @@ fn a_merged_listener_with_a_bound_member_is_a_dynamic_prop() {
         "{code}"
     );
 }
+
+/// The default model and the one called `model` keep their modifiers apart.
+#[test]
+fn the_modifiers_of_two_models_are_two_props() {
+    let code = render(
+        "<template><Field v-model.trim=\"a\" v-model:model.number=\"b\"/></template>",
+        MapMode::NoMap,
+    )
+    .code;
+    for expected in [
+        "modelModifiers: { trim: true }",
+        "modelModifiers$: { number: true }",
+    ] {
+        assert!(code.contains(expected), "{expected}\n{code}");
+    }
+}

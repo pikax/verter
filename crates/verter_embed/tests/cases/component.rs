@@ -135,6 +135,8 @@ let a, b, c, d, e
 </script>
 <template>
   <Child v-model.trim="a" v-model:title="b" v-model:max-size.lazy.trim="c" v-model:[d].number="e" v-model:none.lazy />
+  <Child v-model:modelValue.trim="a" v-model:model.lazy="b" />
+  <Child v-model:model-value.trim="a" />
   <input v-model="a">
 </template>
 "#;
@@ -159,6 +161,20 @@ let a, b, c, d, e
           v-model max-size ["lazy", "trim"] c in v-model:max-size.lazy.trim="c"
           v-model [d] ["number"] e in v-model:[d].number="e"
           v-model none ["lazy"] - in v-model:none.lazy
+        <Child> import Import Child @ Child from ./Child.vue = -
+          prop modelModifiers [trim] bound - in v-model:modelValue.trim="a"
+          prop modelValue [modelValue] bound a in v-model:modelValue.trim="a"
+          prop modelModifiers$ [lazy] bound - in v-model:model.lazy="b"
+          prop model [model] bound b in v-model:model.lazy="b"
+          event update:modelValue [modelValue] [] - in v-model:modelValue.trim="a"
+          event update:model [model] [] - in v-model:model.lazy="b"
+          v-model modelValue ["trim"] a in v-model:modelValue.trim="a"
+          v-model model ["lazy"] b in v-model:model.lazy="b"
+        <Child> import Import Child @ Child from ./Child.vue = -
+          prop modelModifiers [trim] bound - in v-model:model-value.trim="a"
+          prop model-value [model-value] bound a in v-model:model-value.trim="a"
+          event update:modelValue [model-value] [] - in v-model:model-value.trim="a"
+          v-model model-value ["trim"] a in v-model:model-value.trim="a"
         "#,
     );
 }

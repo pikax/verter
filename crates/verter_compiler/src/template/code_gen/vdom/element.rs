@@ -1341,11 +1341,8 @@ pub(crate) fn build_props_object_into(
 
                             // Emit modifiers prop if present
                             if !prop.modifiers.is_empty() {
-                                let mods_prop = if model_name == "modelValue" {
-                                    "modelModifiers".to_string()
-                                } else {
-                                    format!("{}Modifiers", model_name)
-                                };
+                                let mods_prop =
+                                    verter_macro_dto::model_modifiers_prop_name(&model_name);
                                 buf.push_str(", ");
                                 buf.push_str(&mods_prop);
                                 buf.push_str(": { ");
@@ -1624,11 +1621,8 @@ pub(crate) fn build_props_object_into(
 
                             // Emit modifiers prop if present
                             if !prop.modifiers.is_empty() {
-                                let mods_prop = if model_name == "modelValue" {
-                                    "modelModifiers".to_string()
-                                } else {
-                                    format!("{}Modifiers", model_name)
-                                };
+                                let mods_prop =
+                                    verter_macro_dto::model_modifiers_prop_name(model_name);
                                 buf.push_str(", ");
                                 buf.push_str(&mods_prop);
                                 buf.push_str(": { ");

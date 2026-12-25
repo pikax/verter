@@ -37,6 +37,7 @@ use crate::ide::vue_projection::script_setup::SourceRange;
 use crate::parser::types::ParsedSfc;
 use crate::template::vue_syntax::{camelize, format_event_handler_key_into};
 use crate::types::NodeProp;
+use verter_macro_dto::model_modifiers_prop_name;
 
 /// Authored syntax family of one attribute operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -587,7 +588,7 @@ fn plan_runtime_keys<H: Clone>(
                     Some(arg) => Some((
                         arg.to_string(),
                         format!("onUpdate:{}", camelize(arg)),
-                        modifier_prop_name(arg),
+                        model_modifiers_prop_name(arg),
                     )),
                     None => Some((
                         "modelValue".to_string(),
@@ -690,14 +691,6 @@ pub(super) fn handler_key(event: &str, modifiers: &[String]) -> String {
         }
     }
     key
-}
-
-/// Runtime modifiers key: `${arg}Modifiers` for a static `v-model:arg`
-/// (`modelModifiers` only when there is no arg). Matches
-/// `transformModel` in `@vue/compiler-core`, which uses the raw static
-/// arg spelling verbatim (`model-value` keeps its hyphen).
-pub(super) fn modifier_prop_name(model: &str) -> String {
-    format!("{model}Modifiers")
 }
 
 fn capitalize(input: &str) -> String {

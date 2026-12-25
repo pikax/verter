@@ -489,12 +489,14 @@ pub struct TscModelProjection {
     pub scope: TscScopeRequirements,
 }
 
-/// Vue's modifiers prop name for a decoded model name.
+/// The prop Vue passes the modifiers of the model `name` in, for a decoded name
+/// as a `v-model` argument or `defineModel` writes it. The model called `model`
+/// has a name of its own, which would otherwise be the default model's.
 pub fn model_modifiers_prop_name(name: &str) -> String {
-    if name == "modelValue" {
-        "modelModifiers".to_owned()
-    } else {
-        format!("{name}Modifiers")
+    match name {
+        "modelValue" | "model-value" => "modelModifiers".to_owned(),
+        "model" => "modelModifiers$".to_owned(),
+        _ => format!("{name}Modifiers"),
     }
 }
 

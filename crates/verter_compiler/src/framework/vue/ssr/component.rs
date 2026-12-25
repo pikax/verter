@@ -916,11 +916,11 @@ impl<'c, M: verter_audit::observe::ObserveExec> SsrEmitter<'c, M> {
 
                         // Emit modifiers if any: modelModifiers: { trim: true, ... }
                         if !prop.modifiers.is_empty() {
-                            let mod_key = if model_prop == "modelValue" {
-                                "modelModifiers".to_string()
-                            } else {
-                                format!("{}Modifiers", model_prop)
-                            };
+                            let mut mod_key =
+                                verter_macro_dto::model_modifiers_prop_name(&model_prop);
+                            if mod_key.contains('-') {
+                                mod_key = format!("\"{mod_key}\"");
+                            }
                             let mods: Vec<String> = prop
                                 .modifiers
                                 .iter()
