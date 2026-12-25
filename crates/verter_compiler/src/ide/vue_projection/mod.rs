@@ -20,6 +20,7 @@ pub mod script_setup;
 pub mod checking_fragment;
 pub mod checking_module;
 pub(crate) mod composed_product;
+pub(crate) mod generated_text;
 pub(crate) mod js_dialect;
 pub mod template_context;
 

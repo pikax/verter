@@ -14,7 +14,7 @@ fn authored(source: &str, generated: &str) -> Vec<(usize, String)> {
             start: at as u32,
             end: (at + generated.len()) as u32,
         };
-        let Some(span) = module.restatements.authored(text, source, asked) else {
+        let Some(span) = module.restatements.authored(asked) else {
             continue;
         };
         let (start, end) = (span.start as usize, span.end as usize);
@@ -88,6 +88,13 @@ fn a_repeated_macro_argument_leads_to_where_it_is_written() {
             "defineModel<number>()",
         ),
         (ts, "defineModel<{ deep: 1 }>('open')", "deep", "deep"),
+        // A value Vue hoists out of setup.
+        (
+            ts,
+            "const on = true\ndefineModel({ required: on as boolean })",
+            "on as boolean",
+            "on as boolean",
+        ),
     ];
     for (lang, setup, generated, written) in cases {
         let source = component(lang, setup);
@@ -105,13 +112,40 @@ fn a_repeated_macro_argument_leads_to_where_it_is_written() {
 /// Two macros may be given the same text: each repetition leads to its own.
 #[test]
 fn equal_arguments_of_two_macros_are_told_apart() {
-    let setup = "defineProps<{ same: [] }>()\ndefineEmits<{ same: [] }>()";
-    let source = component(" lang=\"ts\"", setup);
-    let props = source.find("same").expect("a prop");
-    let emits = source.rfind("same").expect("an event");
-    let mut found = authored(&source, "same");
-    found.sort();
-    assert_eq!(found, [(props, "same".into()), (emits, "same".into())]);
+    let cases = [
+        "defineProps<{ same: [] }>()\ndefineEmits<{ same: [] }>()",
+        "const a = defineModel<{ same: [] }>('a')\nconst b = defineModel<{ same: [] }>('b')",
+    ];
+    for setup in cases {
+        let source = component(" lang=\"ts\"", setup);
+        let first = source.find("same").expect("the first argument");
+        let second = source.rfind("same").expect("the second argument");
+        let mut found = authored(&source, "same");
+        found.sort();
+        assert_eq!(
+            found,
+            [(first, "same".into()), (second, "same".into())],
+            "{setup}"
+        );
+    }
+}
+
+/// The author's own code may read exactly as a repetition does.
+#[test]
+fn authored_code_that_reads_like_a_repetition_repeats_nothing() {
+    let source = concat!(
+        "<script lang=\"ts\">\nexport const other = ({ same: 1 })\n</script>\n",
+        "<script setup lang=\"ts\">\ndefineProps<{ same: 1 }>()\n</script>\n",
+    );
+    let module = composed(source);
+    let text = module.checking_text();
+    let lead = "other = ({ ";
+    let at = text.find(lead).expect("the normal script is kept") + lead.len();
+    let asked = MappingSpan {
+        start: at as u32,
+        end: (at + "same".len()) as u32,
+    };
+    assert_eq!(module.restatements.authored(asked), None);
 }
 
 #[test]

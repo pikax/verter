@@ -70,7 +70,7 @@ pub(super) enum Chunk<'a> {
     },
     /// Replaced content carrying MULTIPLE per-offset authored anchors —
     /// produced ONLY by the crate-private, opt-in
-    /// [`CodeTransform::try_overwrite_segmented`](super::code_transform::CodeTransform::try_overwrite_segmented).
+    /// [`CodeTransform::try_overwrite_segmented_allocated`](super::code_transform::CodeTransform::try_overwrite_segmented_allocated).
     /// Unlike `Overwritten` (ONE token at `start`, no character
     /// correspondence — MagicString convention), each entry in `anchors`
     /// is a REAL, checked correspondence: a byte span inside `content`
@@ -134,7 +134,7 @@ impl<'a> Chunk<'a> {
 
     /// Create a segmented-overwrite chunk — see `OverwrittenSegmented`'s
     /// own doc comment. Crate-private: only
-    /// [`CodeTransform::try_overwrite_segmented`](super::code_transform::CodeTransform::try_overwrite_segmented)
+    /// [`CodeTransform::try_overwrite_segmented_allocated`](super::code_transform::CodeTransform::try_overwrite_segmented_allocated)
     /// constructs one.
     pub(super) fn overwritten_segmented(
         start: u32,

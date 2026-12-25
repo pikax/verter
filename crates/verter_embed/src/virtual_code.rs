@@ -193,9 +193,7 @@ impl VirtualDocument {
     pub fn to_declaration(&self, generated: ByteRange) -> Option<MappedRange> {
         self.to_original(generated).or_else(|| {
             let asked = mapping_span(generated)?;
-            let written = self
-                .restatements
-                .authored(&self.text, &self.source, asked)?;
+            let written = self.restatements.authored(asked)?;
             let range = byte_range(written);
             Some(self.mapped(range, generated, range))
         })
