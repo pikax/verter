@@ -7,6 +7,7 @@
 use crate::framework_common::projection_plan::{
     AdmittedExpressionId, ComponentUseId, ElementUseId,
 };
+use crate::ide::constructs::ConstructKind;
 use crate::ide::vue_projection::script_setup::SourceRange;
 
 /// One piece of checking text.
@@ -30,6 +31,20 @@ pub enum CheckingPiece {
     /// authored bytes (camelized prop key, handler key). Diagnostics map
     /// to `source`; it takes no edits.
     Alias { text: String, source: SourceRange },
+    /// Scaffolding that declares a name for a construct of the carrier. It
+    /// has no authored preimage. Its own text needs no JavaScript form.
+    Named { text: String, names: Named },
+}
+
+/// The construct of the carrier a declared name stands for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Named {
+    /// What is written at a range.
+    Range(ConstructKind, SourceRange),
+    /// What an admitted expression writes.
+    Expression(ConstructKind, AdmittedExpressionId),
+    /// Nothing is known of it.
+    Unknown,
 }
 
 /// Ordered pieces of one statement or statement part.
@@ -72,6 +87,14 @@ impl CheckingFragment {
         });
         self
     }
+    /// `text` declares a name for what `names` says.
+    pub fn push_named(&mut self, text: impl Into<String>, names: Named) -> &mut Self {
+        self.pieces.push(CheckingPiece::Named {
+            text: text.into(),
+            names,
+        });
+        self
+    }
     pub fn append(&mut self, other: CheckingFragment) -> &mut Self {
         self.pieces.extend(other.pieces);
         self
@@ -91,7 +114,9 @@ impl CheckingFragment {
         let mut out = String::new();
         for piece in &self.pieces {
             match piece {
-                CheckingPiece::Synth(text) | CheckingPiece::Alias { text, .. } => {
+                CheckingPiece::Synth(text)
+                | CheckingPiece::Alias { text, .. }
+                | CheckingPiece::Named { text, .. } => {
                     out.push_str(text);
                 }
                 CheckingPiece::Expression(id) | CheckingPiece::Replay(id) => {

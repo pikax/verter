@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use verter_compiler::assembly::source_unit::source_unit_id;
 use verter_compiler::framework_common::virtual_file_naming::CarrierCompanionKind;
-use verter_compiler::framework_common::vue_projection_backend::AuthoredRoles;
+use verter_compiler::framework_common::vue_projection_backend::{AuthoredRoles, Constructs};
 use verter_compiler::svelte::ide::{project_svelte_standalone, DiagnosticSeverity};
 use verter_identity::identity::ContentId;
 use verter_span::path::canonicalize_path;
@@ -51,6 +51,8 @@ pub struct SvelteTransform {
     pub plane: Option<Arc<ContentMapper>>,
     /// What the authored ranges the module maps back to are for.
     pub roles: AuthoredRoles,
+    /// What the synthesized text stands for.
+    pub constructs: Constructs,
     /// Whether the module covers the whole component.
     pub complete: bool,
 }
@@ -125,6 +127,7 @@ impl SvelteProjector {
                 }],
                 plane: None,
                 roles: AuthoredRoles::default(),
+                constructs: Constructs::default(),
                 complete: false,
             };
         };
@@ -168,6 +171,7 @@ impl SvelteProjector {
                 projected.mapping,
             ))),
             roles: projected.roles,
+            constructs: projected.constructs,
         }
     }
 }

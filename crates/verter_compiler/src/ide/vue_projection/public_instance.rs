@@ -5,12 +5,13 @@ use crate::framework_common::projection_plan::{
     AdmittedExpressionId, AttributeOpKind, ComponentUseId, ElementNamespace, ElementUseId,
     HandlerShape, OrderedAttributeOp, PlanSnapshotId, ProjectionPlan,
 };
+use crate::ide::constructs::ConstructKind;
 use crate::ide::vue_projection::branches::{
     TemplateBlockKind, TemplateBranchProjection, TemplateItem,
 };
 use crate::ide::vue_projection::checking_fragment::{
-    CheckingFragment, ObligationFamily, PlacedStatement, PreludeDeclaration, StatementAnchor,
-    StatementPhase, TemplateBlockId, UseHost,
+    CheckingFragment, Named, ObligationFamily, PlacedStatement, PreludeDeclaration,
+    StatementAnchor, StatementPhase, TemplateBlockId, UseHost,
 };
 use crate::ide::vue_projection::component_use::{quote, ComponentUseProjection, ObservationKind};
 use crate::ide::vue_projection::native_elements::NativeElementProjection;
@@ -319,8 +320,13 @@ fn observe(
                     result.complete = false;
                     return;
                 };
-                let mut capture = CheckingFragment::synth(format!("const __VerterRef_{index} = "));
+                let mut capture = CheckingFragment::synth("const ");
                 capture
+                    .push_named(
+                        format!("__VerterRef_{index}"),
+                        Named::Range(ConstructKind::TemplateRef, binding.span),
+                    )
+                    .push_synth(" = ")
                     .push_verbatim(binding.span)
                     .push_synth(format!(";\nvoid __VerterRef_{index};\n"));
                 result.placed.push(PlacedStatement {

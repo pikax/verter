@@ -11,9 +11,12 @@ use verter_identity::encoding::{CanonicalDigest, CanonicalEncoder};
 use crate::framework_common::projection_plan::{
     AdmittedExpressionId, ComponentUseId, ExpressionKind, PlanSnapshotId, ProjectionPlan,
 };
+use crate::ide::constructs::{ConstructKind, StandsFor};
+use crate::ide::vue_projection::checking_module::occurrence_range;
 use crate::ide::vue_projection::component_use::{
     ComponentUseProjection, ComponentUseWitness, MemberValue, TransactionMember,
 };
+use crate::ide::vue_projection::generated_text::{construct, GeneratedText};
 use crate::ide::vue_projection::public_constructor::PUBLIC_COMPONENT;
 use crate::ide::vue_projection::script_setup::{ScriptProjectionFacts, SetupStatementKind};
 use crate::ide::{matches_custom_element, sanitize_js_identifier, GlobalComponentFallback};
@@ -139,7 +142,40 @@ impl ComponentResolutionProjection {
     /// This renders their declarations and navigation probes once per name.
     #[must_use]
     pub fn render_fallbacks(&self) -> String {
-        let mut names: Vec<(&str, Option<&str>)> = Vec::new();
+        let mut out = String::new();
+        for (fallback, _) in self.fallbacks() {
+            crate::ide::script::emit_global_component_fallbacks(&mut out, &[fallback], false);
+        }
+        out
+    }
+
+    /// [`Self::render_fallbacks`], each declaration standing for the first
+    /// use of the name it declares.
+    pub(crate) fn write_fallbacks(
+        &self,
+        source: &str,
+        plan: &ProjectionPlan,
+        out: &mut GeneratedText,
+    ) {
+        for (fallback, authored) in self.fallbacks() {
+            let mut text = String::new();
+            crate::ide::script::emit_global_component_fallbacks(&mut text, &[fallback], false);
+            out.push_for(
+                &text,
+                plan.expression(authored)
+                    .map_or(StandsFor::Unknown, |occurrence| {
+                        construct(
+                            ConstructKind::ComponentUse,
+                            occurrence_range(source, occurrence),
+                        )
+                    }),
+            );
+        }
+    }
+
+    /// Each name looked up globally, with the first use that names it.
+    fn fallbacks(&self) -> Vec<(GlobalComponentFallback, &AdmittedExpressionId)> {
+        let mut names: Vec<(&str, Option<&str>, &AdmittedExpressionId)> = Vec::new();
         let mut index: FxHashMap<&str, usize> = FxHashMap::default();
         for observation in &self.observations {
             let Some(name) = observation.global_name.as_deref() else {
@@ -151,19 +187,23 @@ impl ComponentResolutionProjection {
                 }
             } else {
                 index.insert(name, names.len());
-                names.push((name, observation.authored_non_pascal.as_deref()));
+                names.push((
+                    name,
+                    observation.authored_non_pascal.as_deref(),
+                    &observation.authored_expression,
+                ));
             }
         }
-        let fallbacks = names
+        names
             .into_iter()
-            .map(|(name, authored)| GlobalComponentFallback {
-                pascal: name.to_string(),
-                authored_non_pascal: authored.map(str::to_string),
+            .map(|(name, authored, expression)| {
+                let fallback = GlobalComponentFallback {
+                    pascal: name.to_string(),
+                    authored_non_pascal: authored.map(str::to_string),
+                };
+                (fallback, expression)
             })
-            .collect::<Vec<_>>();
-        let mut out = String::new();
-        crate::ide::script::emit_global_component_fallbacks(&mut out, &fallbacks, false);
-        out
+            .collect()
     }
 
     /// Prelude, fallbacks, then exactly one transaction per use.

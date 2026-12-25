@@ -65,7 +65,7 @@ pub(crate) const MACRO_NAMES: [&str; 7] = [
 ];
 
 /// Half-open byte range.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SourceRange {
     /// Start byte.
     pub start: u32,
@@ -197,6 +197,9 @@ pub struct ModuleScopeProjection {
     pub named_exports: Vec<String>,
     /// Normal-script top-level bindings in source order.
     pub normal_script_bindings: Vec<String>,
+    /// Where each top-level name is declared: the normal script's names, then
+    /// the setup block's, which shadow them.
+    pub declared_names: Vec<(String, SourceRange)>,
     /// The file pragma the script blocks open with, the later one winning.
     pub file_pragma: Option<FilePragma>,
 }
@@ -271,6 +274,8 @@ fn file_pragma(text: &str) -> Option<FilePragma> {
 pub struct UniversalBinderParam {
     /// Parameter name.
     pub name: String,
+    /// The whole parameter.
+    pub span: SourceRange,
     /// Constraint range.
     pub constraint: Option<SourceRange>,
     /// Default range.
@@ -367,6 +372,22 @@ fn root_bindings(scoping: &Scoping) -> Vec<String> {
         .collect();
     named.sort();
     named.into_iter().map(|(_, name)| name).collect()
+}
+
+/// Where the names of the root scope are declared, in source order.
+fn declared_names(scoping: &Scoping, base: u32) -> Vec<(String, SourceRange)> {
+    let mut named: Vec<(String, SourceRange)> = scoping
+        .get_bindings(scoping.root_scope_id())
+        .iter()
+        .map(|(name, &id)| {
+            (
+                name.as_str().to_string(),
+                range(scoping.symbol_span(id), base),
+            )
+        })
+        .collect();
+    named.sort_by_key(|(_, span)| span.start);
+    named
 }
 
 /// A symbol occupying only the type space (no runtime value), so it cannot
@@ -513,6 +534,7 @@ pub(super) fn binder_product_from(
             .iter()
             .map(|param| UniversalBinderParam {
                 name: String::from_utf8_lossy(param.name(bytes)).into_owned(),
+                span: span(param.span),
                 constraint: param.constraint_span.map(span),
                 default: param.default_span.map(span),
             })
@@ -587,6 +609,9 @@ fn project_normal(
     .semantic;
     let scoping = semantic.scoping();
     module.normal_script_bindings = root_bindings(scoping);
+    module
+        .declared_names
+        .extend(declared_names(scoping, block.content_start));
     // Keep the companion's import atoms alive while the setup pass registers
     // its imports with the same Vue alias authority.
     setup
@@ -667,6 +692,9 @@ fn project_setup(
         SemanticBuilder::new().build(program)
     })
     .semantic;
+    module
+        .declared_names
+        .extend(declared_names(semantic.scoping(), block.content_start));
     let module_bound: FxHashSet<&str> = normal_value_bindings.iter().map(String::as_str).collect();
     let vue_macro_imports = vue_runtime_macro_imports(program);
     let parser_ctx = ScriptParseContext::new(0, block.content.as_bytes());

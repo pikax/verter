@@ -1,22 +1,51 @@
-//! Generated text that carries which parts of it repeat the author's text.
+//! Generated text that carries what its parts repeat of the author's text,
+//! and what they stand for in it.
 
 use std::ops::Range;
 
 use super::script_setup::SourceRange;
+use crate::code_transform::MappingSpan;
 use crate::emission::note_map_capture;
+use crate::ide::constructs::{ConstructKind, StandsFor};
 
-/// One part of a [`GeneratedText`] that repeats authored text.
+/// What one part of a [`GeneratedText`] has to do with the carrier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Meaning {
+    /// It repeats the authored text of this range.
+    Repeats(SourceRange),
+    /// The generator wrote it for this.
+    StandsFor(StandsFor),
+}
+
+/// One part of a [`GeneratedText`] whose meaning is known.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Mark {
     /// Start byte in the generated text.
     pub(crate) start: u32,
     /// End byte in the generated text, exclusive.
     pub(crate) end: u32,
-    /// What it repeats, in the carrier.
-    pub(crate) source: SourceRange,
+    pub(crate) meaning: Meaning,
 }
 
 impl Mark {
+    /// The part `start..end`, which repeats the authored text at `source`.
+    pub(crate) fn repeats(start: u32, end: u32, source: SourceRange) -> Self {
+        Self {
+            start,
+            end,
+            meaning: Meaning::Repeats(source),
+        }
+    }
+
+    /// The part `start..end`, which the generator wrote for `stands_for`.
+    pub(crate) fn stands_for(start: u32, end: u32, stands_for: StandsFor) -> Self {
+        Self {
+            start,
+            end,
+            meaning: Meaning::StandsFor(stands_for),
+        }
+    }
+
     /// The same mark, `by` bytes further on.
     pub(crate) fn shifted(self, by: u32) -> Self {
         Self {
@@ -93,7 +122,23 @@ impl GeneratedText {
         let start = self.len();
         self.text.push_str(text);
         let end = self.len();
-        self.mark(Mark { start, end, source });
+        self.mark(Mark::repeats(start, end, source));
+    }
+
+    /// Append `text`, which stands for `stands_for`.
+    pub(crate) fn push_for(&mut self, text: &str, stands_for: StandsFor) {
+        let start = self.len();
+        self.push_str(text);
+        self.stands_for_since(start, stands_for);
+    }
+
+    /// Record that everything written since `start` stands for `stands_for`,
+    /// except where a narrower part says otherwise.
+    pub(crate) fn stands_for_since(&mut self, start: u32, stands_for: StandsFor) {
+        let end = self.len();
+        if start < end {
+            self.mark(Mark::stands_for(start, end, stands_for));
+        }
     }
 
     /// Append `text`, whose authored parts are `authored`.
@@ -140,6 +185,17 @@ impl GeneratedText {
             }),
         }
     }
+}
+
+/// The construct of `kind` at `range`.
+pub(crate) fn construct(kind: ConstructKind, range: SourceRange) -> StandsFor {
+    StandsFor::construct(
+        kind,
+        MappingSpan {
+            start: range.start,
+            end: range.end,
+        },
+    )
 }
 
 impl From<String> for GeneratedText {

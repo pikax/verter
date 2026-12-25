@@ -33,8 +33,9 @@ use oxc_span::{GetSpan, SourceType, Span};
 use verter_parser::oxc_parse::Parser;
 
 use crate::code_transform::{CodeTransform, GeneratedSourceRange};
+use crate::ide::constructs::StandsFor;
 use crate::ide::vue_projection::checking_fragment::{CheckingFragment, CheckingPiece};
-use crate::ide::vue_projection::generated_text::{GeneratedText, Mark};
+use crate::ide::vue_projection::generated_text::{GeneratedText, Mark, Meaning};
 
 /// Why generated text has no JavaScript form.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -235,7 +236,10 @@ fn javascript_form(flat: &Flattened, scope: Scope) -> Result<Vec<GeneratedText>,
     }
     if !declared.is_empty() {
         if let Some(last) = output.last_mut() {
-            last.push_str(&format!("\nvoid [{}];\n", declared.join(", ")));
+            last.push_for(
+                &format!("\nvoid [{}];\n", declared.join(", ")),
+                StandsFor::Helper,
+            );
         }
     }
     let (open, close) = scope.wrapper();
@@ -286,13 +290,14 @@ fn rewrite_statement(
     for edit in inserts {
         transform.append_left(edit.start - start, edit.text.as_str());
     }
+    let mut rewritten = statement.like();
     if statement.marks().is_empty() {
-        return Ok(transform.build_string().into());
+        rewritten.push_str(&transform.build_string());
+        return Ok(rewritten);
     }
     let (output, ranges) = transform
         .build_string_with_source_ranges()
         .map_err(|error| NoJavaScriptForm(error.to_string()))?;
-    let mut rewritten = statement.like();
     rewritten.push_str(&output);
     // A mark inside a replaced range moved with the text that replaces it.
     for mark in statement.marks() {
@@ -536,6 +541,7 @@ impl<'t> Rewriter<'t> {
         for parameter in parameters.map_or(&[][..], |list| &list.params[..]) {
             // TypeScript reads `@template {Constraint} const [Name=Default]`.
             tags.push_str(" * @template ");
+            let start = tags.len();
             if let Some(constraint) = &parameter.constraint {
                 let Some(constraint) = self.type_text(constraint.span()) else {
                     return tags;
@@ -558,6 +564,14 @@ impl<'t> Rewriter<'t> {
                     tags.push_str("]");
                 }
                 None => tags.push_str(name),
+            }
+            // The tag stands for what the parameter it replaces stood for.
+            for mark in self.text.marks() {
+                if (mark.start, mark.end) == (parameter.span.start, parameter.span.end) {
+                    if let Meaning::StandsFor(stands_for) = mark.meaning {
+                        tags.stands_for_since(start, stands_for);
+                    }
+                }
             }
             tags.push_str("\n");
         }

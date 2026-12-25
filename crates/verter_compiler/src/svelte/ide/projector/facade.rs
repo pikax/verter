@@ -22,7 +22,9 @@
 /// internals stay LOCAL. The `__VerterPublic*`
 /// prefix avoids collision with user bindings or the `__VerterSelf*` contract.
 use super::super::SvelteIdeDialect;
+use super::synthesized::Synthesized;
 use crate::code_transform::CodeTransform;
+use crate::ide::constructs::StandsFor;
 use verter_span::Span;
 
 pub(super) fn append_svelte_public_facade<'a>(
@@ -30,6 +32,8 @@ pub(super) fn append_svelte_public_facade<'a>(
     at: u32,
     props: Option<(&str, Span)>,
     dialect: SvelteIdeDialect,
+    synthesized: &mut Synthesized<'a>,
+    component: StandsFor,
 ) {
     let (props_ty, source_span) = props
         .map(|(text, span)| (text, Some(span)))
@@ -44,6 +48,9 @@ pub(super) fn append_svelte_public_facade<'a>(
             ", {}, \"\">} */ (/** @type {unknown} */ (null));\nexport default __VerterPublicComponent;\n",
         ),
     };
+    let mut declared = synthesized.text();
+    declared.push_for(prefix, component);
+    let prefix = synthesized.place(ct, &declared);
     let props_ty = ct.alloc_str(props_ty);
     let mut fragments = Vec::with_capacity(props_ty.lines().count() + 2);
     fragments.push((at, None, prefix));

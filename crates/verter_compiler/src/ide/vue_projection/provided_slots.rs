@@ -9,9 +9,10 @@ use crate::framework_common::projection_plan::{
     AdmittedExpressionId, ComponentUseId, ExpressionKind, PlanSnapshotId, ProjectionPlan,
     ProvidedSlot,
 };
+use crate::ide::constructs::ConstructKind;
 use crate::ide::vue_projection::branches::{TemplateBlockKind, TemplateBranchProjection};
 use crate::ide::vue_projection::checking_fragment::{
-    BlockHead, CheckingFragment, PlacedStatement, PreludeDeclaration, TemplateBlockId,
+    BlockHead, CheckingFragment, Named, PlacedStatement, PreludeDeclaration, TemplateBlockId,
 };
 use crate::ide::vue_projection::component_use::{
     ComponentUseProjection, ComponentUseWitness, ObservationKind, USE_SLOT_PROPS,
@@ -134,11 +135,13 @@ impl ProvidedSlotProjection {
                 before.push_synth(");\n");
             }
             SlotName::Dynamic(expression) => {
-                before.push_synth(format!(
-                    "const {} = __VerterSlotName({}, (",
-                    name_binding(block),
-                    context.witness
-                ));
+                before
+                    .push_synth("const ")
+                    .push_named(
+                        name_binding(block),
+                        Named::Expression(ConstructKind::ProvidedSlot, expression.clone()),
+                    )
+                    .push_synth(format!(" = __VerterSlotName({}, (", context.witness));
                 let first = self.obligations[..position]
                     .iter()
                     .all(|o| o.name != obligation.name);

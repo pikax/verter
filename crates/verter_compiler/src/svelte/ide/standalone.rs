@@ -8,7 +8,7 @@ use verter_span::Span;
 
 use super::projector::{project_svelte_ide_regions, SvelteIdeUnsupportedDiagnostic};
 use crate::code_transform::MappingProduct;
-use crate::framework_common::vue_projection_backend::{AuthoredRole, AuthoredRoles};
+use crate::framework_common::vue_projection_backend::{AuthoredRole, AuthoredRoles, Constructs};
 use crate::svelte::ide::DiagnosticSeverity;
 use crate::svelte::parser::{
     parse_svelte, ParsedSvelte, SvelteAttribute, SvelteAttributeKind, SvelteAttributeValue,
@@ -27,6 +27,8 @@ pub struct SvelteStandaloneProjection {
     pub is_jsx: bool,
     /// What the authored ranges are for.
     pub roles: AuthoredRoles,
+    /// What the synthesized text stands for.
+    pub constructs: Constructs,
     /// What the carrier parser reported.
     pub parse_diagnostics: Vec<SvelteParseDiagnostic>,
     /// The constructs the projection does not check.
@@ -37,7 +39,7 @@ pub struct SvelteStandaloneProjection {
 #[must_use]
 pub fn project_svelte_standalone(source: &str) -> SvelteStandaloneProjection {
     let parsed = parse_svelte(source);
-    let (module, mapping) = project_svelte_ide_regions(source, &parsed);
+    let (module, (mapping, constructs)) = project_svelte_ide_regions(source, &parsed);
     let mut diagnostics = module.diagnostics;
     // The projector passes over the unknown constructs it has no code for.
     for problem in SvelteTemplateInventory::read(&parsed, source).problems(source) {
@@ -59,6 +61,7 @@ pub fn project_svelte_standalone(source: &str) -> SvelteStandaloneProjection {
         mapping,
         is_jsx: module.is_jsx,
         roles: roles_of(&parsed),
+        constructs,
         diagnostics,
         parse_diagnostics: parsed.diagnostics,
     }

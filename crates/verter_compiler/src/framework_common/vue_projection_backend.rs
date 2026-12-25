@@ -52,6 +52,9 @@ pub use crate::ide::vue_projection::options_api::{
     CombinedScriptProjection, OptionsComponentProjection, OptionsTemplateBindingView,
 };
 
+/// What the text a generator synthesizes stands for in the component; see
+/// `CheckingModule::constructs`.
+pub use crate::ide::constructs::{Construct, ConstructKind, Constructs, StandsFor};
 /// Attribute-operation products: the acceptance surface of
 /// [`VueProjectionBackend::attribute_operations`]. Re-exported here (rather
 /// than through `ide`, which is crate-internal) so qualification harnesses
