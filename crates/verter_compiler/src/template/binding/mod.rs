@@ -13,7 +13,7 @@ pub mod prefixed_expr;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::framework::vue::semantic::{
-    resolve_simple_expr_with, BindingAccess, VueBindingTable, VueBindingView,
+    resolve_simple_expr_with, stands_alone, BindingAccess, VueBindingTable, VueBindingView,
 };
 use crate::utils::oxc::bindings::keywords::{is_global, is_keyword};
 use crate::utils::oxc::BindingExtractionResult;
@@ -240,6 +240,20 @@ impl<'alloc> BindingResolver<'alloc> {
             |ident| self.view.table().contains(ident),
             |ident| (self.resolve_prefix(ident), self.resolve_suffix(ident)),
         )
+    }
+
+    /// Resolve the name a value-less binding reads (`:foo` reads `foo`).
+    ///
+    /// In TSX mode a keyword is bare, because recovered expressions keep their
+    /// operators. A shorthand names a member instead, so `:class` reads it
+    /// from the instance.
+    pub fn resolve_shorthand(&self, name: &str) -> String {
+        let resolved = self.resolve_simple_expr(name);
+        let is_operator = is_keyword(name.as_bytes()) && !stands_alone(name, false);
+        if self.is_tsx && is_operator && resolved == name {
+            return format!("___VERTER___instance.{name}");
+        }
+        resolved
     }
 
     /// For each non-ignored identifier in the expression's extracted bindings,
