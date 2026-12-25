@@ -842,9 +842,9 @@ impl<'a> SvelteParser<'a> {
             opened_by,
         );
         self.nested_too_deep = Some(opened_by);
-        // At the end of input every enclosing body ends too, so nothing else
-        // is parsed or reported.
-        self.pos = self.len();
+        // The input ends here: every enclosing body ends with it, so nothing
+        // else is parsed or reported.
+        self.src = &self.src[..self.pos];
         false
     }
 
