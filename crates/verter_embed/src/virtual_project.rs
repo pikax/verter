@@ -261,7 +261,9 @@ fn by_configuration(
     for root in roots {
         let around = supplied.projects(&root);
         let configuration = around.followed.clone();
-        let shared = workspaces.iter().find(|(known, _)| *known == around);
+        let shared = workspaces
+            .iter()
+            .find(|(known, _)| *known == around && known.followed.is_none());
         let workspace = if let Some((_, workspace)) = shared {
             Rc::clone(workspace)
         } else {
