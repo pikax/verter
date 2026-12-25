@@ -2,9 +2,9 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use serde::Deserialize;
@@ -26,14 +26,27 @@ const PART: usize = 256;
 type Reply = Result<Vec<Answer>, TypeHostError>;
 
 /// A compiler that has been started.
+///
+/// Its programs are those of a configuration: the files that belong to every
+/// one of its programs, and at most one more. What a program holds decides what
+/// its files can see, so it depends on nothing that was asked before.
 pub(super) trait Engine {
-    /// Answer `asks` in one program, that of `configuration`, which holds the
-    /// files `roots`. Per ask, what is said about each of its positions, or
-    /// `None` when its file is not in the program.
+    /// For each of `files`, whether the program of `configuration` holds it
+    /// without its being added.
+    fn holds(
+        &mut self,
+        configuration: Option<&str>,
+        files: &[String],
+        sources: &Sources,
+    ) -> Result<Vec<bool>, Failure>;
+
+    /// Answer `asks` in the program of `configuration` with the file `extra`
+    /// added. Per ask, what is said about each of its positions, or `None`
+    /// when its file is not in the program.
     fn answer(
         &mut self,
         configuration: Option<&str>,
-        roots: &[String],
+        extra: Option<&str>,
         asks: &[Ask],
         sources: &Sources,
     ) -> Result<Vec<Option<Vec<Said>>>, Failure>;
@@ -65,7 +78,7 @@ pub(super) struct Instance {
     version: String,
     jobs: Sender<Job>,
     processes: Arc<Processes>,
-    ended: Arc<OnceLock<TypeHostError>>,
+    requests: Arc<Waiters>,
 }
 
 struct Job {
@@ -96,11 +109,10 @@ impl Instance {
                 return Err(TypeHostError::UnsupportedOption { kind, option });
             }
         }
-        let installation =
-            Installation::find(&options.compiler, &root, options.allowed.workspace_compiler)?;
+        let installation = Installation::find(options, &root)?;
 
         let processes = Arc::new(Processes::new(Arc::clone(&options.starter)));
-        let ended = Arc::<OnceLock<TypeHostError>>::default();
+        let requests = Arc::<Waiters>::default();
         let (jobs, queue) = channel();
         let (started, ready) = channel();
         let run = Run {
@@ -108,8 +120,10 @@ impl Instance {
             files: Arc::clone(files),
             root,
             installation,
-            processes: Stopping(Arc::clone(&processes)),
-            ended: Arc::clone(&ended),
+            ends: Ends {
+                processes: Arc::clone(&processes),
+                requests: Arc::clone(&requests),
+            },
         };
         let program = run.installation.program.display().to_string();
         std::thread::Builder::new()
@@ -139,7 +153,7 @@ impl Instance {
             version,
             jobs,
             processes,
-            ended,
+            requests,
         })
     }
 
@@ -159,46 +173,35 @@ impl Instance {
         if remaining.is_some_and(|remaining| remaining.is_zero()) {
             return Err(TypeHostError::Timeout);
         }
-        // Dropped on return, which ends the token's interest in the request.
-        let _registered = match &options.cancel {
-            Some(token) => Some(token.register(&waiter)?),
+        // Dropped on return, which ends the interest in the request.
+        let _cancelled = match &options.cancel {
+            Some(token) => Some(token.requests.register(&waiter)?),
             None => None,
         };
+        let _ended = self.requests.register(&waiter)?;
         let job = Job {
             queries: queries.to_vec(),
             waiter: waiter.clone(),
         };
-        if self.jobs.send(job).is_err() {
-            return Err(self.reason());
-        }
-        let abandoned = Arc::clone(&waiter.abandoned);
-        // The worker's and the token's ends remain.
-        drop(waiter);
+        // Without a worker to take the job, the end of the run answers it.
+        let _ = self.jobs.send(job);
         let answer = match remaining {
             None => answer.recv().ok(),
             Some(remaining) => match answer.recv_timeout(remaining) {
                 Err(RecvTimeoutError::Timeout) => {
-                    abandoned.store(true, Ordering::Relaxed);
+                    waiter.abandoned.store(true, Ordering::Relaxed);
                     return Err(TypeHostError::Timeout);
                 }
                 answer => answer.ok(),
             },
         };
-        answer.unwrap_or_else(|| Err(self.reason()))
-    }
-
-    /// Why the worker is gone.
-    fn reason(&self) -> TypeHostError {
-        self.ended
-            .get()
-            .cloned()
-            .unwrap_or(TypeHostError::Internal {
-                message: "the project's files could not be read".to_owned(),
-            })
+        answer.unwrap_or_else(|| Err(unreadable()))
     }
 
     pub(super) fn stop(&self) {
-        let _ = self.ended.set(TypeHostError::Stopped);
+        // The worker may be waiting for a file of the caller's, so it is not
+        // the one to say so.
+        self.requests.end(&TypeHostError::Stopped);
         self.processes.stop();
     }
 }
@@ -209,12 +212,32 @@ impl Drop for Instance {
     }
 }
 
-/// Stops the processes when the thread that speaks to them ends in any way.
-struct Stopping(Arc<Processes>);
+/// Why a request ends when the worker does without a word.
+fn unreadable() -> TypeHostError {
+    TypeHostError::Internal {
+        message: "the project's files could not be read".to_owned(),
+    }
+}
 
-impl Drop for Stopping {
+/// Ends the processes and every request when the thread that serves them ends
+/// in any way.
+struct Ends {
+    processes: Arc<Processes>,
+    requests: Arc<Waiters>,
+}
+
+impl Ends {
+    /// The run is over because of `reason`, unless it was before.
+    fn now(&self, reason: &TypeHostError) {
+        // Nothing may be left running when a caller hears of it.
+        self.processes.stop();
+        self.requests.end(reason);
+    }
+}
+
+impl Drop for Ends {
     fn drop(&mut self) {
-        self.0.stop();
+        self.now(&unreadable());
     }
 }
 
@@ -224,8 +247,7 @@ struct Run {
     files: Arc<dyn FileAccess>,
     root: ProjectPaths,
     installation: Installation,
-    processes: Stopping,
-    ended: Arc<OnceLock<TypeHostError>>,
+    ends: Ends,
 }
 
 impl Run {
@@ -237,7 +259,7 @@ impl Run {
             }
             Err(error) => {
                 // Nothing may be left running when the caller hears of it.
-                self.processes.0.stop();
+                self.ends.processes.stop();
                 let _ = started.send(Err(error));
                 return;
             }
@@ -245,13 +267,7 @@ impl Run {
         while let Ok(Job { queries, waiter }) = queue.recv() {
             let reply = match request(&mut *engine, &queries, &waiter.abandoned, &sources) {
                 Err(Refused::Ended(message)) => {
-                    // Whoever stopped the processes has said so already.
-                    let _ = self.ended.set(TypeHostError::Crashed { message });
-                    self.processes.0.stop();
-                    let ended = self.ended.get().cloned();
-                    let _ = waiter
-                        .reply
-                        .send(Err(ended.unwrap_or(TypeHostError::Stopped)));
+                    self.ends.now(&TypeHostError::Crashed { message });
                     return;
                 }
                 Err(Refused::Request(error)) => Err(error),
@@ -267,7 +283,7 @@ impl Run {
             installation,
             ..
         } = self;
-        let processes = &*self.processes.0;
+        let processes = &*self.ends.processes;
         let sources = Sources::new(
             &self.root,
             Arc::clone(&self.files),
@@ -338,7 +354,7 @@ impl Run {
         };
         let mut args: Vec<String> = args.iter().map(|&arg| arg.to_owned()).collect();
         args.push(command);
-        let (_, succeeded) = self.processes.0.run(&ProcessSpec {
+        let (_, succeeded) = self.ends.processes.run(&ProcessSpec {
             program: shell.into(),
             args,
             env: env.clone(),
@@ -356,6 +372,15 @@ impl Run {
 enum Refused {
     Ended(String),
     Request(TypeHostError),
+}
+
+impl From<Failure> for Refused {
+    fn from(failure: Failure) -> Self {
+        match failure {
+            Failure::Ended(message) => Self::Ended(message),
+            Failure::Request(message) => Self::Request(TypeHostError::RequestFailed { message }),
+        }
+    }
 }
 
 fn request(
@@ -388,25 +413,42 @@ fn request(
             }
         }
     }
-    for (configuration, asked) in programs {
-        let mut roots: Vec<String> = asked.iter().map(|(_, ask)| ask.file.clone()).collect();
-        roots.sort_unstable();
-        roots.dedup();
-        for part in asked.chunks(PART) {
+    for (configuration, mut asked) in programs {
+        let configuration = configuration.as_deref();
+        asked.sort_by(|(_, one), (_, other)| one.file.cmp(&other.file));
+        let by_file = || asked.chunk_by(|(_, one), (_, other)| one.file == other.file);
+        let files: Vec<String> = by_file().map(|asked| asked[0].1.file.clone()).collect();
+        given_up()?;
+        let held = engine.holds(configuration, &files, sources)?;
+        if held.len() != files.len() {
+            return Err(Refused::Ended("it did not say what it holds".to_owned()));
+        }
+        // Files of the configuration's own program are asked about together.
+        // Any other is in a program of its own: beside another of them it
+        // would see that one's global declarations too.
+        let mut together: Vec<&(usize, Ask)> = Vec::new();
+        let mut parts: Vec<(Option<&str>, Vec<&(usize, Ask)>)> = Vec::new();
+        for (asked, held) in by_file().zip(held) {
+            if held {
+                together.extend(asked);
+            } else {
+                let file = asked[0].1.file.as_str();
+                parts.extend(
+                    asked
+                        .chunks(PART)
+                        .map(|part| (Some(file), part.iter().collect())),
+                );
+            }
+        }
+        parts.extend(together.chunks(PART).map(|part| (None, part.to_vec())));
+        for (extra, part) in parts {
             given_up()?;
             let asks: Vec<Ask> = part.iter().map(|(_, ask)| ask.clone()).collect();
-            let said = engine
-                .answer(configuration.as_deref(), &roots, &asks, sources)
-                .map_err(|failure| match failure {
-                    Failure::Ended(message) => Refused::Ended(message),
-                    Failure::Request(message) => {
-                        Refused::Request(TypeHostError::RequestFailed { message })
-                    }
-                })?;
+            let said = engine.answer(configuration, extra, &asks, sources)?;
             if said.len() != asks.len() {
                 return Err(Refused::Ended("it did not answer every query".to_owned()));
             }
-            for ((index, ask), said) in part.iter().zip(said) {
+            for ((index, ask), said) in part.into_iter().zip(said) {
                 let answer = query::answer(ask, said, sources).map_err(Refused::Request)?;
                 answers[*index] = Some(answer);
             }
@@ -421,13 +463,7 @@ fn request(
 /// once. Cancelling it fails those that wait for an answer and every later one.
 #[derive(Clone, Default)]
 pub struct CancelToken {
-    state: Arc<Mutex<Cancellation>>,
-}
-
-#[derive(Default)]
-struct Cancellation {
-    cancelled: bool,
-    waiting: BTreeMap<u64, Waiter>,
+    requests: Arc<Waiters>,
 }
 
 impl CancelToken {
@@ -438,31 +474,11 @@ impl CancelToken {
     /// Fail every request that has this token with
     /// [`TypeHostError::Cancelled`].
     pub fn cancel(&self) {
-        let mut state = self.lock();
-        state.cancelled = true;
-        for waiter in std::mem::take(&mut state.waiting).into_values() {
-            waiter.abandoned.store(true, Ordering::Relaxed);
-            let _ = waiter.reply.send(Err(TypeHostError::Cancelled));
-        }
+        self.requests.end(&TypeHostError::Cancelled);
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.lock().cancelled
-    }
-
-    fn register(&self, waiter: &Waiter) -> Result<Registration<'_>, TypeHostError> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let mut state = self.lock();
-        if state.cancelled {
-            return Err(TypeHostError::Cancelled);
-        }
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        state.waiting.insert(id, waiter.clone());
-        Ok(Registration { token: self, id })
-    }
-
-    fn lock(&self) -> MutexGuard<'_, Cancellation> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        self.requests.lock().over.is_some()
     }
 }
 
@@ -474,13 +490,55 @@ impl fmt::Debug for CancelToken {
     }
 }
 
+/// The requests that end together, whatever the worker is doing.
+#[derive(Default)]
+struct Waiters {
+    state: Mutex<Waiting>,
+}
+
+#[derive(Default)]
+struct Waiting {
+    /// Why no request is taken any more.
+    over: Option<TypeHostError>,
+    registered: u64,
+    requests: BTreeMap<u64, Waiter>,
+}
+
+impl Waiters {
+    fn register(&self, waiter: &Waiter) -> Result<Registration<'_>, TypeHostError> {
+        let mut state = self.lock();
+        if let Some(reason) = &state.over {
+            return Err(reason.clone());
+        }
+        let id = state.registered;
+        state.registered += 1;
+        state.requests.insert(id, waiter.clone());
+        Ok(Registration { among: self, id })
+    }
+
+    /// Fail every request that waits, and every later one, with `reason`. The
+    /// first reason given stays.
+    fn end(&self, reason: &TypeHostError) {
+        let mut state = self.lock();
+        let reason = state.over.get_or_insert_with(|| reason.clone()).clone();
+        for waiter in std::mem::take(&mut state.requests).into_values() {
+            waiter.abandoned.store(true, Ordering::Relaxed);
+            let _ = waiter.reply.send(Err(reason.clone()));
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Waiting> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 struct Registration<'a> {
-    token: &'a CancelToken,
+    among: &'a Waiters,
     id: u64,
 }
 
 impl Drop for Registration<'_> {
     fn drop(&mut self) {
-        self.token.lock().waiting.remove(&self.id);
+        self.among.lock().requests.remove(&self.id);
     }
 }

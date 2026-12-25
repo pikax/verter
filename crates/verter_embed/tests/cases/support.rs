@@ -2,11 +2,13 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::process::Command;
+use std::sync::{Arc, OnceLock};
 
 use verter_embed::{
-    analyze, BlockKind, ByteRange, ComponentAnalysis, ComponentInput, ComponentTarget,
+    analyze, BlockKind, ByteRange, Compiler, ComponentAnalysis, ComponentInput, ComponentTarget,
     DefaultValue, FileAccess, Location, NoFiles, ReferenceTarget, ScriptBinding, TemplateBinding,
+    TypeHostOptions,
 };
 
 /// The files of a project that exists nowhere on disk.
@@ -14,7 +16,7 @@ use verter_embed::{
 pub(crate) struct Files(Arc<BTreeMap<&'static str, Vec<u8>>>);
 
 impl Files {
-    pub(crate) fn new<const N: usize>(files: [(&'static str, &str); N]) -> Self {
+    pub(crate) fn new<'t>(files: impl IntoIterator<Item = (&'static str, &'t str)>) -> Self {
         Self(Arc::new(
             files
                 .into_iter()
@@ -363,19 +365,49 @@ pub(crate) fn spelled(path: &Path) -> String {
     path
 }
 
-pub(crate) fn required() -> bool {
-    ["CI", "VERTER_REQUIRE_TYPECHECKER"].iter().any(|name| {
-        std::env::var(name).is_ok_and(|value| !matches!(value.trim(), "" | "0" | "false"))
+/// The files of a project, by path, in front of those on disk.
+#[derive(Clone, Default)]
+pub(crate) struct Overlay(pub(crate) Arc<BTreeMap<String, String>>);
+
+impl Overlay {
+    pub(crate) fn new<const N: usize>(root: &str, files: [(&str, &str); N]) -> Self {
+        let files = files.map(|(name, text)| (format!("{root}/{name}"), text.to_owned()));
+        Self(Arc::new(files.into_iter().collect()))
+    }
+}
+
+impl FileAccess for Overlay {
+    fn read_file(&self, path: &str) -> Option<Vec<u8>> {
+        match self.0.get(path) {
+            Some(text) => Some(text.clone().into_bytes()),
+            None => Disk.read_file(path),
+        }
+    }
+
+    fn real_path(&self, path: &str) -> Option<String> {
+        match self.0.contains_key(path) {
+            true => Some(path.to_owned()),
+            false => Disk.real_path(path),
+        }
+    }
+}
+
+/// The Node.js binary itself, and not a script that looks for one.
+pub(crate) fn node() -> &'static Path {
+    static NODE: OnceLock<PathBuf> = OnceLock::new();
+    NODE.get_or_init(|| {
+        let mut asked = Command::new("node");
+        asked.args(["-p", "process.execPath"]);
+        let output = asked.output().expect("node starts");
+        PathBuf::from(String::from_utf8(output.stdout).expect("a path").trim())
     })
 }
 
-/// The workspace package that declares both Vue and a TypeScript with a
-/// JavaScript interface.
-pub(crate) fn installed() -> Option<PathBuf> {
-    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/example");
-    let modules = package.join("node_modules");
-    let found = modules.join("typescript/lib/typescript.js").is_file()
-        && modules.join("vue/package.json").is_file();
-    assert!(found || !required(), "run `pnpm install` for this case");
-    found.then(|| package.canonicalize().expect("the package exists"))
+/// A host's options, with the least environment its processes need.
+pub(crate) fn options(root: &str, compiler: Compiler) -> TypeHostOptions {
+    let options = TypeHostOptions::new(root, compiler);
+    match std::env::var("SystemRoot") {
+        Ok(system) if cfg!(windows) => options.env("SystemRoot", system),
+        _ => options,
+    }
 }

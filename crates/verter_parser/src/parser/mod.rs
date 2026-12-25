@@ -1817,6 +1817,12 @@ impl Syntax {
                 continue;
             };
 
+            // A name computed at run time (`#[name]`) is never a duplicate:
+            // two slots spelled alike may name different slots.
+            if v_slot.is_dynamic == Some(true) {
+                continue;
+            }
+
             // Extract slot name from the directive arg.
             // Modifiers have already been merged into arg_end for v-slot (see set_v_slot).
             let slot_name: &[u8] = match (v_slot.arg_start, v_slot.arg_end) {

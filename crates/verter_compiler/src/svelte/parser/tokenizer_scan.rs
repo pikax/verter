@@ -103,8 +103,31 @@ pub(crate) fn find_matching_brace_in(src: &[u8], inner_start: usize) -> usize {
     // The last significant byte, used to decide whether a `/` opens a regex
     // (after an operator / `(` / `,` / `=` / …) vs a division (after a value).
     let mut prev_significant: u8 = b'{';
+    // Whether `p` is in the text of a template literal, and the brace depths
+    // around the `${}` holes that are open, outermost first.
+    let mut in_template = false;
+    let mut outer_depths: Vec<usize> = Vec::new();
     while p < len {
         let b = at(p);
+        if in_template {
+            match b {
+                b'\\' => p += 2,
+                b'`' => {
+                    in_template = false;
+                    prev_significant = b'x';
+                    p += 1;
+                }
+                b'$' if at(p + 1) == b'{' => {
+                    outer_depths.push(depth);
+                    depth = 1;
+                    in_template = false;
+                    prev_significant = b'{';
+                    p += 2;
+                }
+                _ => p += 1,
+            }
+            continue;
+        }
         if let Some(q) = quote {
             if b == b'\\' {
                 p += 2;
@@ -162,8 +185,8 @@ pub(crate) fn find_matching_brace_in(src: &[u8], inner_start: usize) -> usize {
             continue;
         }
         if b == b'`' {
-            p = skip_template_literal(src, p);
-            prev_significant = b'x';
+            in_template = true;
+            p += 1;
             continue;
         }
         match b {
@@ -172,7 +195,13 @@ pub(crate) fn find_matching_brace_in(src: &[u8], inner_start: usize) -> usize {
             b'}' => {
                 depth -= 1;
                 if depth == 0 {
-                    return p;
+                    let Some(outer) = outer_depths.pop() else {
+                        return p;
+                    };
+                    depth = outer;
+                    in_template = true;
+                    p += 1;
+                    continue;
                 }
             }
             _ => {}
@@ -183,25 +212,6 @@ pub(crate) fn find_matching_brace_in(src: &[u8], inner_start: usize) -> usize {
         p += 1;
     }
     len
-}
-
-fn skip_template_literal(src: &[u8], start: usize) -> usize {
-    let mut pos = start + 1;
-    while pos < src.len() {
-        match src[pos] {
-            b'\\' => pos = (pos + 2).min(src.len()),
-            b'`' => return pos + 1,
-            b'$' if src.get(pos + 1) == Some(&b'{') => {
-                let close = find_matching_brace_in(src, pos + 2);
-                if close >= src.len() {
-                    return src.len();
-                }
-                pos = close + 1;
-            }
-            _ => pos += 1,
-        }
-    }
-    src.len()
 }
 
 /// Whether a `/` in expression text opens a REGEX literal (vs a division).

@@ -393,9 +393,10 @@ pub struct ComponentUsage {
     pub range: ByteRange,
     pub target: ComponentTarget,
     /// Every attribute and `v-bind` argument, whether or not the component
-    /// declares a prop of that name (`class`, `key` and `ref` included). In
-    /// Svelte also the name of each `bind:`.
+    /// declares a prop of that name (`class`, `key` and `ref` included), and
+    /// the prop of each `v-model`. In Svelte also the name of each `bind:`.
     pub props: Vec<UsedProp>,
+    /// Every listener, that of each `v-model` for its update included.
     pub events: Vec<UsedEvent>,
     pub slots: Vec<FilledSlot>,
     /// Every other directive on the element, `v-model` included. In Svelte
@@ -448,8 +449,10 @@ pub enum ComponentTarget {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct UsedProp {
-    /// The name as written; `None` for a dynamic argument (`:[name]`).
+    /// The name as written; `None` for a dynamic argument (`:[name]`). A
+    /// `v-model` without an argument passes `modelValue`.
     pub name: Option<String>,
+    /// The name, or `v-model` itself where it has no argument.
     pub name_range: ByteRange,
     /// The whole attribute.
     pub range: ByteRange,
@@ -462,11 +465,16 @@ pub struct UsedProp {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct UsedEvent {
-    /// The name as written; `None` for a dynamic argument (`@[name]`).
+    /// The name as written; `None` for a dynamic argument (`@[name]`). A
+    /// `v-model:title` listens for `update:title`, one without an argument
+    /// for `update:modelValue`.
     pub name: Option<String>,
+    /// The name, the argument of a `v-model`, or `v-model` itself where it
+    /// has none.
     pub name_range: ByteRange,
     pub range: ByteRange,
-    /// The handler without its quotes.
+    /// The handler without its quotes; `None` for a `v-model`, which has no
+    /// written handler.
     pub handler_range: Option<ByteRange>,
     pub modifiers: Vec<String>,
 }

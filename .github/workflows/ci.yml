@@ -569,6 +569,10 @@ jobs:
           else
             node scripts/run-cached.mjs -- 'node scripts/provider-ci.mjs run tsgo'
           fi
+      # A workspace of its own, which no workspace build compiles. This lane
+      # already runs whenever the embedding library or its dependencies change.
+      - name: Run the embedding example
+        run: cargo run --locked --manifest-path examples/embedding/Cargo.toml
       - name: Upload provider test timings
         if: always()
         continue-on-error: true

@@ -3,7 +3,8 @@
 use super::support::{assert_lines, Files, Texts};
 use std::sync::{Arc, Mutex};
 use verter_embed::{
-    analyze, AnalyzeError, ComponentAnalysis, ComponentInput, FileAccess, NoFiles, RequestOutcome,
+    analyze, AnalyzeError, ComponentAnalysis, ComponentInput, ComponentTarget, FileAccess, NoFiles,
+    RequestOutcome,
 };
 
 const APP: &str = r#"<script setup lang="ts">
@@ -118,6 +119,57 @@ fn a_project_that_is_nowhere_on_disk_is_analysed_from_supplied_files() {
                 .all(|w| w[0].path < w[1].path),
             "each path is listed once, in order"
         );
+    }
+}
+
+/// The project a component belongs to is the one an editor chooses: the first
+/// that covers it, looking through the references of the nearest configuration
+/// and then in the directories above, unless a configuration ends the search.
+/// Each configuration here gives `@` a directory of its own.
+#[test]
+fn the_configuration_that_owns_a_component_is_the_one_an_editor_chooses() {
+    let app = "<script setup lang=\"ts\">\nimport Child from '@/Child.vue'\n</script>\n<template><Child/></template>";
+    let child = "<template><p/></template>";
+    let config = |members: &str, directory: &str, more: &str| {
+        format!(
+            r#"{{ {members}, "compilerOptions": {{ "paths": {{ "@/*": ["./{directory}/*"] }}{more} }} }}"#
+        )
+        .leak() as &'static str
+    };
+    let ends = r#", "disableSolutionSearching": true"#;
+    for (nearest, referenced, expected) in [
+        (config(r#""include": ["*"]"#, "near", ""), None, "src/near"),
+        (config(r#""files": ["a.ts"]"#, "near", ""), None, "above"),
+        (
+            config(r#""files": ["a.ts"]"#, "near", ends),
+            None,
+            "src/near",
+        ),
+        (
+            r#"{ "files": [], "references": [{ "path": "./tsconfig.app.json" }] }"#,
+            Some(config(r#""include": ["*"]"#, "referenced", "")),
+            "src/referenced",
+        ),
+    ] {
+        let mut files = vec![
+            (
+                "/app/tsconfig.json",
+                config(r#""include": ["src"]"#, "above", ""),
+            ),
+            ("/app/src/tsconfig.json", nearest),
+            ("/app/above/Child.vue", child),
+            ("/app/src/near/Child.vue", child),
+            ("/app/src/referenced/Child.vue", child),
+        ];
+        files.extend(referenced.map(|text| ("/app/src/tsconfig.app.json", text)));
+        let input = ComponentInput::new("/app/src/App.vue", app);
+        let analysis = analyze(&input, Files::new(files)).expect("analysis");
+        let found = match &analysis.usages[0].target {
+            ComponentTarget::Import { path, .. } => path.as_deref(),
+            other => panic!("{other:?}"),
+        };
+        let expected = format!("/app/{expected}/Child.vue");
+        assert_eq!(found, Some(&*expected), "{nearest}");
     }
 }
 

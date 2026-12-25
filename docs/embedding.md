@@ -111,8 +111,15 @@ file.
 | `template_status` | Whether `references` and `usages` cover the whole template                                           |
 | `requested_files` | Every path asked for                                                                                 |
 
+On a component, `v-model:title="title"` is listed as the prop `title`, the event
+`update:title` and the directive `model`. Without an argument the prop is
+`modelValue`. Modifiers are on the directive alone, and a dynamic argument
+leaves the prop and the event without a name.
+
 `type_text` is a type as its author wrote it, such as `string | undefined` or
-`[String, Number]`. Nothing is inferred: it is absent where no type is written.
+`[String, Number]`. A function a Svelte component exports is written as the type
+`(id: number) => void`. Nothing is inferred: it is absent where no type is
+written, a function's return type included.
 
 ## Virtual code
 
@@ -129,14 +136,14 @@ let document = virtual_document(&ComponentInput::new("src/Count.vue", source))?;
 assert_eq!(document.file_name, "src/Count.vue.ts");
 ```
 
-| Field         | Contents                                                                              |
-| ------------- | ------------------------------------------------------------------------------------- |
-| `file_name`   | The document's name in a TypeScript program, next to the component                    |
-| `script_kind` | `Ts`, `Tsx`, `Js` or `Jsx`, after the script's `lang`; a script without one is `Js`   |
-| `text`        | The generated module                                                                  |
-| `segments`    | What each part of `text` stands for                                                   |
-| `diagnostics` | Why the document may not say everything the component does, such as a syntax error    |
-| `complete`    | Whether it covers the whole component; if not, `diagnostics` says why                 |
+| Field         | Contents                                                                            |
+| ------------- | ----------------------------------------------------------------------------------- |
+| `file_name`   | The document's name in a TypeScript program, next to the component                  |
+| `script_kind` | `Ts`, `Tsx`, `Js` or `Jsx`, after the script's `lang`; a script without one is `Js` |
+| `text`        | The generated module                                                                |
+| `segments`    | What each part of `text` stands for                                                 |
+| `diagnostics` | Why the document may not say everything the component does, such as a syntax error  |
+| `complete`    | Whether it covers the whole component; if not, `diagnostics` says why               |
 
 The document depends only on the component's path and bytes. Its text is meant
 for TypeScript, not for people or for running, and changes between versions.
@@ -234,6 +241,8 @@ let inputs = [ComponentInput::new("/app/src/App.vue", &source).with_root("/app")
 let project = virtual_project(&inputs, Disk)?;
 ```
 
+- `roots` lists the files to start the program from: your inputs, and the global
+  declarations their `tsconfig.json` brings in.
 - `documents` holds the virtual document of each component, given or imported.
 - `files` holds the text of every other source file of the program: the modules
   you gave, the modules and declaration files they import, and Vue's own
@@ -242,17 +251,27 @@ let project = virtual_project(&inputs, Disk)?;
   is its virtual file.
 - `requested_files` lists every path asked of your `FileAccess`.
 
-So a compiler host needs no file system beyond TypeScript's own `lib.*.d.ts`:
+Call `ts.createProgram` with `roots`, and a compiler host needs no file system
+beyond TypeScript's own `lib.*.d.ts`:
 
-| Compiler host method                      | Answer                                                                    |
-| ----------------------------------------- | ------------------------------------------------------------------------- |
-| `getSourceFile`, `readFile`, `fileExists` | The text in `documents` or `files`, or TypeScript's own library file      |
-| `resolveModuleNameLiterals`               | The entry of `imports` with this importer, `ImportKind::Module` and name  |
-| `resolveTypeReferenceDirectiveReferences` | The same with `ImportKind::TypeReference`                                 |
+| Compiler host method                      | Answer                                                                   |
+| ----------------------------------------- | ------------------------------------------------------------------------ |
+| `getSourceFile`, `readFile`, `fileExists` | The text in `documents` or `files`, or TypeScript's own library file     |
+| `resolveModuleNameLiterals`               | The entry of `imports` with this importer, `ImportKind::Module` and name |
+| `resolveTypeReferenceDirectiveReferences` | The same with `ImportKind::TypeReference`                                |
 
 An import without a `target` was not found; answer "not resolved" and TypeScript
 reports it. A target that is a package's JavaScript file is not in `files`: the
 package has no types.
+
+The global declarations are the declaration files a `tsconfig.json` names in
+`files`, or in `include` without a pattern, and the packages in its `types`. Leave
+`types` out of the program's own options, since `roots` has those packages. A
+directory cannot be listed through `FileAccess`, so two kinds of file are not
+found: a declaration file that only a pattern such as `src/**/*` matches, which you
+pass as an input, and an `@types` package that no `types` names, which you add to
+`types`. The other modules a `tsconfig.json` names are not part of the program
+unless something imports them.
 
 Vue has to be installed where the components can import it, since its
 declarations are read from the project. A diagnostic of a virtual document maps
@@ -263,10 +282,10 @@ is part of the tests.
 
 `REQUIRED_COMPILER_OPTIONS` lists the options the program must have:
 
-| Option    | Value                      | Reason                                                                                     |
-| --------- | -------------------------- | ------------------------------------------------------------------------------------------ |
-| `noEmit`  | `true`                     | The documents are only for checking                                                        |
-| `allowJs` | `true`                     | A component without a `lang` is JavaScript; set `checkJs` too for errors in it             |
+| Option    | Value                       | Reason                                                                                     |
+| --------- | --------------------------- | ------------------------------------------------------------------------------------------ |
+| `noEmit`  | `true`                      | The documents are only for checking                                                        |
+| `allowJs` | `true`                      | A component without a `lang` is JavaScript; set `checkJs` too for errors in it             |
 | `lib`     | At least `ES2015` and `DOM` | The types of elements and events; TypeScript's default has them for a `target` from ES2015 |
 
 Everything else, `strict` included, is the project's choice. A `.tsx` or `.jsx`
@@ -327,12 +346,12 @@ on. A query for a type of file that is not listed is answered `Unsupported`.
 A project can come from anyone, so nothing it supplies is run by default. Each
 of these runs project code and is turned on for one host by its own option:
 
-| Off by default                                                                             | Option                     |
-| ------------------------------------------------------------------------------------------ | -------------------------- |
-| A compiler or runtime inside the root, such as the project's own `node_modules`            | `allow_workspace_compiler` |
-| Language-service plugins named in `tsconfig.json`; classic compiler only                   | `allow_plugins`            |
-| Program transformers named in `tsconfig.json`; classic compiler only                       | `allow_transformers`       |
-| A script of the project's `package.json`, run before the compiler starts                   | `run_package_script`       |
+| Off by default                                                                  | Option                     |
+| ------------------------------------------------------------------------------- | -------------------------- |
+| A compiler or runtime inside the root, such as the project's own `node_modules` | `allow_workspace_compiler` |
+| Language-service plugins named in `tsconfig.json`; classic compiler only        | `allow_plugins`            |
+| Program transformers named in `tsconfig.json`; classic compiler only            | `allow_transformers`       |
+| A script of the project's `package.json`, run before the compiler starts        | `run_package_script`       |
 
 A compiler inside the root is refused before any process is started, also when a
 symbolic link leads there. The error names the option. An option the compiler
@@ -371,16 +390,25 @@ the configuration's `files`. Add others, such as a file of global declarations,
 with `program_files`. Name the packages with global types in the
 configuration's `types`.
 
-Compiler options come from the nearest `tsconfig.json` or `jsconfig.json` that
-covers a file, or from the one you pass to `tsconfig`.
+What a file sees does not depend on what else you ask about. A file that is
+neither in `files` or `program_files` nor imported by one of those is answered
+in a program of its own, which TypeScript has to make first. To ask about many
+files, name them in `program_files`, and one program holds them all.
+
+Compiler options come from the `tsconfig.json` or `jsconfig.json` an editor would
+choose for the file, or from the one you pass to `tsconfig`. That is the nearest
+one that covers the file, itself or through its `references`; the search goes on
+in the directories above unless `disableSolutionSearching` ends it. For a file
+that none of them covers an editor has no project. Here the options of the nearest
+one apply.
 
 ### Queries
 
-| Query        | Answer                                                                                                                             |
-| ------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `definition` | Every declaration of the name at the position: all overloads of a function, for example                                            |
-| `type_at`    | The type of the name or literal, as TypeScript prints it                                                                           |
-| `signature`  | For the name that is called at the position: the overload selected, and its declaration. For a component's tag, the component      |
+| Query        | Answer                                                                                                                        |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------- |
+| `definition` | Every declaration of the name at the position: all overloads of a function, for example                                       |
+| `type_at`    | The type of the name or literal, as TypeScript prints it                                                                      |
+| `signature`  | For the name that is called at the position: the overload selected, and its declaration. For a component's tag, the component |
 
 - `query` answers any number of queries in order, and gives the same answers as
   asking one at a time.
@@ -390,8 +418,8 @@ covers a file, or from the one you pass to `tsconfig`.
   one.
 - A component is declared by its whole file. Its name is the empty range at the
   start, and is not `exact`.
-- The definition of an event listener's name, as in `@save`, is empty:
-  TypeScript cannot follow it to the event.
+- The definition of the name of an event a component is listened to for, as in
+  `@save`, is `Unsupported`: TypeScript cannot follow it to the event.
 - A type that involves generated code may name helpers of that code.
 - `Unavailable` says why a position could not be asked about. One reason is
   `HiddenBy`: the project has a file of its own, such as `App.vue.ts`, that
@@ -454,13 +482,17 @@ A few things have no counterpart in Vue:
 
 What Verter does not know is reported, never left out in silence:
 
-| Code                           | Meaning                                                              |
-| ------------------------------ | -------------------------------------------------------------------- |
-| `svelte-unsupported-construct` | A block, tag, `svelte:` element or directive Verter does not support |
-| `svelte-unreadable-expression` | An expression that is not valid JavaScript or TypeScript             |
+| Code                           | Meaning                                                                                 |
+| ------------------------------ | --------------------------------------------------------------------------------------- |
+| `svelte-unsupported-construct` | A block, tag, `svelte:` element or directive Verter does not support                    |
+|                                | A `$props()` that takes props neither a pattern nor a type names                        |
+| `svelte-unreadable-expression` | An expression that is not valid JavaScript or TypeScript                                |
+| `nesting-too-deep`             | An element or block inside 128 others; neither its content nor what follows it was read |
 
-Either sets `template_status` to `Partial` and leaves the virtual document not
-`complete`; the names and components in the rest of the markup are still listed.
+Each sets `template_status` to `Partial` and leaves the virtual document not
+`complete`; except after `nesting-too-deep`, the names and components in the rest
+of the markup are still listed. The `$props()` case is about the script: it
+leaves only `surface` not `complete`.
 
 A module of runes (`.svelte.ts`, `.svelte.js`) is a script, not a
 component, and is refused.

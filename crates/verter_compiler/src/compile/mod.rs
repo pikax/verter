@@ -11,6 +11,7 @@ mod macro_scope_check;
 mod macro_semantic_diagnostics;
 pub mod style_usage;
 pub mod template_data;
+mod template_data_spans;
 pub(crate) mod template_expr_overlay;
 pub(crate) mod template_identifiers;
 pub mod types;

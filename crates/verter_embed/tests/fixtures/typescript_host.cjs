@@ -64,8 +64,7 @@ const host = {
     }),
 };
 
-const roots = project.documents.map(([name]) => name);
-const program = ts.createProgram(roots, options, host);
+const program = ts.createProgram(project.roots, options, host);
 
 function follow(names) {
   const checker = program.getTypeChecker();

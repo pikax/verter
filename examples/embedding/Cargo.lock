@@ -2002,6 +2002,8 @@ name = "verter_embed"
 version = "0.0.1-beta.7"
 dependencies = [
  "oxc_allocator",
+ "serde",
+ "serde_json",
  "verter_compiler",
  "verter_execution",
  "verter_language",
@@ -2012,6 +2014,7 @@ dependencies = [
  "verter_session",
  "verter_session_query",
  "verter_span",
+ "verter_tsgo_api",
  "verter_type_expr",
  "verter_workspace",
 ]

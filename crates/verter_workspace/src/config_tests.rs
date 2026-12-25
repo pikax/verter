@@ -393,6 +393,59 @@ fn parse_extends_inherits_options() {
 }
 
 #[test]
+fn type_packages_are_inherited_until_a_configuration_names_its_own() {
+    let ws = crate::filesystem::FilesystemWorkspace::new(
+        crate::filesystem::FilesystemOptions::default(),
+    );
+    let tmp = tempfile::TempDir::new().unwrap();
+    let configurations: [(&str, &str, &[&str]); 7] = [
+        (
+            "silent",
+            r#"{ "compilerOptions": { "strict": true } }"#,
+            &[],
+        ),
+        (
+            "base",
+            r#"{ "compilerOptions": { /* used */ "types": ["node", "vite/client"] } }"#,
+            &["node", "vite/client"],
+        ),
+        (
+            "other",
+            r#"{ "compilerOptions": { "types": ["vitest"] } }"#,
+            &["vitest"],
+        ),
+        (
+            "inherits",
+            r#"{ "extends": "./base.json", "compilerOptions": { "strict": true } }"#,
+            &["node", "vite/client"],
+        ),
+        (
+            "last-base-wins",
+            r#"{ "extends": ["./base.json", "./other.json"] }"#,
+            &["vitest"],
+        ),
+        (
+            "a-silent-base-does-not-count",
+            r#"{ "extends": ["./base.json", "./silent.json"] }"#,
+            &["node", "vite/client"],
+        ),
+        (
+            "names-none",
+            r#"{ "extends": "./base.json", "compilerOptions": { "types": [] } }"#,
+            &[],
+        ),
+    ];
+    let path = |name: &str| tmp.path().join(format!("{name}.json"));
+    for (name, text, _) in configurations {
+        std::fs::write(path(name), text).unwrap();
+    }
+    for (name, _, expected) in configurations {
+        let config = path(name).to_string_lossy().replace('\\', "/");
+        assert_eq!(load_type_packages(&ws, &config), expected, "{name}");
+    }
+}
+
+#[test]
 fn parse_allow_importing_ts_extensions_inherits_and_explicit_false_overrides() {
     let ws = crate::filesystem::FilesystemWorkspace::new(
         crate::filesystem::FilesystemOptions::default(),

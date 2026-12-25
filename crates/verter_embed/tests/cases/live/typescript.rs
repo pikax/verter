@@ -1,8 +1,7 @@
 //! Virtual documents checked by a plain TypeScript program, which is given only
 //! what the library supplies.
 //!
-//! The workspace's installed TypeScript and Vue are used. Without them the case
-//! is skipped, unless `CI` or `VERTER_REQUIRE_TYPECHECKER` asks for it.
+//! The workspace's installed TypeScript and Vue are used.
 
 use std::io::Write;
 use std::path::Path;
@@ -12,8 +11,11 @@ use serde_json::{json, Value};
 use verter_embed::{
     virtual_project, ComponentInput, OptionValue, VirtualProject, REQUIRED_COMPILER_OPTIONS,
 };
+use verter_session::CompileProfile;
 
-use super::support::{installed, spelled, Disk};
+use super::super::companion::{companion, reserved_word_shorthands};
+use super::super::support::{spelled, Disk, Overlay};
+use super::installed;
 
 const APP: &str = r#"<script setup lang="ts" generic="T extends string">
 import { ref, computed } from 'vue'
@@ -43,11 +45,11 @@ section { width: v-bind(count) }
 "#;
 
 const CHILD: &str = r#"<script setup lang="ts">
-defineProps<{ label: string }>()
+defineProps<{ label: string; class?: string }>()
 const emit = defineEmits<{ picked: [n: number] }>()
 defineSlots<{ default(props: { text: string }): unknown }>()
 </script>
-<template><button @click="emit('picked', 1)"><slot :text="label" /></button></template>
+<template><button :class @click="emit('picked', 1)"><slot :text="label" /></button></template>
 "#;
 
 const LEGACY: &str = r#"<script>
@@ -99,6 +101,7 @@ pub(super) fn program(project: &VirtualProject) -> Value {
     });
     json!({
         "options": options,
+        "roots": project.roots,
         "documents": documents.collect::<Vec<_>>(),
         "files": files.collect::<Vec<_>>(),
         "imports": imports.collect::<Vec<_>>(),
@@ -125,10 +128,7 @@ pub(super) fn check(package: &Path, program: &Value) -> Value {
 
 #[test]
 fn a_plain_typescript_program_checks_components_and_its_errors_map_back() {
-    let Some(package) = installed() else {
-        eprintln!("skipped: TypeScript and Vue are not installed");
-        return;
-    };
+    let package = installed();
     let root = spelled(&package);
     let at = |name: &str| format!("{root}/virtual-app/{name}");
     // None of these is on disk; Vue is.
@@ -186,4 +186,128 @@ fn a_plain_typescript_program_checks_components_and_its_errors_map_back() {
             (2339, "  <Child :label=\"user\" @picked=\"(n) => n.", "trim"),
         ]
     );
+}
+
+/// The names a template uses without importing them are declared by files the
+/// configuration names, and nothing imports those.
+#[test]
+fn a_plain_typescript_program_knows_the_globals_the_configuration_declares() {
+    let package = installed();
+    let package_root = spelled(&package);
+    let root = format!("{package_root}/virtual-globals");
+    let uses = "<script setup lang=\"ts\">\nconst total: number = fromFiles + fromInclude + fromPackage\nconst wrong: string = fromFiles\n</script>\n<template>{{ total }} {{ wrong }}</template>";
+    let files = Overlay::new(
+        &root,
+        [
+            (
+                "tsconfig.json",
+                r#"{ "files": ["App.vue", "globals.d.ts"], "include": ["env.d.ts"], "compilerOptions": { "types": ["ambient"] } }"#,
+            ),
+            ("globals.d.ts", "declare const fromFiles: number\n"),
+            ("env.d.ts", "declare const fromInclude: number\n"),
+            (
+                "node_modules/ambient/package.json",
+                r#"{ "types": "index.d.ts" }"#,
+            ),
+            (
+                "node_modules/ambient/index.d.ts",
+                "declare const fromPackage: number\n",
+            ),
+        ],
+    );
+    let app = format!("{root}/App.vue");
+    let input = ComponentInput::new(&app, uses).with_root(&package_root);
+    let project = virtual_project(&[input], files).expect("the project");
+    let answer = check(&package, &program(&project));
+    assert_eq!(answer["unknown"], json!([]), "imports nobody resolved");
+    let reported: Vec<_> = answer["diagnostics"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|diagnostic| (&diagnostic["code"], &diagnostic["message"]))
+        .collect();
+    assert_eq!(
+        reported,
+        [(
+            &json!(2322),
+            &json!("Type 'number' is not assignable to type 'string'.")
+        )]
+    );
+}
+
+/// The IDE document of a component re-exports the component from its companion
+/// module. A module that uses the component sees its type only when that
+/// re-export leads somewhere; otherwise the component is `any` and is assigned
+/// to anything.
+#[test]
+fn the_re_export_of_an_ide_document_leads_to_the_companion_module() {
+    let package = installed();
+    let directory = format!("{}/virtual-companions", spelled(&package));
+    let uses = format!("{directory}/uses.ts");
+    let vue = [ComponentInput::new(&uses, "import 'vue'\n")];
+    let project = virtual_project(&vue, Disk).expect("the project");
+    let vue = project
+        .imports
+        .iter()
+        .find(|import| import.importer == uses && import.specifier == "vue")
+        .and_then(|import| import.target.as_ref())
+        .expect("Vue has types");
+
+    let mut program = program(&project);
+    program["options"]["jsx"] = json!("preserve");
+    let mut documents = Vec::new();
+    let mut imports = program["imports"].as_array().expect("a list").clone();
+    let mut text = String::new();
+    let mut expected = Vec::new();
+    let profile = CompileProfile::default();
+    let (host, ids) = reserved_word_shorthands();
+    for id in &ids {
+        assert!(
+            host.ensure_ide_compiled(id, &profile).expect("compiles"),
+            "{id} has no IDE document"
+        );
+        let ide = host.get_ide(id, &profile).expect("the IDE document");
+        let extension = if ide.is_jsx { "jsx" } else { "tsx" };
+        let document = format!("{directory}{id}.{extension}");
+        let module = format!("{directory}{id}.verter.ts");
+        let code = companion(&host, id, &profile).expect("the companion module");
+
+        for importer in [&document, &module] {
+            imports.push(json!([importer, "Module", "vue", vue.file_name, true]));
+        }
+        let re_exported = format!(".{id}.verter.js");
+        imports.push(json!([document, "Module", re_exported, module, false]));
+        imports.push(json!([uses, "Module", format!(".{id}"), document, false]));
+        documents.push(json!([document, ide.code.to_string()]));
+        documents.push(json!([module, code]));
+
+        let name = id.trim_start_matches('/').trim_end_matches(".vue");
+        text.push_str(&format!("import {name} from '.{id}'\n"));
+        text.push_str("export const ");
+        expected.push((2322, text.len() as u64));
+        text.push_str(&format!("wrong{name}: string = {name}\n"));
+    }
+    documents.push(json!([uses, text]));
+    program["roots"] = documents
+        .iter()
+        .map(|document| document[0].clone())
+        .collect();
+    program["documents"] = json!(documents);
+    program["imports"] = json!(imports);
+    // The module that names Vue above gives way to the one using components.
+    let files = program["files"].as_array_mut().expect("a list");
+    files.retain(|file| file[0] != uses.as_str());
+
+    let answer = check(&package, &program);
+    let reported: Vec<_> = answer["diagnostics"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .filter(|diagnostic| diagnostic["file"] == uses.as_str())
+        .map(|diagnostic| {
+            let number = |name: &str| diagnostic[name].as_u64().expect("a number");
+            (number("code"), number("start"))
+        })
+        .collect();
+    assert_eq!(reported, expected, "{answer:#}");
 }

@@ -3,9 +3,10 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+
+use verter_workspace::native_fs::NativeFs;
 
 use super::TypeHostError;
 use crate::input::FileAccess;
@@ -42,16 +43,13 @@ impl Sources {
     pub(super) fn new(
         root: &ProjectPaths,
         files: Arc<dyn FileAccess>,
-        libraries: &[PathBuf],
+        libraries: &[String],
         tsconfig: Option<&str>,
     ) -> Result<Self, TypeHostError> {
         let mut sources = Self {
             files: ProjectFiles::new(files, root, BTreeMap::new()),
             generator: Generator::new(),
-            libraries: libraries
-                .iter()
-                .filter_map(|directory| root.internal(&directory.to_string_lossy()))
-                .collect(),
+            libraries: libraries.to_vec(),
             tsconfig: None,
             read: RefCell::default(),
             configurations: RefCell::default(),
@@ -127,8 +125,7 @@ impl Sources {
 
     fn load(&self, id: &str) -> Option<Source> {
         if self.is_library(id) {
-            let text = std::fs::read(id).ok()?;
-            return Some(Source::written(String::from_utf8(text).ok()?.into()));
+            return NativeFs::new().read_file(id).map(Source::written);
         }
         if let Some(text) = self.files.read(id) {
             return Some(Source::written(text));

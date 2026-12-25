@@ -20,7 +20,7 @@ use crate::emission::MapMode;
 use crate::framework::vue::semantic::{BindingAccess, VueBindingView};
 use crate::template::oxc::types::{OxcParsedElement, OxcParsedExpression, OxcParsedVFor};
 use crate::types::{BindingType, NodeProp};
-use crate::utils::oxc::bindings::keywords::{is_global, is_keyword};
+use crate::utils::oxc::bindings::keywords::{is_keyword, stands_alone};
 use crate::utils::oxc::{Binding, BindingExtractionResult, ReferenceUse};
 
 /// The binding facts the rewriter reads: the class of a name, the prefix and
@@ -588,14 +588,8 @@ pub(crate) fn write_simple_expr<S: ExprSink, B: ExprBindings + ?Sized>(
         sink.push_synthetic(local);
         return;
     }
-    let is_kw = is_keyword(trimmed.as_bytes());
-
-    // Keywords that are not registered bindings, globals, and `$event` pass
-    // through unchanged (e.g. `true`, `false`, `window`).
-    if (is_kw && resolver.get(trimmed).is_none())
-        || is_global(trimmed.as_bytes())
-        || trimmed == "$event"
-    {
+    let is_bound = resolver.get(trimmed).is_some();
+    if stands_alone(trimmed, is_bound) {
         sink.push_source(trimmed, name_pos);
         return;
     }
@@ -603,8 +597,8 @@ pub(crate) fn write_simple_expr<S: ExprSink, B: ExprBindings + ?Sized>(
     let prefix = resolver.resolve_prefix(trimmed, BindingAccess::Read);
     let suffix = resolver.resolve_suffix(trimmed, BindingAccess::Read);
 
-    if is_kw && !prefix.is_empty() {
-        // Keyword member access uses bracket notation: `$props["class"]`.
+    if is_bound && is_keyword(trimmed.as_bytes()) && !prefix.is_empty() {
+        // A keyword that is a binding uses bracket notation: `$props["class"]`.
         let base = prefix.trim_end_matches('.');
         sink.push_synthetic(base);
         sink.push_synthetic("[\"");

@@ -14,7 +14,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::origin::{FrameworkOrigin, FrameworkOriginTable};
 use crate::template::oxc::scope::{LexicalScopeId, LexicalScopes};
 use crate::types::{BindingType, ReactivityLevel};
-use crate::utils::oxc::bindings::keywords::{is_global, is_keyword};
+use crate::utils::oxc::bindings::keywords::{is_keyword, stands_alone};
 use crate::utils::oxc::bindings::BindingExtractionResult;
 
 /// The prefix of an identifier read through Vue's `unref` helper. A target
@@ -482,10 +482,10 @@ fn concat3(a: &str, b: &str, c: &str) -> String {
 /// form, given how each identifier is accessed.
 ///
 /// An expression that is not a simple identifier (no dots, brackets or
-/// operators) is returned trimmed and unchanged. A keyword that is not a
-/// binding (`true`), a global and `$event` are unchanged too. A keyword that
-/// is a binding (a prop named `class`) uses bracket access, since
-/// `$props.class` is a syntax error: `$props["class"]`.
+/// operators) is returned trimmed and unchanged. So is a name
+/// [`stands_alone`] accepts. A keyword that is a binding (a prop named
+/// `class`) uses bracket access, `$props["class"]`; any other keyword is read
+/// from the instance as Vue reads it, `_ctx.class`.
 pub(crate) fn resolve_simple_expr_with(
     expr: &str,
     is_binding: impl Fn(&str) -> bool,
@@ -496,13 +496,13 @@ pub(crate) fn resolve_simple_expr_with(
         return trimmed.to_string();
     }
 
-    let is_kw = is_keyword(trimmed.as_bytes());
-    if (is_kw && !is_binding(trimmed)) || is_global(trimmed.as_bytes()) || trimmed == "$event" {
+    let is_bound = is_binding(trimmed);
+    if stands_alone(trimmed, is_bound) {
         return trimmed.to_string();
     }
 
     let (prefix, suffix) = access(trimmed);
-    if is_kw && !prefix.is_empty() {
+    if is_bound && is_keyword(trimmed.as_bytes()) && !prefix.is_empty() {
         // `$props.` becomes `$props["`.
         let base = prefix.trim_end_matches('.');
         let mut result = String::with_capacity(base.len() + 2 + trimmed.len() + 2 + suffix.len());

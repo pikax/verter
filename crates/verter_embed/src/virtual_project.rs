@@ -9,11 +9,12 @@ use verter_parser::utils::oxc::script::route_inventory::{modules_named_by, Named
 use verter_session_query::resolution::{
     join_paths, ResolutionContext, ResolvePhase, ResolveRequestKind,
 };
+use verter_workspace::config::declarations_package;
 use verter_workspace::{MemoryWorkspace, WorkspaceRead};
 
 use crate::input::{AnalyzeError, ComponentInput, FileAccess, RequestedFile};
 use crate::paths::{parent, ProjectPaths};
-use crate::session::{internal, ProjectFiles};
+use crate::session::{internal, Ambient, ProjectFiles};
 use crate::virtual_code::{Generator, VirtualDocument};
 
 /// The TypeScript versions virtual documents are written for, as an npm version
@@ -66,11 +67,15 @@ pub const REQUIRED_COMPILER_OPTIONS: &[CompilerOption] = &[
 /// What a TypeScript program over some components is built from.
 ///
 /// Together, `documents` and `files` are every source file of the program
-/// except TypeScript's own `lib.*.d.ts`, and `imports` says which of them each
-/// import names. A host that answers from these three needs no file system.
+/// except TypeScript's own `lib.*.d.ts`, `roots` names those the program starts
+/// from, and `imports` says which of them each import names. A host that answers
+/// from these needs no file system.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct VirtualProject {
+    /// The names of the files to start the program from: the inputs, in the order
+    /// given, and then the declarations their configurations bring in.
+    pub roots: Vec<String>,
     /// The virtual document of every component given, and of every component
     /// they reach by imports, in path order.
     pub documents: Vec<VirtualDocument>,
@@ -79,7 +84,8 @@ pub struct VirtualProject {
     /// them.
     pub files: Vec<ProjectFile>,
     /// What every import in `documents` and `files` names, by importer and then
-    /// in the order the importer writes them.
+    /// in the order the importer writes them. The packages in a configuration's
+    /// `types` are listed too, with the configuration as the importer.
     pub imports: Vec<ResolvedImport>,
     /// Every path asked of [`FileAccess`], in path order.
     pub requested_files: Vec<RequestedFile>,
@@ -138,9 +144,15 @@ pub struct ImportTarget {
 /// An input is a component, or a TypeScript or JavaScript module that uses
 /// some. Imports are followed from the inputs, through components, modules and
 /// declaration files, and resolved the way TypeScript resolves them with the
-/// `tsconfig.json` nearest to each input. Whatever is needed besides the inputs
-/// is read through `files`, each path at most once; an input is never asked
-/// for.
+/// `tsconfig.json` each input belongs to.
+///
+/// That configuration's global declarations are followed too: the declaration
+/// files it names in `files` or, without a pattern, in `include`, and the
+/// packages in its `types`. A directory cannot be listed, so give a declaration
+/// file that only a pattern matches as an input.
+///
+/// Whatever is needed besides the inputs is read through `files`, each path at
+/// most once; an input is never asked for.
 ///
 /// # Errors
 ///
@@ -185,11 +197,23 @@ pub fn virtual_project(
         imports: Vec::new(),
     };
     let supplied = ProjectFiles::new(Arc::new(files), &walk.paths, given.clone());
+    let mut entries: Vec<String> = roots.iter().map(|root| root.file.clone()).collect();
+    let mut configured = BTreeSet::new();
     for root in &roots {
-        let workspace = supplied.workspace(root, &given[&root.file]);
+        let (workspace, configuration) = supplied.workspace(root, &given[&root.file]);
         walk.follow(&workspace, &root.file)?;
+        let Some(configuration) = configuration else {
+            continue;
+        };
+        let ambient = ProjectFiles::ambient(&workspace, &configuration);
+        if configured.insert(ambient.config.clone()) {
+            entries.extend(walk.ambient(&workspace, ambient)?);
+        }
     }
+    let mut listed = BTreeSet::new();
+    let entries = entries.iter().filter(|id| listed.insert(*id));
     let mut project = VirtualProject {
+        roots: entries.filter_map(|id| walk.name(id)).collect(),
         documents: walk.documents.into_values().map(|(d, _)| d).collect(),
         files: walk.files.into_values().collect(),
         imports: walk.imports,
@@ -241,7 +265,7 @@ impl Walk {
                     continue;
                 }
                 let target = self
-                    .resolve(workspace, &id, &specifier)
+                    .resolve(workspace, &id, kind, &specifier)
                     .map(|(target, id)| {
                         if brings_in {
                             pending.push_back(id);
@@ -257,6 +281,46 @@ impl Walk {
             }
         }
         Ok(())
+    }
+
+    /// Take in what a configuration declares globally, and answer the canonical
+    /// ids of its files.
+    fn ambient(
+        &mut self,
+        workspace: &MemoryWorkspace,
+        ambient: Ambient,
+    ) -> Result<Vec<String>, AnalyzeError> {
+        let mut ids = ambient.declarations;
+        let importer = self.paths.external(&ambient.config).map(str::to_owned);
+        for specifier in ambient.packages {
+            let found = self.resolve(
+                workspace,
+                &ambient.config,
+                ImportKind::TypeReference,
+                &specifier,
+            );
+            let (target, id) = found.unzip();
+            ids.extend(id);
+            self.imports
+                .extend(importer.clone().map(|importer| ResolvedImport {
+                    importer,
+                    kind: ImportKind::TypeReference,
+                    specifier,
+                    target,
+                }));
+        }
+        for id in &ids {
+            self.follow(workspace, id)?;
+        }
+        Ok(ids)
+    }
+
+    /// What the file at `id` is called in the program, if that holds it.
+    fn name(&self, id: &str) -> Option<String> {
+        let document = self.documents.get(id).map(|(d, _)| &d.file_name);
+        document
+            .or_else(|| self.files.get(id).map(|file| &file.path))
+            .cloned()
     }
 
     /// Take the file at `id` into the program, and answer its name there and
@@ -306,15 +370,19 @@ impl Walk {
         &mut self,
         workspace: &MemoryWorkspace,
         importer: &str,
+        kind: ImportKind,
         specifier: &str,
     ) -> Option<(ImportTarget, String)> {
         let context = ResolutionContext {
             phase: ResolvePhase::ProviderGraph,
             kind: ResolveRequestKind::TypeImport,
         };
-        let id = workspace
-            .resolve_import(importer, specifier, context)?
-            .source_id;
+        let find = |name: &str| workspace.resolve_import(importer, name, context);
+        let declared = match kind {
+            ImportKind::TypeReference => find(&declarations_package(specifier)),
+            ImportKind::Module => None,
+        };
+        let id = declared.or_else(|| find(specifier))?.source_id;
         let path = self.paths.external(&id)?.to_owned();
         let file_name = if self.generator.accepts(&id) {
             self.document(workspace, &id)?.file_name.clone()

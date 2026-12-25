@@ -45,6 +45,7 @@ use verter_parser::utils::oxc::script::route_inventory::statements_have_export_d
 use verter_session_query::source::transient_parts::{
     LoweredSignatureOrigin, LoweredSignatureParts,
 };
+use verter_span::Span;
 use verter_type_expr::facts::{
     AuthoredReferenceHeadFact, ClosedTypeFact, DeclaredLiteralFreshness, EnumMemberEntry,
     EnumMemberFact, EnumMemberNamesFact, EnumPrimitiveDomain, FlowFunctionReturnIdentity,
@@ -85,21 +86,35 @@ pub enum IndexedCallReadSite {
 }
 
 /// Rebase substring-relative program points to their containing source file.
-/// The records nested in a record are rebased from an explicit stack.
 pub fn offset_indexed_value_expression(expression: &mut IndexedValueExpression, base: u32) {
+    map_indexed_value_expression_spans(expression, |span| {
+        Span::new(
+            span.start.saturating_add(base),
+            span.end.saturating_add(base),
+        )
+    });
+}
+
+/// Replace every range the record holds by what `map` gives for it; a point
+/// is an empty range. The records nested in a record are visited from an
+/// explicit stack.
+pub fn map_indexed_value_expression_spans(
+    expression: &mut IndexedValueExpression,
+    mut map: impl FnMut(Span) -> Span,
+) {
     let mut pending = vec![expression];
     while let Some(expression) = pending.pop() {
         match expression {
             IndexedValueExpression::Value(_) => {}
             IndexedValueExpression::UnsupportedCall { point }
             | IndexedValueExpression::TemplateStrings { point } => {
-                *point = point.saturating_add(base)
+                *point = map(Span::new(*point, *point)).start;
             }
             IndexedValueExpression::Member { object, .. } => pending.push(object),
             IndexedValueExpression::Call(call) => {
-                call.point = call.point.saturating_add(base);
-                call.report_point = call.report_point.saturating_add(base);
-                call.report_end = call.report_end.saturating_add(base);
+                call.point = map(Span::new(call.point, call.point)).start;
+                let report = map(Span::new(call.report_point, call.report_end));
+                (call.report_point, call.report_end) = (report.start, report.end);
                 let IndexedValueCall {
                     callee,
                     receiver,
@@ -111,8 +126,8 @@ pub fn offset_indexed_value_expression(expression: &mut IndexedValueExpression, 
                     pending.push(receiver);
                 }
                 for argument in Arc::make_mut(args) {
-                    argument.point = argument.point.saturating_add(base);
-                    argument.report.offset(base);
+                    argument.point = map(Span::new(argument.point, argument.point)).start;
+                    argument.report.map_spans(&mut map);
                     pending.push(&mut argument.expression);
                 }
             }

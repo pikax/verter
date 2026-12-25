@@ -1,8 +1,7 @@
 //! What the synthesized declarations of a virtual document stand for, asked of
 //! those a plain TypeScript program finds behind the names in it.
 //!
-//! The workspace's installed TypeScript and Vue are used. Without them the
-//! cases are skipped, unless `CI` or `VERTER_REQUIRE_TYPECHECKER` asks for them.
+//! The workspace's installed TypeScript and Vue are used.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -13,9 +12,10 @@ use verter_embed::{
     VirtualProject,
 };
 
-use super::support::{assert_lines, installed, spelled, Disk};
+use super::super::support::{assert_lines, spelled, Disk};
+use super::super::virtual_code::FORM;
+use super::installed;
 use super::typescript::{check, program};
-use super::virtual_code::FORM;
 
 /// Each statement reads one part of the component above.
 const USES: &str = r#"<script setup lang="ts">
@@ -88,10 +88,7 @@ fn told(document: &VirtualDocument, source: &str, declared: ByteRange) -> String
 
 #[test]
 fn a_use_of_each_part_of_a_component_leads_to_what_declares_it() {
-    let Some(package) = installed() else {
-        eprintln!("skipped: TypeScript and Vue are not installed");
-        return;
-    };
+    let package = installed();
     let root = spelled(&package);
     let paths = ["Form.vue", "Uses.vue"].map(|name| format!("{root}/virtual-form/{name}"));
     let inputs = [(&paths[0], FORM), (&paths[1], USES)]
@@ -184,10 +181,7 @@ impl FileAccess for Examples {
 
 #[test]
 fn every_declaration_the_examples_lead_to_is_accounted_for() {
-    let Some(package) = installed() else {
-        eprintln!("skipped: TypeScript and Vue are not installed");
-        return;
-    };
+    let package = installed();
     let root = spelled(&package);
     let examples = Examples {
         on_disk: Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples"),

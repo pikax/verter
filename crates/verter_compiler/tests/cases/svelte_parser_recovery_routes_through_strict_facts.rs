@@ -61,6 +61,11 @@ const RECOVERY_HELPER_ALLOWLIST: &[&str] = &[
     // records the fact. (The NESTED raw close `find_nested_raw_close` records its OWN
     // strict fact in-block, so it is not allowlisted.)
     "find_close_tag",
+    // `enter_body` ends the scan where the markup nests past Verter's own limit. The
+    // official parser accepts such markup, so there is no official rejection to mint; the
+    // cut is carried in `nested_too_deep`, for which the compile refuses the component
+    // (`a_template_cut_short_by_its_nesting_emits_nothing`).
+    "enter_body",
 ];
 
 /// The REAL strict-fact tokens — a call that pushes a `SvelteStrictParseError` onto the

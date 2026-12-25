@@ -161,11 +161,23 @@ function projectCode(name, directory) {
   return module?.default ?? module;
 }
 
+/** How many programs with a file of their own are kept of a configuration. */
+const KEPT = 4;
+
+/** The files parsed so far. None is let go of: the programs kept share them. */
+const documents = {
+  ...ts.createDocumentRegistry(true, start.root),
+  releaseDocument() {},
+  releaseDocumentWithKey() {},
+};
+
 class Project {
   constructor(name) {
     const { options, roots, plugins } = configuration(name);
     this.options = options;
     this.roots = new Set([...roots, ...start.roots].map(programName));
+    this.added = [];
+    this.programs = new Map();
     this.version = 0;
     const directory = name ? path.posix.dirname(name) : start.root;
     const cache = ts.createModuleResolutionCache(directory, (file) => file, options);
@@ -177,7 +189,7 @@ class Project {
       getCurrentDirectory: () => directory,
       getCompilationSettings: () => options,
       getDefaultLibFileName: (chosen) => `${libraries}/${ts.getDefaultLibFileName(chosen)}`,
-      getScriptFileNames: () => [...this.roots],
+      getScriptFileNames: () => [...new Set([...this.roots, ...this.added])],
       getProjectVersion: () => String(this.version),
       getScriptVersion: () => "0",
       getScriptSnapshot: (file) => {
@@ -202,7 +214,7 @@ class Project {
           return component ? resolve(`${literal.text}.js`) : found;
         }),
     };
-    this.service = ts.createLanguageService(host);
+    this.service = ts.createLanguageService(host, documents);
     if (start.plugins) this.decorate(host, plugins, directory);
     this.transforms = start.transformers
       ? plugins.filter((entry) => entry.transform && entry.transformProgram)
@@ -246,22 +258,31 @@ class Project {
     }
   }
 
-  program(files) {
-    for (const file of files) {
-      if (this.current?.getSourceFile(file) || this.roots.has(file)) continue;
-      this.roots.add(file);
+  /** The program of the configuration's files, with the file `extra` if named. */
+  program(extra) {
+    let program = this.programs.get(extra);
+    if (!program) {
+      this.added = extra === null ? [] : [extra];
       this.version += 1;
-      this.current = undefined;
-    }
-    if (!this.current) {
-      let program = this.service.getProgram();
+      program = this.service.getProgram();
       for (const { transform, ...config } of this.transforms) {
         const apply = projectCode(transform, this.directory);
         program = apply(program, this.host, config, { ts }) ?? program;
       }
-      this.current = program;
     }
-    return this.current;
+    // The last one used is the last to go.
+    this.programs.delete(extra);
+    this.programs.set(extra, program);
+    const others = [...this.programs.keys()].filter((key) => key !== null);
+    for (const old of others.slice(0, -KEPT)) this.programs.delete(old);
+    return program;
+  }
+
+  /** Which of `files` are in the program without being added to it. */
+  holds(files) {
+    if (this.roots.size === 0) return files.map(() => false);
+    const program = this.program(null);
+    return files.map((file) => program.getSourceFile(file) !== undefined);
   }
 }
 
@@ -400,9 +421,10 @@ function selected(checker, node, component) {
 
 const projects = new Map();
 
-function answer({ config, roots, queries }) {
+function answer({ config, holds, extra, queries }) {
   const project = once(projects, config, () => new Project(config));
-  const program = project.program(roots);
+  if (holds) return project.holds(holds);
+  const program = project.program(extra);
   const checker = program.getTypeChecker();
   return queries.map(({ file, kind, component, at }) => {
     const source = program.getSourceFile(file);

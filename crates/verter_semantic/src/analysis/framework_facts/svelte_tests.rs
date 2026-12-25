@@ -51,6 +51,7 @@ fn instance_export(
         owner,
         binding_key: verter_type_expr::DeclBindingKey::new(owner, local_name),
         source_span,
+        type_text: None,
     }
 }
 
@@ -860,6 +861,40 @@ fn captures_legacy_export_let_props() {
 }
 
 #[test]
+fn exported_declarations_keep_the_type_written_on_them() {
+    let source = "export let title: string;\n\
+                  export { size as width, focus as run, focus, late, local };\n\
+                  let size: 1 | 2 = 1;\n\
+                  function focus(at?: number): void {}\n\
+                  const late = (): Promise<void> => load();\n\
+                  const local = 1;\n\
+                  export { focus as remote } from './other';";
+    let c = capture(source);
+    let props: Vec<_> = c
+        .legacy_props
+        .iter()
+        .map(|p| (p.name.as_str(), p.type_text.as_deref()))
+        .collect();
+    assert_eq!(props, [("title", Some("string")), ("width", Some("1 | 2"))]);
+    let exports: Vec<_> = c
+        .instance_exports
+        .iter()
+        .map(|e| (e.exported_name.as_str(), e.type_text.as_deref()))
+        .collect();
+    // The module a re-export names declares its type, not a local namesake.
+    assert_eq!(
+        exports,
+        [
+            ("run", Some("(at?: number) => void")),
+            ("focus", Some("(at?: number) => void")),
+            ("late", Some("() => Promise<void>")),
+            ("local", None),
+            ("remote", None),
+        ]
+    );
+}
+
+#[test]
 fn reactive_assignments_declare_the_names_nothing_else_does() {
     let source = "<script module>let shared; $: ignored = 1;</script><script>\
                   import { store } from './s'\n\
@@ -1649,12 +1684,16 @@ fn full_candidates() -> SvelteScriptCandidates {
             import_source: "svelte".to_string(),
             member_name: "row".to_string(),
         }],
-        instance_exports: vec![instance_export("focus", "focus", Span::new(31, 36))],
+        instance_exports: vec![SvelteInstanceExport {
+            type_text: Some("() => void".to_string()),
+            ..instance_export("focus", "focus", Span::new(31, 36))
+        }],
         module_exports: vec![module_export("meta", "meta", Span::new(37, 41))],
         legacy_props: vec![SvelteLegacyProp {
             name: "legacy".to_string(),
             name_span: Span::new(42, 48),
             default_value: Some("1".to_string()),
+            type_text: Some("number".to_string()),
         }],
         implicit_declarations: vec![SvelteImplicitDeclaration {
             name: "doubled".to_string(),
@@ -1784,7 +1823,7 @@ fn stable_candidate_hash_discriminates_every_input() {
 
     // (11) instance exports.
     let mut c = full_candidates();
-    c.instance_exports = vec![instance_export("blur", "focus", Span::new(31, 36))];
+    c.instance_exports[0].exported_name = "blur".to_string();
     assert_ne!(
         stable_candidate_hash(&c),
         base_hash,
@@ -1845,6 +1884,22 @@ fn stable_candidate_hash_discriminates_every_input() {
         "implicit declarations must fold into the hash"
     );
 
+    // (18) the types written on exported declarations.
+    let mut c = full_candidates();
+    c.legacy_props[0].type_text = None;
+    assert_ne!(
+        stable_candidate_hash(&c),
+        base_hash,
+        "a legacy prop's written type must fold into the hash"
+    );
+    let mut c = full_candidates();
+    c.instance_exports[0].type_text = Some("() => string".to_string());
+    assert_ne!(
+        stable_candidate_hash(&c),
+        base_hash,
+        "an instance export's written type must fold into the hash"
+    );
+
     // COSMETIC-INVARIANCE negative: spans are NOT hash inputs — the
     // content-addressed candidate slot stays stable across formatting-only
     // edits that merely shift byte offsets.
@@ -1866,7 +1921,7 @@ fn stable_candidate_hash_discriminates_every_input() {
 
 #[test]
 fn stable_candidate_hash_golden_is_deterministic() {
-    // Deterministic golden for the VERSION 13 candidate hash: two independent
+    // Deterministic golden for the VERSION 14 candidate hash: two independent
     // constructions hash identically, and the bytes are pinned so a silently
     // dropped / reordered hash input fails loudly. An INTENTIONAL hash-shape
     // change must bump `SvelteScriptProvider::VERSION` and re-pin.
@@ -1876,10 +1931,10 @@ fn stable_candidate_hash_golden_is_deterministic() {
     assert_eq!(
         a,
         [
-            0xd8, 0x21, 0x28, 0xfc, 0x8b, 0x65, 0xff, 0x75, 0xfe, 0xeb, 0xb0, 0x43, 0x50, 0xf8,
-            0x17, 0xcb
+            0x5e, 0x52, 0xfe, 0xca, 0xba, 0xcb, 0x34, 0x40, 0x69, 0x80, 0xbc, 0xa4, 0xfc, 0x95,
+            0x75, 0x97
         ],
-        "the VERSION 13 golden candidate hash"
+        "the VERSION 14 golden candidate hash"
     );
 }
 

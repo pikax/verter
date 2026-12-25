@@ -280,7 +280,7 @@ fn imports(project: &VirtualProject) -> Vec<String> {
 
 #[test]
 fn a_project_holds_every_file_its_imports_reach_under_the_name_they_find() {
-    let card = "<script setup lang=\"ts\">\nimport Row from './Row.vue'\nimport { type Size } from './util'\nimport Lost from './Lost.vue'\ndefineProps<{ size: Size }>()\n</script>\n<template><Row :size /><Lost /></template>";
+    let card = "<script setup lang=\"ts\">\nimport Row from './Row.vue'\nimport { type Size } from './util'\nimport Lost from './Lost.vue'\ndefineProps<{ size: Size }>()\n</script>\n<template><Row :size :class /><Lost /></template>";
     let input = ComponentInput::new("/app/Card.vue", card);
     let project = virtual_project(&[input], Store::new()).expect("a project");
     let names: Vec<_> = project
@@ -327,6 +327,72 @@ fn a_project_holds_every_file_its_imports_reach_under_the_name_they_find() {
 
     let again = virtual_project(&[input], Store::new()).expect("a project");
     assert_eq!(project, again);
+}
+
+/// Global declarations are imported by nobody: the configuration of an input
+/// brings them in. What a pattern matches cannot be listed.
+#[test]
+fn a_project_starts_from_its_inputs_and_the_declarations_configured_for_them() {
+    let files = Files::new([
+        (
+            "/app/tsconfig.json",
+            r#"{
+                "extends": "./base.json",
+                "files": ["globals.d.ts", "main.ts", "gone.d.ts"],
+                "include": ["env.d.ts", "src", "types/**/*.d.ts", "left.d.ts"],
+                "exclude": ["left.d.ts"]
+            }"#,
+        ),
+        (
+            "/app/base.json",
+            r#"{ "files": ["base.d.ts"], "compilerOptions": { "types": ["ambient", "lost"] } }"#,
+        ),
+        (
+            "/app/globals.d.ts",
+            "/// <reference path=\"./more.d.ts\" />\ndeclare const a: 1\n",
+        ),
+        ("/app/more.d.ts", "declare const b: 1\n"),
+        ("/app/base.d.ts", "declare const c: 1\n"),
+        ("/app/env.d.ts", "declare const d: 1\n"),
+        ("/app/left.d.ts", "declare const e: 1\n"),
+        ("/app/types/f.d.ts", "declare const f: 1\n"),
+        ("/app/main.ts", "export {}\n"),
+        (
+            "/app/node_modules/@types/ambient/index.d.ts",
+            "declare const g: 1\n",
+        ),
+    ]);
+    let use_ts = ComponentInput::new("/app/src/use.ts", "export {}\n");
+    let app = ComponentInput::new("/app/src/App.vue", "<template>{{ a }}</template>");
+    let project = virtual_project(&[use_ts, app], files).expect("a project");
+    assert_eq!(
+        project.roots,
+        [
+            "/app/src/use.ts",
+            "/app/src/App.vue.ts",
+            "/app/globals.d.ts",
+            "/app/env.d.ts",
+            "/app/node_modules/@types/ambient/index.d.ts",
+        ]
+    );
+    let held: Vec<_> = project.files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(
+        held,
+        [
+            "/app/env.d.ts",
+            "/app/globals.d.ts",
+            "/app/more.d.ts",
+            "/app/node_modules/@types/ambient/index.d.ts",
+            "/app/src/use.ts",
+        ]
+    );
+    assert_lines(
+        &imports(&project),
+        "
+        /app/tsconfig.json ambient -> /app/node_modules/@types/ambient/index.d.ts (package)
+        /app/tsconfig.json lost -> -
+        ",
+    );
 }
 
 #[test]

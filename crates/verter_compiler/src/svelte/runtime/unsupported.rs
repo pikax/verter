@@ -3,6 +3,7 @@
 
 use super::official_rule::OfficialRejection;
 use super::SvelteNamespace;
+use crate::svelte::parser::MAX_TEMPLATE_NESTING;
 use verter_span::Span;
 
 /// The closed family of Svelte runtime surfaces this backend does NOT yet emit.
@@ -344,6 +345,12 @@ pub enum UnsupportedSvelteRuntimeSurface {
         /// The source span (the auto-closed `<p>`'s open tag).
         span: Span,
     },
+    /// Elements and blocks nested deeper than the parser reads. The tree ends
+    /// there, so a module emitted from it would silently miss the rest.
+    NestingTooDeep {
+        /// The opening of the construct that was not read.
+        span: Span,
+    },
     /// A constant-foldable mixed-attribute interpolation whose Svelte `Evaluation`
     /// would call a native JS operation that THROWS at compile time (the official
     /// compiler compile-FAILS the component) — OR whose throw status Verter cannot
@@ -515,6 +522,7 @@ impl UnsupportedSvelteRuntimeSurface {
             Self::InstanceScriptItem { .. } => "svelte-runtime-unsupported-instance-script-item",
             Self::MagicIdentifier { .. } => "svelte-runtime-unsupported-magic-identifier",
             Self::ParagraphAutoclose { .. } => "svelte-runtime-unsupported-paragraph-autoclose",
+            Self::NestingTooDeep { .. } => "svelte-runtime-unsupported-nesting",
             Self::ConstFoldThrow { .. } => "svelte-runtime-unsupported-const-fold-throw",
             Self::ServerGenerate { .. } => "svelte-runtime-unsupported-server-generate",
             Self::StoreScopedSubscription { .. } => {
@@ -667,6 +675,9 @@ impl UnsupportedSvelteRuntimeSurface {
                  official compiler auto-closes the `<p>` and re-parents the block as a \
                  sibling; modeling that DOM re-parenting is outside the §1.2 core)"
             ),
+            Self::NestingTooDeep { .. } => {
+                format!("elements and blocks nested more than {MAX_TEMPLATE_NESTING} levels deep")
+            }
             Self::ConstFoldThrow { reason, .. } => format!(
                 "a constant-foldable interpolation whose evaluation throws at compile \
                  time ({reason}); the official compiler compile-fails the component, so \
@@ -733,6 +744,7 @@ impl UnsupportedSvelteRuntimeSurface {
             | Self::InstanceScriptItem { span, .. }
             | Self::MagicIdentifier { span, .. }
             | Self::ParagraphAutoclose { span, .. }
+            | Self::NestingTooDeep { span }
             | Self::ConstFoldThrow { span, .. }
             | Self::ServerGenerate { span }
             | Self::StoreScopedSubscription { span, .. }

@@ -38,6 +38,7 @@ use verter_session_query::resolution::path_utils::{join_paths, parent_dir};
 use verter_session_query::resolution::{
     AmbientSymbolHit, ProjectId, ProjectStableKey, SemanticCompilerOptions,
 };
+use verter_workspace::config::declarations_package;
 use verter_workspace::{
     AmbientLibsByProject, CanonicalPath, ProjectPayload, WorkspaceAccess, WorkspaceSnapshot,
 };
@@ -1441,10 +1442,7 @@ impl crate::VerterHost {
             }
         }
         for package in &references.types {
-            let types_package = match package.strip_prefix('@') {
-                Some(scoped) => format!("@types/{}", scoped.replacen('/', "__", 1)),
-                None => format!("@types/{package}"),
-            };
+            let types_package = declarations_package(package);
             let target = self
                 .program_module_target(owner, file, &types_package, provisional)
                 .or_else(|| self.program_module_target(owner, file, package, provisional));

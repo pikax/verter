@@ -113,12 +113,49 @@ fn a_component_usage_lists_what_it_passes() {
         &texts(PANEL, &files).usages(&alone(PANEL)),
         r##"
         <Child> import Import Child @ Child from ./Child.vue = -
+          prop modelValue [v-model] bound count in v-model="count"
           prop label [label] bound title in :label="title"
           prop class [class] wide in class="wide"
+          event update:modelValue [v-model] [] - in v-model="count"
           event done [done] ["once"] emit('close', $event) in @done.once="emit('close', $event)"
           slot row #row="{ cell: c }" content "{{ c }}"
           v-model - [] count in v-model="count"
         "##,
+    );
+}
+
+/// `v-model` on a component is a prop and the listener for its update. Each
+/// is where the author wrote its name, or at the directive's own name.
+#[test]
+fn v_model_on_a_component_passes_a_prop_and_listens_for_its_update() {
+    let source = r#"<script setup>
+import Child from './Child.vue'
+let a, b, c, d, e
+</script>
+<template>
+  <Child v-model.trim="a" v-model:title="b" v-model:max-size.lazy="c" v-model:[d]="e" v-model:none />
+  <input v-model="a">
+</template>
+"#;
+    let files = Files::default();
+    assert_lines(
+        &texts(source, &files).usages(&alone(source)),
+        r#"
+        <Child> import Import Child @ Child from ./Child.vue = -
+          prop modelValue [v-model] bound a in v-model.trim="a"
+          prop title [title] bound b in v-model:title="b"
+          prop max-size [max-size] bound c in v-model:max-size.lazy="c"
+          prop - [[d]] bound e in v-model:[d]="e"
+          event update:modelValue [v-model] [] - in v-model.trim="a"
+          event update:title [title] [] - in v-model:title="b"
+          event update:maxSize [max-size] [] - in v-model:max-size.lazy="c"
+          event - [[d]] [] - in v-model:[d]="e"
+          v-model - ["trim"] a in v-model.trim="a"
+          v-model title [] b in v-model:title="b"
+          v-model max-size ["lazy"] c in v-model:max-size.lazy="c"
+          v-model [d] [] e in v-model:[d]="e"
+          v-model none [] - in v-model:none
+        "#,
     );
 }
 
@@ -300,6 +337,59 @@ export { deep as renamed }
         analysis.diagnostics.is_empty(),
         "{:?}",
         analysis.diagnostics
+    );
+}
+
+/// A character reference is the character it names, wherever it stands in an
+/// expression, and a range covers it as it is written.
+#[test]
+fn character_references_are_read_as_the_characters_they_name() {
+    let source = r#"<script setup>
+import Row from './Row.vue'
+const foobar = 1, rows = [1], tone = 'a&b', café = 2, last = 3
+</script>
+<template>
+  <p :title="foo&#98;ar" :class="{ on: rows.length &gt;= 2 }">{{ &#102;oobar + caf&eacute; }}{{ tone }}</p>
+  <Row v-for="r&#111;w of rows" :key="row" :n="r&#111;w &lt;= l&#97;st" @open="t&#111;ne = 'a&amp;b'" />
+  <Row v-slot="{ c&#101;ll }">{{ cell }}{{ last }}</Row>
+</template>
+"#;
+    let files = Files::default();
+    let analysis = alone(source);
+    assert_eq!(analysis.template_status, TemplateStatus::Complete);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    assert_lines(
+        &texts(source, &files).references(&analysis),
+        r#"
+        foobar (written foo&#98;ar) Read -> Const foobar @ foobar
+        rows Read -> Const rows @ rows
+        foobar (written &#102;oobar) Read -> Const foobar @ foobar
+        café (written caf&eacute;) Read -> Const café @ café
+        tone Read -> Const tone @ tone
+        rows Read -> Const rows @ rows
+        row Read -> ForAlias r&#111;w on line 7
+        row (written r&#111;w) Read -> ForAlias r&#111;w on line 7
+        last (written l&#97;st) Read -> Const last @ last
+        tone (written t&#111;ne) Write -> Const tone @ tone
+        cell Read -> SlotProp c&#101;ll on line 8
+        last Read -> Const last @ last
+        "#,
+    );
+    assert_lines(
+        &texts(source, &files).usages(&analysis),
+        r##"
+        <Row> import Import Row @ Row from ./Row.vue = -
+          prop key [key] bound row in :key="row"
+          prop n [n] bound r&#111;w &lt;= l&#97;st in :n="r&#111;w &lt;= l&#97;st"
+          event open [open] [] t&#111;ne = 'a&amp;b' in @open="t&#111;ne = 'a&amp;b'"
+          v-for - [] r&#111;w of rows in v-for="r&#111;w of rows"
+        <Row> import Import Row @ Row from ./Row.vue = -
+          slot default v-slot="{ c&#101;ll }" content "{{ cell }}{{ last }}"
+        "##,
     );
 }
 

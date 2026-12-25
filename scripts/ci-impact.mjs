@@ -525,13 +525,16 @@ export const PATH_FILTERS = Object.freeze({
     "Cargo.lock",
   ],
   // Non-crate inputs of the serial real-provider lane; its crate half is the
-  // verter_lsp / verter_type_runtime / verter_tsgo_api closure. The tsserver
+  // closure of the packages the provider selectors name. The tsserver
   // lane builds its plugin through the test helper, and the native-free
   // plugin specs run under the root vitest config.
   providers: [
     ...CACHED_BUILD_INPUTS,
     "packages/typescript-plugin/**",
     "packages/language-shared/**",
+    // The embedding library's example program and its live cases' packages.
+    "examples/embedding/**",
+    "packages/example/package.json",
     "scripts/provider-ci*.mjs",
     "scripts/build-test-typescript-plugin.mjs",
     "vitest.config.ts",

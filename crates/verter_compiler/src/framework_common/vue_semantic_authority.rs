@@ -4,18 +4,18 @@
 //! already-admitted parse artifact. Catalog lookup keys adapter × epoch
 //! × Semantic.
 
-use std::borrow::Cow;
 use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 use verter_audit::observe::ObserveExec;
 use verter_language::{FrameworkAdapterId, LanguageId};
-use verter_parser::common::html_entities::decode_html_entities_aligned;
+use verter_parser::common::html_entities::DecodedSource;
 use verter_parser::parser::types::ParsedSfc;
+use verter_span::Span;
 
 use verter_audit::observe::Uncaptured;
 
-use crate::ast::types::{AstNodeKind, TemplateAst};
+use crate::ast::types::{AstNode, AstNodeKind, TemplateAst};
 use crate::compile::template_data::extract_raw_template_data;
 use crate::compile::types::VueMacroSemanticInput;
 use crate::compile::{
@@ -167,25 +167,29 @@ impl FrameworkSemanticAuthority<VueSfcV3> for VueSemanticAuthority {
         }
         // The semantic snapshot refuses a template with recovered structure.
         // What its expressions say does not depend on that structure.
-        let decoded = decoded_expressions(source, template_ast);
+        let decoded = DecodedTemplate::new(source, template_ast);
+        let (text, template_ast) = match &decoded {
+            Some(decoded) => (decoded.source.text(), &decoded.ast),
+            None => (source, template_ast),
+        };
         let allocator = oxc_allocator::Allocator::new();
         let prepared =
             PreparedScript::build(source, parsed.script(), parsed.script_setup(), &allocator);
         let lane = script_lane_bindings(parsed.script_setup(), &prepared, None, &allocator);
         let expressions = parse_template_expressions(
             template_ast,
-            &decoded,
+            text,
             &allocator,
             oxc_span::SourceType::tsx(),
             false,
         );
-        let mut facts = expression_facts(source, template_ast, &expressions, &lane.bindings);
+        let mut facts = expression_facts(text, template_ast, &expressions, &lane.bindings);
         facts.data.has_expression_errors |= parsed.has_errors();
         let mut directive_errors = Vec::new();
         let mut unlocated = Vec::new();
         collect_directive_expression_errors(
             &expressions,
-            source,
+            text,
             &mut directive_errors,
             &mut unlocated,
         );
@@ -193,50 +197,61 @@ impl FrameworkSemanticAuthority<VueSfcV3> for VueSemanticAuthority {
         directive_errors.extend(unlocated);
         facts
             .diagnostics
-            .extend(directive_errors.into_iter().map(|d| located(d, source)));
+            .extend(directive_errors.into_iter().map(|d| located(d, text)));
+        if let Some(DecodedTemplate { source, .. }) = &decoded {
+            facts.data.map_spans(|span| source.to_written(span));
+            for diagnostic in &mut facts.diagnostics {
+                diagnostic.span = source.to_written(diagnostic.span);
+            }
+        }
         Some(facts)
     }
 }
 
-/// `source` with the character references of the template's expressions
-/// decoded, as Vue does before it parses them. Every offset is unchanged.
-fn decoded_expressions<'s>(source: &'s str, template: &TemplateAst) -> Cow<'s, str> {
-    let mut decoded = Cow::Borrowed(source);
-    let mut decode = |start: u32, end: u32| {
-        let range = start as usize..end as usize;
-        if let Some(text) = source
-            .get(range.clone())
-            .and_then(decode_html_entities_aligned)
-        {
-            decoded.to_mut().replace_range(range, &text);
-        }
-    };
-    for node in &template.nodes {
-        match &node.kind {
-            AstNodeKind::Interpolation(interpolation) => {
-                decode(interpolation.inner_start, interpolation.inner_end);
-            }
-            AstNodeKind::Element(element) => {
-                let structural = [
-                    element
-                        .v_condition
-                        .as_ref()
-                        .map(|condition| &condition.prop),
-                    element.v_for.as_ref(),
-                    element.v_slot.as_ref(),
-                ];
-                for prop in structural.into_iter().flatten().chain(&element.props) {
-                    if let (true, Some(start), Some(end)) =
-                        (prop.is_directive, prop.value_start, prop.value_end)
-                    {
-                        decode(start, end);
-                    }
-                }
-            }
-            AstNodeKind::Text(_) | AstNodeKind::Comment(_) => {}
-        }
+/// A template with the character references of its expressions decoded, as
+/// Vue does before it parses them.
+struct DecodedTemplate {
+    source: DecodedSource,
+    /// The template at the offsets of the decoded text.
+    ast: TemplateAst,
+}
+
+impl DecodedTemplate {
+    /// `None` when no expression has a reference.
+    fn new(source: &str, template: &TemplateAst) -> Option<Self> {
+        let source = DecodedSource::new(source, template.nodes.iter().flat_map(expression_ranges))?;
+        let mut ast = template.clone();
+        ast.map_offsets(|offset| source.to_decoded(offset));
+        Some(Self { source, ast })
     }
-    decoded
+}
+
+/// The ranges of a node's expressions: an interpolation, or the values of an
+/// element's directives.
+fn expression_ranges(node: &AstNode) -> impl Iterator<Item = Span> + '_ {
+    let (interpolation, element) = match &node.kind {
+        AstNodeKind::Interpolation(node) => {
+            (Some(Span::new(node.inner_start, node.inner_end)), None)
+        }
+        AstNodeKind::Element(element) => (None, Some(element)),
+        AstNodeKind::Text(_) | AstNodeKind::Comment(_) => (None, None),
+    };
+    let directives = element.into_iter().flat_map(|element| {
+        [
+            element
+                .v_condition
+                .as_ref()
+                .map(|condition| &condition.prop),
+            element.v_for.as_ref(),
+            element.v_slot.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .chain(&element.props)
+        .filter(|prop| prop.is_directive)
+        .filter_map(|prop| Some(Span::new(prop.value_start?, prop.value_end?)))
+    });
+    interpolation.into_iter().chain(directives)
 }
 
 /// The facts of a template that parsed without errors. A template in a
@@ -332,7 +347,7 @@ fn located(diagnostic: CompileDiagnostic, source: &str) -> RuntimeDiagnostic {
         message: diagnostic.message,
         span: diagnostic
             .span
-            .unwrap_or_else(|| verter_span::Span::new(0, source.len() as u32)),
+            .unwrap_or_else(|| Span::new(0, source.len() as u32)),
     }
 }
 

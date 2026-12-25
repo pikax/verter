@@ -1,5 +1,7 @@
 //! What is answered for each component language, without a file at hand.
 
+use verter_language::{FileLanguage, LanguageRegistry, StaticClassification};
+
 use crate::type_host::queries_of;
 
 /// A language components are written in.
@@ -15,20 +17,24 @@ impl ComponentLanguage {
     pub const ALL: &'static [Self] = &[Self::Vue, Self::Svelte];
 
     /// The extension of its files, with the dot.
-    pub const fn extension(self) -> &'static str {
-        match self {
-            Self::Vue => ".vue",
-            Self::Svelte => ".svelte",
-        }
+    pub fn extension(self) -> &'static str {
+        let language = match self {
+            Self::Vue => FileLanguage::vue(),
+            Self::Svelte => FileLanguage::svelte(),
+        };
+        LanguageRegistry::global()
+            .carrier_suffix(&language)
+            .expect("every component language is registered")
     }
 
     /// The language of the component at `path`, by its extension. `None` for
     /// a file that is no component.
     pub fn of_path(path: &str) -> Option<Self> {
-        Self::ALL
-            .iter()
-            .copied()
-            .find(|language| path.ends_with(language.extension()))
+        match LanguageRegistry::global().classify_static(path) {
+            StaticClassification::Resolved(language) if language.is_vue() => Some(Self::Vue),
+            StaticClassification::Resolved(language) if language.is_svelte() => Some(Self::Svelte),
+            _ => None,
+        }
     }
 }
 
@@ -86,7 +92,7 @@ pub fn support(language: ComponentLanguage) -> Support {
         bindings: level,
         usages: level,
         virtual_code: level,
-        type_queries: if queries_of(language.extension()).is_empty() {
+        type_queries: if queries_of(language).is_empty() {
             SupportLevel::Unsupported
         } else {
             level

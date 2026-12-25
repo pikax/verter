@@ -292,6 +292,19 @@ impl LanguageRegistry {
             .collect()
     }
 
+    /// The ending (`".vue"`) of the files of the carrier `language`, or
+    /// `None` when no static row has it. The longest one, if it has several.
+    pub fn carrier_suffix(&self, language: &FileLanguage) -> Option<&str> {
+        self.rows
+            .iter()
+            .find_map(|(suffix, row)| match &row.classification {
+                RowClassification::Static(own) if own.is_framework_carrier() && own == language => {
+                    Some(suffix.as_str())
+                }
+                _ => None,
+            })
+    }
+
     /// Resolve an EDITOR `language_id` (the client's `TextDocumentItem`
     /// `languageId` — `"vue"`, `"svelte"`, …) to its framework CARRIER
     /// [`FileLanguage`] row, or `None` when no registered carrier owns that
@@ -610,6 +623,16 @@ mod tests {
         );
         // The carrier extension is NEVER in the adapter-module set.
         assert!(!svelte.contains(&"svelte"));
+    }
+
+    #[test]
+    fn a_carrier_suffix_names_files_of_that_carrier_only() {
+        let registry = LanguageRegistry::built_in();
+        assert_eq!(registry.carrier_suffix(&FileLanguage::vue()), Some(".vue"));
+        // Not the longer `.svelte.ts`, which is a module and no component.
+        let svelte = registry.carrier_suffix(&FileLanguage::svelte());
+        assert_eq!(svelte, Some(".svelte"));
+        assert_eq!(registry.carrier_suffix(&FileLanguage::script_ts()), None);
     }
 
     #[test]
