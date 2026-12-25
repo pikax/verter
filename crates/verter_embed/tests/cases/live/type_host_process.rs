@@ -14,7 +14,7 @@ use verter_embed::{
 };
 
 use super::super::processes::{files, Watch, ROOT};
-use super::super::support::{node, options, spelled, Overlay};
+use super::super::support::{node, options, spelled, Disk, Overlay};
 use super::{compiler, installed};
 
 const KINDS: [CompilerKind; 2] = [CompilerKind::Classic, CompilerKind::Native];
@@ -333,7 +333,7 @@ fn code_of_the_project_runs_only_when_allowed() {
         for name in all {
             let _ = std::fs::remove_file(real.join(name));
         }
-        let host = TypeHost::start(options, super::support::Disk).expect("it starts");
+        let host = TypeHost::start(options, Disk).expect("it starts");
         assert_eq!(type_of(&host, "a.ts", &RequestOptions::new()), text("1"));
         all.into_iter()
             .filter(|name| real.join(name).exists())
@@ -351,7 +351,7 @@ fn code_of_the_project_runs_only_when_allowed() {
         ["script-ran"]
     );
 
-    let error = TypeHost::start(plain.run_package_script("none"), super::support::Disk);
+    let error = TypeHost::start(plain.run_package_script("none"), Disk);
     assert!(
         matches!(error, Err(TypeHostError::ScriptFailed { .. })),
         "{error:?}"
