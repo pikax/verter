@@ -3,9 +3,9 @@
 
 use super::support::{assert_lines, Files};
 use verter_embed::{
-    component_of_virtual_file, virtual_document, virtual_project, AnalyzeError, ByteRange,
-    ComponentInput, ConstructKind, FileAccess, NoFiles, Origin, RequestOutcome, ScriptKind,
-    StandsFor, VirtualDocument, VirtualProject,
+    component_of_virtual_file, virtual_document, virtual_project, virtual_projects, AnalyzeError,
+    ByteRange, ComponentInput, ConstructKind, FileAccess, NoFiles, Origin, RequestOutcome,
+    ScriptKind, StandsFor, VirtualDocument, VirtualProject,
 };
 
 const CARD: &str = r#"<script setup lang="ts">
@@ -440,6 +440,80 @@ fn type_references_are_found_in_the_configured_type_roots() {
         /app/tsconfig.json app-env -> /app/shared/typings/app-env/index.d.ts
         ",
     );
+}
+
+/// The globals of one configuration are not those of another, so files that
+/// follow different ones are never in one program.
+#[test]
+fn files_of_different_configurations_make_a_project_each() {
+    let files = Files::new([
+        (
+            "/w/a/tsconfig.json",
+            r#"{ "files": ["App.vue", "env.d.ts"] }"#,
+        ),
+        ("/w/a/env.d.ts", "declare const mode: 'a'\n"),
+        (
+            "/w/b/tsconfig.json",
+            r#"{ "files": ["App.vue", "env.d.ts"] }"#,
+        ),
+        ("/w/b/env.d.ts", "declare const mode: 'b'\n"),
+        ("/w/shared.ts", "export const shared = mode\n"),
+    ]);
+    let uses = "<script setup lang=\"ts\">\nimport { shared } from '../shared'\n</script>\n<template>{{ shared }}</template>";
+    let input = |path| ComponentInput::new(path, uses);
+    let inputs = [
+        input("/w/a/App.vue"),
+        input("/w/b/App.vue"),
+        input("/w/a/Other.vue"),
+        input("/w/c/Loose.vue"),
+    ];
+
+    let refused = virtual_project(&inputs, files.clone()).expect_err("three projects");
+    let AnalyzeError::MixedConfigurations {
+        path,
+        configuration,
+        expected,
+    } = &refused
+    else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(path, "/w/b/App.vue");
+    assert_eq!(configuration.as_deref(), Some("/w/b/tsconfig.json"));
+    assert_eq!(expected.as_deref(), Some("/w/a/tsconfig.json"));
+
+    let projects = virtual_projects(&inputs, files.clone()).expect("the projects");
+    let told: Vec<_> = projects
+        .iter()
+        .map(|project| {
+            let held: Vec<_> = project.files.iter().map(|f| f.path.as_str()).collect();
+            let roots: Vec<_> = project.roots.iter().map(String::as_str).collect();
+            (project.configuration.as_deref(), roots, held)
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [
+            (
+                Some("/w/a/tsconfig.json"),
+                vec!["/w/a/App.vue.ts", "/w/a/Other.vue.ts", "/w/a/env.d.ts"],
+                vec!["/w/a/env.d.ts", "/w/shared.ts"],
+            ),
+            (
+                Some("/w/b/tsconfig.json"),
+                vec!["/w/b/App.vue.ts", "/w/b/env.d.ts"],
+                vec!["/w/b/env.d.ts", "/w/shared.ts"],
+            ),
+            (None, vec!["/w/c/Loose.vue.ts"], vec!["/w/shared.ts"]),
+        ]
+    );
+    // One project of these is what its own inputs alone give, but for the
+    // paths the others asked for.
+    let mut alone = virtual_project(&inputs[1..2], files).expect("a project");
+    alone
+        .requested_files
+        .clone_from(&projects[1].requested_files);
+    assert_eq!(alone, projects[1]);
+    assert_eq!(virtual_projects(&[], NoFiles), Ok(Vec::new()));
 }
 
 #[test]

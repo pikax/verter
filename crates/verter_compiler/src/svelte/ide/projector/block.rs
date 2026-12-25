@@ -385,8 +385,16 @@ impl<M: verter_audit::observe::ObserveExec> TemplateProjector<'_, '_, M> {
             // `{:then value}` local `any`. A move keeps the head's exact source
             // identity for hover/navigation and composes with store rewrites
             // already recorded on that span.
-            self.ct
-                .move_wrapped(head.start, head.end, block.span.end, "</>); })(", ")}");
+            let stands_for = construct(ConstructKind::TemplateExpression, head);
+            let prefix = self.synthesized.whole(self.ct, "</>); })(", stands_for);
+            let suffix = self.synthesized.whole(self.ct, ")}", stands_for);
+            self.ct.move_wrapped_allocated(
+                head.start,
+                head.end,
+                block.span.end,
+                Some(prefix),
+                Some(suffix),
+            );
             self.ct.remove(s, block.span.end);
         }
     }

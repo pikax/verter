@@ -130,6 +130,14 @@ pub enum AnalyzeError {
     InvalidPath { path: String, reason: &'static str },
     /// The path's extension is not one of a supported component format.
     UnsupportedFile { path: String },
+    /// The files of one project belong to different ones, whose options and
+    /// global declarations are not each other's: `path` follows
+    /// `configuration`, and the first file `expected`.
+    MixedConfigurations {
+        path: String,
+        configuration: Option<String>,
+        expected: Option<String>,
+    },
     /// Verter could not process the component. This is a defect in Verter.
     Internal { message: String },
 }
@@ -144,6 +152,22 @@ impl fmt::Display for AnalyzeError {
             Self::InvalidPath { path, reason } => write!(f, "invalid path `{path}`: {reason}"),
             Self::UnsupportedFile { path } => {
                 write!(f, "`{path}` is not a supported component file")
+            }
+            Self::MixedConfigurations {
+                path,
+                configuration,
+                expected,
+            } => {
+                let named = |configuration: &Option<String>| match configuration {
+                    Some(path) => format!("`{path}`"),
+                    None => "no configuration".to_owned(),
+                };
+                write!(
+                    f,
+                    "`{path}` follows {} and the first file {}: they are not one project",
+                    named(configuration),
+                    named(expected)
+                )
             }
             Self::Internal { message } => {
                 write!(f, "the component could not be processed: {message}")

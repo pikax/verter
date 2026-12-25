@@ -1,6 +1,8 @@
 //! The compiler a caller names: what is checked before anything is started.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
@@ -14,6 +16,9 @@ use crate::paths::{join, parent, ProjectPaths};
 
 /// The versions of the classic `typescript` package a type host runs.
 const SUPPORTED_CLASSIC: &str = ">=5.4.5 <7.0.0";
+
+/// As many links as one path may lead over. Systems follow 40 or 63.
+const MAX_LINKS: usize = 64;
 
 /// The TypeScript implementation a type host runs, and nothing else.
 ///
@@ -194,6 +199,11 @@ struct Found {
     named: PathBuf,
     /// With every link followed.
     stored: PathBuf,
+    /// The path as the caller names it, whatever it has in it.
+    asked: PathBuf,
+    /// The directory of each link the path leads over, with every link
+    /// followed. Whoever writes there decides what the path leads to.
+    links: Vec<PathBuf>,
 }
 
 impl Found {
@@ -202,8 +212,8 @@ impl Found {
             path: path.display().to_string(),
         };
         // An empty path is no path; it must not become the current directory.
-        let named = std::path::absolute(path).map_err(|_| missing())?;
-        let stored = named.canonicalize().map_err(|_| missing())?;
+        let asked = std::path::absolute(path).map_err(|_| missing())?;
+        let stored = asked.canonicalize().map_err(|_| missing())?;
         if stored.is_dir() != directory {
             return Err(TypeHostError::NotACompiler {
                 path: path.display().to_string(),
@@ -213,10 +223,13 @@ impl Found {
                 ),
             });
         }
-        let climbs = named.components().any(|part| part == Component::ParentDir);
+        let links = links_on(&asked).map_err(|_| missing())?;
+        let climbs = asked.components().any(|part| part == Component::ParentDir);
         Ok(Self {
-            named: if climbs { stored.clone() } else { named },
+            named: if climbs { &stored } else { &asked }.clone(),
             stored,
+            asked,
+            links,
         })
     }
 
@@ -236,6 +249,44 @@ impl Found {
         };
         Ok([id(&self.named)?, id(&self.stored)?])
     }
+}
+
+/// The directory of each link on the way that the absolute `path` describes:
+/// of those in the path, and of those one of these leads over in turn.
+fn links_on(path: &Path) -> io::Result<Vec<PathBuf>> {
+    let ahead_of = |path: &Path| {
+        let parts = path.components().rev();
+        parts.map(|part| part.as_os_str().to_owned()).collect()
+    };
+    let mut ahead: Vec<OsString> = ahead_of(path);
+    let mut links = Vec::new();
+    // Holds no link, so the parent of a directory is the one it is spelled in.
+    let mut at = PathBuf::new();
+    while let Some(part) = ahead.pop() {
+        match Path::new(&part).components().next() {
+            Some(Component::ParentDir) => {
+                at.pop();
+                continue;
+            }
+            Some(Component::CurDir) | None => continue,
+            Some(Component::Normal(_)) => at.push(&part),
+            Some(Component::Prefix(_) | Component::RootDir) => {
+                at.push(&part);
+                continue;
+            }
+        }
+        if !at.is_symlink() {
+            continue;
+        }
+        if links.len() == MAX_LINKS {
+            return Err(io::Error::other("too many links"));
+        }
+        let target = std::fs::read_link(&at)?;
+        at.pop();
+        links.push(at.canonicalize()?);
+        ahead.extend::<Vec<_>>(ahead_of(&target));
+    }
+    Ok(links)
 }
 
 fn directory_of(id: &str) -> String {
@@ -276,11 +327,14 @@ impl<'a> Boundary<'a> {
             self.directories.iter().any(|root| path.starts_with(root))
                 || id.is_some_and(|id| self.root.holds(&id))
         };
-        if !inside(&found.named) && !inside(&found.stored) {
+        let mut places = [&found.named, &found.stored]
+            .into_iter()
+            .chain(&found.links);
+        if !places.any(|path| inside(path)) {
             return Ok(());
         }
         Err(TypeHostError::InsideWorkspace {
-            path: found.named.display().to_string(),
+            path: found.asked.display().to_string(),
             option: "allow_workspace_compiler",
         })
     }

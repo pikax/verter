@@ -138,7 +138,7 @@ pub fn project_template_context(
             getter,
             declared: script
                 .module
-                .declared_names
+                .declared_values
                 .iter()
                 .rfind(|(declared, _)| declared == name)
                 .map(|&(_, range)| range),
