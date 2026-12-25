@@ -4,6 +4,7 @@ use super::attribute_operations::{AttributeOperationsProjection, ConsumerChannel
 use super::branches::{TemplateItem, TemplateRootNode};
 use super::component_resolution::ComponentSource;
 use super::component_use::quote;
+use super::generated_text::GeneratedText;
 use super::native_elements::NATIVE_ELEMENT_PRELUDE;
 use crate::framework_common::projection_plan::{
     ElementNamespace, ElementUseKind, PlanSnapshotId, ProjectionPlan,
