@@ -395,14 +395,14 @@ fn a_project_starts_from_its_inputs_and_the_declarations_configured_for_them() {
     );
 }
 
-/// What a configuration names in `types` and what a file refers to are looked
-/// up alike: in the type roots, then among the installed packages.
+/// What a configuration names in `types` is looked up in its type roots alone,
+/// and what a file refers to among the installed packages after them.
 #[test]
 fn type_references_are_found_in_the_configured_type_roots() {
     let files = Files::new([
         (
             "/app/tsconfig.json",
-            r#"{ "extends": "./shared/base.json", "compilerOptions": { "types": ["app-env"] } }"#,
+            r#"{ "extends": "./shared/base.json", "compilerOptions": { "types": ["app-env", "installed", "excluded"] } }"#,
         ),
         (
             "/app/shared/base.json",
@@ -425,6 +425,10 @@ fn type_references_are_found_in_the_configured_type_roots() {
             "/app/node_modules/installed/index.d.ts",
             "declare const yes: 1\n",
         ),
+        (
+            "/app/node_modules/excluded/index.d.ts",
+            "declare const no: 1\n",
+        ),
     ]);
     let app = ComponentInput::new("/app/App.vue", "<template><p/></template>");
     let project = virtual_project(&[app], files).expect("a project");
@@ -438,6 +442,8 @@ fn type_references_are_found_in_the_configured_type_roots() {
         /app/shared/typings/app-env/index.d.ts more -> /app/shared/typings/more.d.ts
         /app/shared/typings/app-env/index.d.ts installed -> /app/node_modules/installed/index.d.ts (package)
         /app/tsconfig.json app-env -> /app/shared/typings/app-env/index.d.ts
+        /app/tsconfig.json installed -> -
+        /app/tsconfig.json excluded -> -
         ",
     );
 }

@@ -152,9 +152,9 @@ pub struct ImportTarget {
 ///
 /// That configuration's global declarations are followed too: the declaration
 /// files it names in `files` or, without a pattern, in `include`, and the
-/// packages in its `types`, which are looked up in its `typeRoots` first. A
-/// directory cannot be listed, so give a declaration file that only a pattern
-/// matches as an input.
+/// packages in its `types`, which are looked up in its `typeRoots` alone when it
+/// has them. A directory cannot be listed, so give a declaration file that only
+/// a pattern matches as an input.
 ///
 /// Whatever is needed besides the inputs is read through `files`, each path at
 /// most once; an input is never asked for.
@@ -415,13 +415,8 @@ impl Walk {
         let mut ids = ambient.declarations;
         let importer = self.paths.external(&ambient.config).map(str::to_owned);
         for specifier in ambient.packages {
-            let found = self.resolve(
-                workspace,
-                &ambient.config,
-                ImportKind::TypeReference,
-                &specifier,
-            );
-            let (target, id) = found.unzip();
+            let found = ambient.references.resolve_entry(workspace, &specifier);
+            let (target, id) = found.and_then(|id| self.target(workspace, id)).unzip();
             ids.extend(id);
             self.imports
                 .extend(importer.clone().map(|importer| ResolvedImport {
@@ -506,6 +501,15 @@ impl Walk {
                 found.map(|found| found.source_id)
             }
         }?;
+        self.target(workspace, id)
+    }
+
+    /// What a name that leads to the file at `id` has as its target.
+    fn target(
+        &mut self,
+        workspace: &MemoryWorkspace,
+        id: String,
+    ) -> Option<(ImportTarget, String)> {
         let path = self.paths.external(&id)?.to_owned();
         let file_name = if self.generator.accepts(&id) {
             self.document(workspace, &id)?.file_name.clone()

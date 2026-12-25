@@ -275,14 +275,14 @@ reports it. A target that is a package's JavaScript file is not in `files`: the
 package has no types.
 
 The global declarations are the declaration files a `tsconfig.json` names in
-`files`, or in `include` without a pattern, and the packages in its `types`. A
-package named there or in a `/// <reference types>` is looked up in the configured
-`typeRoots` first, as TypeScript does. Leave `types` out of the program's own
-options, since `roots` has those packages. A
-directory cannot be listed through `FileAccess`, so two kinds of file are not
-found: a declaration file that only a pattern such as `src/**/*` matches, which you
-pass as an input, and an `@types` package that no `types` names, which you add to
-`types`. The other modules a `tsconfig.json` names are not part of the program
+`files`, or in `include` without a pattern, and the packages in its `types`. As
+in TypeScript, where `typeRoots` is configured an entry of `types` is looked up
+there and nowhere else, while a `/// <reference types>` in a file goes on to the
+installed packages. Leave `types` out of the program's own options, since `roots`
+has those packages. A directory cannot be listed through `FileAccess`, so two kinds
+of file are not found: a declaration file that only a pattern such as `src/**/*`
+matches, which you pass as an input, and an `@types` package that no `types` names,
+which you add to `types`. The other modules a `tsconfig.json` names are not part of the program
 unless something imports them.
 
 Vue has to be installed where the components can import it, since its

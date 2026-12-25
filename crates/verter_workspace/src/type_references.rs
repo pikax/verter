@@ -1,8 +1,9 @@
 //! Which file a type reference names: an entry of a configuration's `types`, or
 //! a `/// <reference types="…" />`.
 //!
-//! TypeScript looks in the configured `typeRoots` first and only then for an
-//! installed package, which is not how it resolves an import.
+//! TypeScript looks in the `typeRoots` first, which is not how it resolves an
+//! import. After them it looks for an installed package, except for an entry of
+//! `types` where `typeRoots` is configured: only those directories count then.
 
 use verter_session_query::resolution::{
     join_paths, ResolutionContext, ResolvePhase, ResolveRequestKind,
@@ -30,27 +31,46 @@ impl TypeReferences {
         }
     }
 
-    /// The canonical id of the file `name` stands for in the file `importer`.
+    /// The canonical id of the file that `name`, an entry of the configuration's
+    /// `types`, stands for.
+    pub fn resolve_entry(&self, ws: &dyn WorkspaceRead, name: &str) -> Option<String> {
+        match &self.roots {
+            Some(roots) => declared_in_any(ws, roots, name),
+            None => self.resolve(ws, self.config.as_deref()?, name),
+        }
+    }
+
+    /// The canonical id of the file `name` stands for in a
+    /// `/// <reference types="…" />` of the file `importer`.
     pub fn resolve(&self, ws: &dyn WorkspaceRead, importer: &str, name: &str) -> Option<String> {
-        let context = ResolutionContext {
-            phase: ResolvePhase::ProviderGraph,
-            kind: ResolveRequestKind::TypeImport,
-        };
-        let installed = |importer: &str, package: &str| {
-            let found = ws.resolve_import(importer, package, context)?;
-            Some(found.source_id)
-        };
         let declarations = declarations_package(name);
         let first = match &self.roots {
-            Some(roots) => roots.iter().find_map(|root| declared_in(ws, root, name)),
+            Some(roots) => declared_in_any(ws, roots, name),
             // Unless configured, the roots are the `node_modules/@types` from
             // the configuration upward.
-            None => installed(self.config.as_deref().unwrap_or(importer), &declarations),
+            None => {
+                let config = self.config.as_deref().unwrap_or(importer);
+                installed(ws, config, &declarations)
+            }
         };
         first
-            .or_else(|| installed(importer, name))
-            .or_else(|| installed(importer, &declarations))
+            .or_else(|| installed(ws, importer, name))
+            .or_else(|| installed(ws, importer, &declarations))
     }
+}
+
+/// The declarations of the package `name` as the file `importer` imports it.
+fn installed(ws: &dyn WorkspaceRead, importer: &str, name: &str) -> Option<String> {
+    let context = ResolutionContext {
+        phase: ResolvePhase::ProviderGraph,
+        kind: ResolveRequestKind::TypeImport,
+    };
+    let found = ws.resolve_import(importer, name, context)?;
+    Some(found.source_id)
+}
+
+fn declared_in_any(ws: &dyn WorkspaceRead, roots: &[String], name: &str) -> Option<String> {
+    roots.iter().find_map(|root| declared_in(ws, root, name))
 }
 
 /// The declarations of `name` in the type root `root`: a file, or a directory

@@ -9,13 +9,14 @@ use std::process::{Command, Stdio};
 
 use serde_json::{json, Value};
 use verter_embed::{
-    virtual_project, ComponentInput, OptionValue, VirtualProject, REQUIRED_COMPILER_OPTIONS,
+    virtual_project, Answer, CompilerKind, ComponentInput, OptionValue, Query, RequestOptions,
+    TypeHost, VirtualProject, REQUIRED_COMPILER_OPTIONS,
 };
 use verter_session::CompileProfile;
 
 use super::super::companion::{companion, reserved_word_shorthands};
-use super::super::support::{spelled, Disk, Overlay};
-use super::installed;
+use super::super::support::{options, spelled, Disk, Overlay};
+use super::{compiler, installed};
 
 const APP: &str = r#"<script setup lang="ts" generic="T extends string">
 import { ref, computed } from 'vue'
@@ -190,13 +191,16 @@ fn a_plain_typescript_program_checks_components_and_its_errors_map_back() {
 }
 
 /// The names a template uses without importing them are declared by files the
-/// configuration names, and nothing imports those.
+/// configuration names, and nothing imports those. What TypeScript itself makes
+/// of the configuration decides which of them there are.
 #[test]
 fn a_plain_typescript_program_knows_the_globals_the_configuration_declares() {
     let package = installed();
     let package_root = spelled(&package);
     let root = format!("{package_root}/virtual-globals");
-    let uses = "<script setup lang=\"ts\">\nconst total: number = fromFiles + fromInclude + fromPackage + fromTypeRoot\nconst wrong: string = fromFiles\n</script>\n<template>{{ total }} {{ wrong }}</template>";
+    let uses = "<script setup lang=\"ts\">\nconst total: number = fromFiles + fromInclude + fromReference + fromTypeRoot\nconst outside = fromPackage\nconst wrong: string = fromFiles\n</script>\n<template>{{ total }} {{ wrong }} {{ outside }}</template>";
+    let reads =
+        "/// <reference types=\"referred\" />\nconst a = fromTypeRoot, b = fromReference, c = fromPackage\n";
     let files = Overlay::new(
         &root,
         [
@@ -218,7 +222,16 @@ fn a_plain_typescript_program_knows_the_globals_the_configuration_declares() {
                 "declare const fromTypeRoot: { unrelated: true }\n",
             ),
             ("globals.d.ts", "declare const fromFiles: number\n"),
-            ("env.d.ts", "declare const fromInclude: number\n"),
+            (
+                "env.d.ts",
+                "/// <reference types=\"referred\" />\ndeclare const fromInclude: number\n",
+            ),
+            (
+                "node_modules/referred/index.d.ts",
+                "declare const fromReference: number\n",
+            ),
+            ("reads.ts", reads),
+            // Installed, and in no configured type root.
             (
                 "node_modules/ambient/package.json",
                 r#"{ "types": "index.d.ts" }"#,
@@ -231,7 +244,7 @@ fn a_plain_typescript_program_knows_the_globals_the_configuration_declares() {
     );
     let app = format!("{root}/App.vue");
     let input = ComponentInput::new(&app, uses).with_root(&package_root);
-    let project = virtual_project(&[input], files).expect("the project");
+    let project = virtual_project(&[input], files.clone()).expect("the project");
     let answer = check(&package, &program(&project));
     assert_eq!(answer["unknown"], json!([]), "imports nobody resolved");
     let reported: Vec<_> = answer["diagnostics"]
@@ -242,11 +255,26 @@ fn a_plain_typescript_program_knows_the_globals_the_configuration_declares() {
         .collect();
     assert_eq!(
         reported,
-        [(
-            &json!(2322),
-            &json!("Type 'number' is not assignable to type 'string'.")
-        )]
+        [
+            (&json!(2304), &json!("Cannot find name 'fromPackage'.")),
+            (
+                &json!(2322),
+                &json!("Type 'number' is not assignable to type 'string'.")
+            )
+        ]
     );
+
+    let file = format!("{root}/reads.ts");
+    let queries = ["a =", "b =", "c ="]
+        .map(|name| Query::type_at(&file, reads.find(name).expect("it is declared")));
+    for kind in [CompilerKind::Classic, CompilerKind::Native] {
+        let host = TypeHost::start(options(&package_root, compiler(kind)), files.clone());
+        let answers = host
+            .expect("it starts")
+            .query(&queries, &RequestOptions::new());
+        let expected = ["number", "number", "any"].map(|ty| Answer::Type(Some(ty.to_owned())));
+        assert_eq!(answers.as_deref(), Ok(&expected[..]), "{kind:?}");
+    }
 }
 
 /// The IDE document of a component re-exports the component from its companion

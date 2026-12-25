@@ -5,7 +5,8 @@ use crate::filesystem::{FilesystemOptions, FilesystemWorkspace};
 use crate::traits::WorkspaceRead;
 
 /// The type roots are those of the configuration that sets them, relative
-/// to it, and an installed package of the same name comes after them.
+/// to it. An installed package comes after them for a file's own reference, and
+/// for an entry of `types` only where no configuration sets type roots.
 #[test]
 fn a_type_reference_is_looked_up_in_the_effective_type_roots_first() {
     let directory = tempfile::TempDir::new().unwrap();
@@ -52,31 +53,39 @@ fn a_type_reference_is_looked_up_in_the_effective_type_roots_first() {
     }
     let ws = FilesystemWorkspace::new(FilesystemOptions::default());
     let root = normalize_canonical_id(&root.to_string_lossy());
-    for (project, name, expected) in [
-        ("app", "both", Some("base/typings/both/index.d.ts")),
-        ("app", "file", Some("base/typings/file.d.ts")),
-        ("app", "named", Some("base/typings/named/lib/main.d.ts")),
+    let rooted = "base/typings/both/index.d.ts";
+    let scoped = "node_modules/@types/scope__name/index.d.ts";
+    let (own, late) = ("node_modules/both/own.d.ts", "node_modules/late/own.d.ts");
+    let declared = "node_modules/@types/both/index.d.ts";
+    for (project, name, configured, referred) in [
+        ("app", "both", Some(rooted), Some(rooted)),
         (
             "app",
-            "@scope/name",
-            Some("node_modules/@types/scope__name/index.d.ts"),
+            "file",
+            Some("base/typings/file.d.ts"),
+            Some("base/typings/file.d.ts"),
         ),
-        ("app", "late", Some("node_modules/late/own.d.ts")),
-        ("app", "lost", None),
-        ("none", "both", Some("node_modules/both/own.d.ts")),
         (
-            "silent",
-            "both",
-            Some("node_modules/@types/both/index.d.ts"),
+            "app",
+            "named",
+            Some("base/typings/named/lib/main.d.ts"),
+            Some("base/typings/named/lib/main.d.ts"),
         ),
+        ("app", "@scope/name", Some(scoped), Some(scoped)),
+        ("app", "late", None, Some(late)),
+        ("app", "lost", None, None),
+        ("none", "both", None, Some(own)),
+        ("silent", "both", Some(declared), Some(declared)),
+        ("silent", "late", Some(late), Some(late)),
     ] {
         let config = format!("{root}/{project}/tsconfig.json");
         let references = TypeReferences::new(&ws, Some(&config));
-        let found = references.resolve(&ws, &format!("{root}/{project}/main.ts"), name);
-        let expected = expected.map(|path| {
-            let path = format!("{root}/{path}");
-            ws.realpath(&path).unwrap_or(path)
+        let entry = references.resolve_entry(&ws, name);
+        let reference = references.resolve(&ws, &format!("{root}/{project}/main.ts"), name);
+        let expected = [configured, referred].map(|path| {
+            let path = format!("{root}/{}", path?);
+            Some(ws.realpath(&path).unwrap_or(path))
         });
-        assert_eq!(found, expected, "{name} in {project}");
+        assert_eq!([entry, reference], expected, "{name} in {project}");
     }
 }
