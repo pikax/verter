@@ -891,7 +891,7 @@ fn legacy_prop_field(
         AnalyzedPropField {
             name: prop.name.clone(),
             // A prop with a default value is optional.
-            is_optional: prop.has_default,
+            is_optional: prop.default_value.is_some(),
             span: verter_span::Span::default(),
             type_annotation: None,
             payload: None,
@@ -2108,6 +2108,78 @@ fn resolve_instance_exports<M: verter_audit::observe::ObserveExec>(
         ..Default::default()
     };
     ResolvedOutcome::Resolved(Arc::new(dtos))
+}
+
+/// The object types the script of a Svelte component declares its members in,
+/// each resolved one level deep.
+///
+/// This tells where a member is written and what type it is written with.
+/// Which members the component has is the component metadata's answer: it also
+/// covers props with no written type, snippets, slots and exports.
+#[derive(Debug, Clone, Default)]
+pub struct SvelteDeclaredSurfaces {
+    /// The type of the `$props()` declaration. `None` when none is written or
+    /// it is no object type.
+    pub props: Option<TypeInfoSurface>,
+    /// The event map of `createEventDispatcher<E>()`. `None` when none is
+    /// written or it is no object type.
+    pub events: Option<TypeInfoSurface>,
+}
+
+impl crate::VerterHost {
+    /// Resolve the types the script of the Svelte component `canonical`
+    /// declares its props and dispatched events with.
+    ///
+    /// Empty for a file that is no loaded Svelte component, and on a host that
+    /// does not admit the Svelte adapter.
+    ///
+    /// # Errors
+    ///
+    /// [`UnsettledInput`](crate::typeinfo::UnsettledInput) when no current
+    /// store view settles.
+    pub fn svelte_declared_surfaces(
+        &self,
+        canonical: &str,
+    ) -> Result<SvelteDeclaredSurfaces, crate::typeinfo::UnsettledInput> {
+        let current_view = crate::typeinfo::current_store_view_for_query(self)?;
+        let overlay = Arc::new(crate::resolver_core::CanonicalCompletionOverlay::new());
+        Ok(
+            verter_audit::specialise!(crate::capture::installed_mode() => M, {
+                let ctx = crate::resolver_core::HostResolverContext::<'_, M>::from_current_in(
+                    self,
+                    &current_view,
+                    overlay,
+                );
+                declared_surfaces_with_ctx(&ctx, canonical)
+            }),
+        )
+    }
+}
+
+fn declared_surfaces_with_ctx<M: verter_audit::observe::ObserveExec>(
+    ctx: &dyn crate::resolver_core::HostRequestContext<M>,
+    owner: &str,
+) -> SvelteDeclaredSurfaces {
+    let evidence = ctx.svelte_script_facts(owner);
+    let observations = match &evidence {
+        ScriptFactEvidence::Exact(exact) => SvelteFactObservations::exact(exact.facts()),
+        ScriptFactEvidence::Partial(partial) => {
+            SvelteFactObservations::conservative(partial.conservative_svelte_observations())
+        }
+        ScriptFactEvidence::Unavailable(_) | ScriptFactEvidence::NotApplicable(_) => {
+            return SvelteDeclaredSurfaces::default();
+        }
+    };
+    let dispatch = verter_type_engine::project_semantic_dispatch::ProjectSemanticDispatch::new(ctx);
+    let resolve = |payload: Option<&AuthoredTypePayloadRef>| {
+        adopt_surface(navigate_param_to_object_surface(
+            ctx, &dispatch, owner, payload?,
+        ))
+    };
+    SvelteDeclaredSurfaces {
+        props: resolve(observations.props_type),
+        events: resolve(observations.dispatcher_events),
+    }
 }
 
 #[cfg(test)]

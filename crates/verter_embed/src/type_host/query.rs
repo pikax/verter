@@ -215,6 +215,14 @@ pub(super) enum Planned {
     },
 }
 
+/// The queries answered inside files of `extension`, which begins with a dot.
+pub(crate) fn queries_of(extension: &str) -> &'static [QueryKind] {
+    FILE_SUPPORT
+        .iter()
+        .find(|(end, _)| *end == extension)
+        .map_or(&[], |(_, queries)| queries)
+}
+
 /// Bring `query` into the terms of a program.
 pub(super) fn plan(query: &Query, sources: &Sources) -> Planned {
     let unavailable = |why| Planned::Known(Answer::Unavailable(why));

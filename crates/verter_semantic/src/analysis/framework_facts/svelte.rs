@@ -279,8 +279,18 @@ pub struct SvelteLegacyProp {
     pub name: String,
     /// Exact SFC-absolute span of the exported prop name token.
     pub name_span: Span,
-    /// Whether the declaration carries an initializer (an optional prop).
-    pub has_default: bool,
+    /// Source text of the initializer, which makes the prop optional.
+    pub default_value: Option<String>,
+}
+
+/// One instance-script variable a `$:` statement declares by assigning to a
+/// name nothing else declares.
+#[derive(Debug, Clone, NoTypeExpr)]
+pub struct SvelteImplicitDeclaration {
+    /// The variable's name.
+    pub name: String,
+    /// Exact SFC-absolute span of the name in its first such assignment.
+    pub name_span: Span,
 }
 
 /// One public instance-script export.
@@ -341,6 +351,8 @@ pub struct SvelteScriptCandidates {
     pub module_exports: Vec<SvelteModuleExport>,
     /// Legacy `export let` props (legacy-mode components).
     pub legacy_props: Vec<SvelteLegacyProp>,
+    /// Variables declared by `$:` assignments (legacy-mode components).
+    pub implicit_declarations: Vec<SvelteImplicitDeclaration>,
     /// The `createEventDispatcher<E>()` type-argument authored PAYLOAD REF
     /// (legacy emits) — `Some` whenever a type argument is authored: a bare
     /// named reference, an inline event-map literal, and an instantiation all
@@ -372,6 +384,7 @@ impl SvelteScriptCandidates {
             && self.instance_exports.is_empty()
             && self.module_exports.is_empty()
             && self.legacy_props.is_empty()
+            && self.implicit_declarations.is_empty()
             && self.dispatcher_events.is_none()
             && self.dispatcher_import_source.is_none()
     }
@@ -414,6 +427,8 @@ pub struct SvelteScriptSyntaxFacts {
     props_calls: ExactSveltePropsCalls,
     /// The legacy `export let` props (legacy-mode PROPS).
     pub legacy_props: Arc<[SvelteLegacyProp]>,
+    /// Variables declared by `$:` assignments (legacy-mode components).
+    pub implicit_declarations: Arc<[SvelteImplicitDeclaration]>,
     /// The exported instance-script members (the EXPOSE surface).
     pub instance_exports: Arc<[SvelteInstanceExport]>,
     /// Module-script exports with exact owner-qualified local bindings.
@@ -480,7 +495,7 @@ impl SvelteScriptFacts {
                 .iter()
                 .map(|prop| SvelteLegacyPropFact {
                     name: prop.name.clone(),
-                    has_default: prop.has_default,
+                    has_default: prop.default_value.is_some(),
                 })
                 .collect(),
             dispatcher_events: self.resolution.dispatcher_events.clone(),
@@ -558,7 +573,11 @@ impl SvelteScriptProvider {
     /// exact-empty evidence, syntax/resolution provenance, and both statement
     /// and inline snippet-import identities. Old candidate and resolved-fact
     /// keys intentionally miss.
-    pub const VERSION: u32 = 12;
+    ///
+    /// `13` — the schemas carry the variables `$:` assignments declare, and a
+    /// legacy prop's initializer text. Old candidate and resolved-fact keys
+    /// intentionally miss.
+    pub const VERSION: u32 = 13;
 }
 
 impl ScriptFactProvider for SvelteScriptProvider {
@@ -787,6 +806,7 @@ impl ScriptFactProvider for SvelteScriptProvider {
                 .into(),
             props_calls: ExactSveltePropsCalls::captured(candidates.props_calls.clone()),
             legacy_props: candidates.legacy_props.clone().into(),
+            implicit_declarations: candidates.implicit_declarations.clone().into(),
             instance_exports: candidates.instance_exports.clone().into(),
             module_exports: candidates
                 .module_exports
@@ -992,7 +1012,7 @@ fn capture_svelte_candidates(
                                 // optionality follows the underlying binding,
                                 // which this layer does not resolve — default to
                                 // required (a conservative, non-optional prop).
-                                has_default: false,
+                                default_value: None,
                             });
                         }
                         continue;
@@ -1032,7 +1052,7 @@ fn capture_svelte_candidates(
                 // by the shared ordinal walk above (same instance-only gate).
                 if in_instance_block && !runes_mode {
                     if let Some(decl) = export.declaration {
-                        capture_legacy_export_let(decl, &mut out, true);
+                        capture_legacy_export_let(decl, source, &mut out, true);
                     }
                 }
             }
@@ -1046,6 +1066,16 @@ fn capture_svelte_candidates(
     // Binding-less inline `import("…").Snippet` type references are snippet
     // candidates too (the statement loop above only sees `ImportDeclaration`s).
     collect_snippet_import_type_references(program, &mut out.snippet_imports);
+    if !runes_mode {
+        out.implicit_declarations =
+            verter_parser::svelte_reactivity::implicit_declarations(program, module_region)
+                .into_iter()
+                .map(|identifier| SvelteImplicitDeclaration {
+                    name: identifier.name.to_string(),
+                    name_span: oxc_span_to_verter(identifier.span),
+                })
+                .collect();
+    }
     out
 }
 
@@ -1570,6 +1600,7 @@ fn collect_dispatcher_imports(
 /// prop, so it is NOT captured here.
 fn capture_legacy_export_let(
     decl: &Declaration<'_>,
+    source: &str,
     out: &mut SvelteScriptCandidates,
     is_export: bool,
 ) {
@@ -1593,7 +1624,10 @@ fn capture_legacy_export_let(
                 out.legacy_props.push(SvelteLegacyProp {
                     name,
                     name_span: oxc_span_to_verter(d.id.span()),
-                    has_default: d.init.is_some(),
+                    default_value: d.init.as_ref().map(|init| {
+                        let span = init.span();
+                        source[span.start as usize..span.end as usize].to_owned()
+                    }),
                 });
             }
         }

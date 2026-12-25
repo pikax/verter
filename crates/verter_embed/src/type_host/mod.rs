@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 
 pub use compiler::{Compiler, CompilerKind};
 pub use process::{HostProcess, ProcessSpec, StartProcess};
+pub(crate) use query::queries_of;
 pub use query::{Answer, Declaration, Place, Query, QueryKind, SelectedSignature, Unavailable};
 pub use worker::CancelToken;
 

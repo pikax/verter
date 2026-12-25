@@ -31,6 +31,8 @@ pub(crate) struct Session {
     pub(crate) host: VerterHost,
     pub(crate) paths: ProjectPaths,
     pub(crate) source: Arc<str>,
+    /// Whether the component is a Svelte one; otherwise it is a Vue one.
+    pub(crate) svelte: bool,
     /// What parsing the component reported.
     pub(crate) parse_diagnostics: Vec<HostDiagnostic>,
     files: ProjectFiles,
@@ -64,7 +66,8 @@ impl Session {
         );
 
         let file_language = host.language_classifier().classify(&paths.file);
-        if file_language != verter_language::FileLanguage::vue() {
+        let svelte = file_language.is_svelte();
+        if !svelte && file_language != verter_language::FileLanguage::vue() {
             return Err(input.unsupported());
         }
         let update = host
@@ -81,6 +84,7 @@ impl Session {
             host,
             paths,
             source,
+            svelte,
             parse_diagnostics: update.diagnostics.diagnostics.clone(),
             files,
         })

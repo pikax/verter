@@ -151,10 +151,12 @@ pub enum TemplateIdentifierAccess {
 /// The kind of template scope that declares an identifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, verter_retention::heap_size::HeapSize)]
 pub enum TemplateDeclarationKind {
-    /// An alias of a `v-for`.
+    /// An alias of a `v-for` or an `{#each}`.
     ForAlias,
-    /// A parameter of a `v-slot`.
+    /// A parameter of a `v-slot`, a `{#snippet}` or a `let:` directive.
     SlotParameter,
+    /// A value the markup names itself, as `{@const}` does.
+    Markup,
     /// A name declared inside the expression itself.
     ExpressionLocal,
 }

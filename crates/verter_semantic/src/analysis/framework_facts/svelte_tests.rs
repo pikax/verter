@@ -855,8 +855,48 @@ fn captures_legacy_export_let_props() {
     assert!(names.contains(&"name"));
     assert!(names.contains(&"count"));
     let count = c.legacy_props.iter().find(|p| p.name == "count").unwrap();
-    assert!(count.has_default);
+    assert_eq!(count.default_value.as_deref(), Some("0"));
     assert_eq!(count.name_span.slice(source), "count");
+}
+
+#[test]
+fn reactive_assignments_declare_the_names_nothing_else_does() {
+    let source = "<script module>let shared; $: ignored = 1;</script><script>\
+                  import { store } from './s'\n\
+                  export let size = 1\n\
+                  let known\n\
+                  $: double = size * 2\n\
+                  $: ({ a, b: [c = 1, ...rest] } = split(double))\n\
+                  $: known = shared = double\n\
+                  $: $store = size\n\
+                  $: known.member = double = 3\n\
+                  $: { inner = 1 }\n\
+                  other: elsewhere = 1\n";
+    let start = source.find("let shared").unwrap();
+    let end = source.find("</script>").unwrap();
+    // The capture reads one program holding both scripts in place.
+    let blank = |from: usize, to: usize| " ".repeat(to - from);
+    let instance = source.find("import {").unwrap();
+    let program = [
+        &blank(0, start),
+        &source[start..end],
+        &blank(end, instance),
+        &source[instance..],
+    ]
+    .concat();
+    let declared = |source: &str| -> Vec<(String, String)> {
+        capture_with_module_region(source, Some((start as u32, end as u32)))
+            .implicit_declarations
+            .iter()
+            .map(|d| (d.name.clone(), d.name_span.slice(source).to_string()))
+            .collect()
+    };
+
+    let names = ["double", "a", "c", "rest"].map(|name| (name.to_string(), name.to_string()));
+    assert_eq!(declared(&program), names);
+    // A rune makes `$:` an ordinary label.
+    let runes = program.replace("let known\n", "let known = $state(0)\n");
+    assert_eq!(declared(&runes), []);
 }
 
 #[test]
@@ -1614,7 +1654,11 @@ fn full_candidates() -> SvelteScriptCandidates {
         legacy_props: vec![SvelteLegacyProp {
             name: "legacy".to_string(),
             name_span: Span::new(42, 48),
-            has_default: true,
+            default_value: Some("1".to_string()),
+        }],
+        implicit_declarations: vec![SvelteImplicitDeclaration {
+            name: "doubled".to_string(),
+            name_span: Span::new(60, 67),
         }],
         dispatcher_events: Some(payload_ref(1, MacroPayloadPosition::TypeArgument, 0x22)),
         dispatcher_events_display: Some("Events".to_string()),
@@ -1731,7 +1775,7 @@ fn stable_candidate_hash_discriminates_every_input() {
 
     // (10) legacy-prop metadata (optionality flip).
     let mut c = full_candidates();
-    c.legacy_props[0].has_default = false;
+    c.legacy_props[0].default_value = None;
     assert_ne!(
         stable_candidate_hash(&c),
         base_hash,
@@ -1792,6 +1836,15 @@ fn stable_candidate_hash_discriminates_every_input() {
         "props presence must fold into the hash"
     );
 
+    // (17) implicit declarations.
+    let mut c = full_candidates();
+    c.implicit_declarations[0].name = "tripled".to_string();
+    assert_ne!(
+        stable_candidate_hash(&c),
+        base_hash,
+        "implicit declarations must fold into the hash"
+    );
+
     // COSMETIC-INVARIANCE negative: spans are NOT hash inputs — the
     // content-addressed candidate slot stays stable across formatting-only
     // edits that merely shift byte offsets.
@@ -1803,6 +1856,7 @@ fn stable_candidate_hash_discriminates_every_input() {
     c.props_calls[0].local_bindings[0].span = Span::new(511, 521);
     c.instance_exports[0].source_span = Span::new(700, 706);
     c.module_exports[0].source_span = Span::new(800, 806);
+    c.implicit_declarations[0].name_span = Span::new(900, 907);
     assert_eq!(
         stable_candidate_hash(&c),
         base_hash,
@@ -1812,7 +1866,7 @@ fn stable_candidate_hash_discriminates_every_input() {
 
 #[test]
 fn stable_candidate_hash_golden_is_deterministic() {
-    // Deterministic golden for the VERSION 12 candidate hash: two independent
+    // Deterministic golden for the VERSION 13 candidate hash: two independent
     // constructions hash identically, and the bytes are pinned so a silently
     // dropped / reordered hash input fails loudly. An INTENTIONAL hash-shape
     // change must bump `SvelteScriptProvider::VERSION` and re-pin.
@@ -1822,10 +1876,10 @@ fn stable_candidate_hash_golden_is_deterministic() {
     assert_eq!(
         a,
         [
-            0x7a, 0x19, 0x74, 0xa5, 0xb2, 0x6e, 0xb8, 0x98, 0x70, 0x31, 0xf5, 0x32, 0xe8, 0x4a,
-            0x65, 0xdd
+            0xd8, 0x21, 0x28, 0xfc, 0x8b, 0x65, 0xff, 0x75, 0xfe, 0xeb, 0xb0, 0x43, 0x50, 0xf8,
+            0x17, 0xcb
         ],
-        "the VERSION 12 golden candidate hash"
+        "the VERSION 13 golden candidate hash"
     );
 }
 

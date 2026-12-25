@@ -23,6 +23,10 @@
 //! [`TypeHost`] answers what TypeScript resolves at a position of a component
 //! or a module, with a compiler the caller supplies.
 //!
+//! Components are written in Vue or in Svelte, and both are read by the same
+//! calls. [`support`] tells what is answered for each, and how far it can be
+//! relied on: the support for Svelte is experimental.
+//!
 //! # Ranges
 //!
 //! Every range is a half-open pair of zero-based **UTF-8 byte offsets** into
@@ -64,7 +68,9 @@ mod offsets;
 mod paths;
 mod references;
 mod session;
+mod support;
 mod surface;
+mod template;
 mod type_host;
 mod usages;
 mod virtual_code;
@@ -74,6 +80,7 @@ pub use analyze::analyze;
 pub use input::{AnalyzeError, ComponentInput, FileAccess, NoFiles, RequestOutcome, RequestedFile};
 pub use model::*;
 pub use offsets::Utf16Offsets;
+pub use support::{support, ComponentLanguage, Support, SupportLevel};
 pub use type_host::{
     AllowedOptions, Answer, CancelToken, Capabilities, Compiler, CompilerKind, Declaration,
     FileSupport, HostProcess, Place, ProcessSpec, Query, QueryKind, RequestOptions,

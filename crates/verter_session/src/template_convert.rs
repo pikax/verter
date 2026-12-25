@@ -7,7 +7,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use verter_compiler::compile::template_data::RawTemplateData;
 use verter_compiler::compile::{
-    RawIdentifierAccess, RawIdentifierReference, RawTemplateDeclarationKind,
+    RawIdentifierAccess, RawIdentifierReference, RawTemplateDeclaration, RawTemplateDeclarationKind,
 };
 use verter_compiler::framework_common::carrier_compiler::{
     RuntimeDiagnostic, RuntimeDiagnosticSeverity,
@@ -118,7 +118,7 @@ fn expression_diagnostics_from_runtime(
         .collect()
 }
 
-fn identifier_reference(raw: &RawIdentifierReference) -> TemplateIdentifierReference {
+pub(crate) fn identifier_reference(raw: &RawIdentifierReference) -> TemplateIdentifierReference {
     TemplateIdentifierReference {
         name: raw.name.clone(),
         span: raw.span,
@@ -128,20 +128,21 @@ fn identifier_reference(raw: &RawIdentifierReference) -> TemplateIdentifierRefer
             RawIdentifierAccess::Call => TemplateIdentifierAccess::Call,
             RawIdentifierAccess::Type => TemplateIdentifierAccess::Type,
         },
-        declaration: raw
-            .declaration
-            .map(|declaration| TemplateIdentifierDeclaration {
-                kind: match declaration.kind {
-                    RawTemplateDeclarationKind::ForAlias => TemplateDeclarationKind::ForAlias,
-                    RawTemplateDeclarationKind::SlotParameter => {
-                        TemplateDeclarationKind::SlotParameter
-                    }
-                    RawTemplateDeclarationKind::ExpressionLocal => {
-                        TemplateDeclarationKind::ExpressionLocal
-                    }
-                },
-                span: declaration.span,
-            }),
+        declaration: raw.declaration.as_ref().map(identifier_declaration),
+    }
+}
+
+pub(crate) fn identifier_declaration(
+    raw: &RawTemplateDeclaration,
+) -> TemplateIdentifierDeclaration {
+    TemplateIdentifierDeclaration {
+        kind: match raw.kind {
+            RawTemplateDeclarationKind::ForAlias => TemplateDeclarationKind::ForAlias,
+            RawTemplateDeclarationKind::SlotParameter => TemplateDeclarationKind::SlotParameter,
+            RawTemplateDeclarationKind::Markup => TemplateDeclarationKind::Markup,
+            RawTemplateDeclarationKind::ExpressionLocal => TemplateDeclarationKind::ExpressionLocal,
+        },
+        span: raw.span,
     }
 }
 

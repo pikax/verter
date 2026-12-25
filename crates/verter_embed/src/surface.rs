@@ -11,12 +11,15 @@ use std::sync::Arc;
 use oxc_allocator::Allocator;
 use verter_macro_dto::model_modifiers_prop_name;
 use verter_parser::utils::oxc::vue::parse_generic;
+use verter_semantic::analysis::framework_facts::svelte::{
+    SvelteScriptFacts, SvelteScriptSyntaxFacts,
+};
+use verter_session::framework::script_facts::ScriptFactEvidence;
 use verter_session::typeinfo::{
     CanonicalSpan, TypeInfoQueryLevel, TypeInfoSurfaceMember, VueMacroSurfaceRequest,
 };
 use verter_session_query::analysis::component_meta::ComponentMetaAnalysis;
 use verter_session_query::analysis::file_analysis::FileAnalysisSnapshot;
-use verter_session_query::analysis::template::{DefinedSlot, TemplateAnalysisSnapshot};
 use verter_session_query::analysis::types::{
     AnalyzedMacro, AnalyzedMacroKind, AnalyzedPropField, AnalyzedSlotField,
 };
@@ -30,12 +33,13 @@ use crate::model::{
     Location, Model, Prop, Slot, SlotProp,
 };
 use crate::session::{internal, Session};
+use crate::template::{Outlet, Template};
 
 pub(crate) fn surface(
     session: &Session,
     facts: &FileAnalysisSnapshot,
     blocks: &[Block],
-    template: Option<&TemplateAnalysisSnapshot>,
+    template: Option<&Template>,
 ) -> Result<ComponentSurface, AnalyzeError> {
     let delivery = session
         .host
@@ -51,10 +55,14 @@ pub(crate) fn surface(
         return Ok(surface);
     };
     let meta: &ComponentMetaAnalysis = delivery.analysis();
-    let outlets = template.map_or(&[][..], |template| &template.defined_slots);
-    let sites = Sites::collect(session, facts, outlets);
+    let outlets = template.map_or_else(Vec::new, Template::outlets);
+    let sites = if session.svelte {
+        Sites::of_svelte(session, &outlets)
+    } else {
+        Sites::collect(session, facts, &outlets)
+    };
 
-    surface.complete = delivery.is_complete();
+    surface.complete = delivery.is_complete() && !sites.open;
     surface.props = meta
         .props
         .iter()
@@ -65,8 +73,13 @@ pub(crate) fn surface(
                 name: prop.name.clone(),
                 type_text: site.and_then(|site| site.type_text.clone()),
                 required: prop.required,
-                default: prop.has_default.then(|| DefaultValue {
-                    text: prop.default_value.clone(),
+                default: (prop.has_default || sites.defaults.contains_key(&prop.name)).then(|| {
+                    DefaultValue {
+                        text: prop
+                            .default_value
+                            .clone()
+                            .or_else(|| sites.defaults.get(&prop.name).cloned()),
+                    }
                 }),
                 declaration: site.and_then(|site| site.location.clone()),
             }
@@ -106,7 +119,7 @@ pub(crate) fn surface(
             }
         })
         .collect();
-    add_outlets(session, outlets, &mut surface.slots);
+    add_outlets(session, &outlets, &mut surface.slots);
     surface.exposed = meta
         .exposed
         .iter()
@@ -121,6 +134,9 @@ pub(crate) fn surface(
         .collect();
     if surface.exposed.is_empty() {
         // The metadata lists `defineExpose` members only.
+        surface.exposed = sites.exports;
+    }
+    if surface.exposed.is_empty() {
         surface.exposed = facts
             .options_api
             .iter()
@@ -146,14 +162,14 @@ fn is_model_modifiers(prop: &str, models: &[Model], sites: &Sites) -> bool {
 
 /// The `<slot>` elements: slots nothing else declares, and what an undeclared
 /// slot hands to its content.
-fn add_outlets(session: &Session, outlets: &[DefinedSlot], slots: &mut Vec<Slot>) {
+fn add_outlets(session: &Session, outlets: &[Outlet<'_>], slots: &mut Vec<Slot>) {
     for outlet in outlets {
         let index = slots
             .iter()
             .position(|slot| slot.name == outlet.name)
             .unwrap_or_else(|| {
                 slots.push(Slot {
-                    name: outlet.name.clone(),
+                    name: outlet.name.to_owned(),
                     type_text: None,
                     required: false,
                     props: Vec::new(),
@@ -162,10 +178,10 @@ fn add_outlets(session: &Session, outlets: &[DefinedSlot], slots: &mut Vec<Slot>
                 slots.len() - 1
             });
         let slot = &mut slots[index];
-        for name in &outlet.binding_names {
+        for name in &outlet.props {
             if !slot.props.iter().any(|prop| prop.name == *name) {
                 slot.props.push(SlotProp {
-                    name: name.clone(),
+                    name: (*name).to_owned(),
                     type_text: None,
                 });
             }
@@ -230,10 +246,15 @@ fn model_name(call: &AnalyzedMacro) -> &str {
 }
 
 fn generics(session: &Session, blocks: &[Block]) -> Vec<Generic> {
+    let (kind, attribute) = if session.svelte {
+        (BlockKind::Script, "generics")
+    } else {
+        (BlockKind::ScriptSetup, "generic")
+    };
     let Some(range) = blocks
         .iter()
-        .find(|block| block.kind == BlockKind::ScriptSetup)
-        .and_then(|block| block.attribute("generic")?.value_range)
+        .find(|block| block.kind == kind)
+        .and_then(|block| block.attribute(attribute)?.value_range)
     else {
         return Vec::new();
     };
@@ -273,6 +294,12 @@ struct Sites {
     exposed: SiteMap,
     /// Slot name to slot prop name to the prop's type.
     slot_props: HashMap<String, HashMap<String, String>>,
+    /// The members a Svelte component exports, in source order.
+    exports: Vec<Exposed>,
+    /// Prop name to the default's text, where the metadata has none.
+    defaults: HashMap<String, String>,
+    /// The component takes props it does not name.
+    open: bool,
 }
 
 /// Earlier sources win; later ones fill what is still missing.
@@ -287,7 +314,7 @@ fn add(sites: &mut SiteMap, name: &str, site: Site) {
 }
 
 impl Sites {
-    fn collect(session: &Session, facts: &FileAnalysisSnapshot, outlets: &[DefinedSlot]) -> Self {
+    fn collect(session: &Session, facts: &FileAnalysisSnapshot, outlets: &[Outlet<'_>]) -> Self {
         let mut sites = Self::default();
         for call in facts.macros.iter() {
             sites.add_written_members(session, call);
@@ -331,9 +358,67 @@ impl Sites {
         for outlet in outlets {
             add(
                 &mut sites.slots,
-                &outlet.name,
+                outlet.name,
                 here(session, outlet.span, None),
             );
+        }
+        sites
+    }
+
+    fn of_svelte(session: &Session, outlets: &[Outlet<'_>]) -> Self {
+        let mut sites = Self::default();
+        let file = &session.paths.file;
+        if let Ok(declared) = session.host.svelte_declared_surfaces(file) {
+            for member in declared.props.iter().flat_map(|props| props.members.iter()) {
+                if let Some(name) = member.published_name() {
+                    // A snippet is a prop, a callback prop an event: the
+                    // metadata says which of them a member is.
+                    add(&mut sites.props, &name, member_site(session, member));
+                    add(&mut sites.slots, &name, member_site(session, member));
+                    add(&mut sites.events, &name, member_site(session, member));
+                }
+            }
+            for member in declared
+                .events
+                .iter()
+                .flat_map(|events| events.members.iter())
+            {
+                if let Some(name) = member.published_name() {
+                    add(&mut sites.events, &name, member_site(session, member));
+                }
+            }
+        }
+        if let Some(syntax) = svelte_syntax(&session.host.resolve_svelte_script_facts(file)) {
+            for default in syntax.prop_defaults.iter() {
+                sites
+                    .defaults
+                    .insert(default.key.clone(), default.value.clone());
+            }
+            for call in syntax.props_calls().iter() {
+                sites.open |= call.has_rest && syntax.props_type.is_none();
+                for key in &call.public_keys {
+                    let site = here(session, key.span, None);
+                    add(&mut sites.props, &key.name, site);
+                }
+            }
+            for prop in syntax.legacy_props.iter() {
+                let site = here(session, prop.name_span, None);
+                add(&mut sites.props, &prop.name, site);
+                if let Some(text) = &prop.default_value {
+                    sites.defaults.insert(prop.name.clone(), text.clone());
+                }
+            }
+            for export in syntax.instance_exports.iter() {
+                sites.exports.push(Exposed {
+                    name: export.exported_name.clone(),
+                    type_text: None,
+                    declaration: Some(session.own_location(export.source_span)),
+                });
+            }
+        }
+        for outlet in outlets {
+            let site = here(session, outlet.span, None);
+            add(&mut sites.slots, outlet.name, site);
         }
         sites
     }
@@ -506,5 +591,16 @@ fn constructors(entries: &[ConstructorBindingEntry]) -> Option<String> {
         [] => None,
         [name] => Some((*name).to_owned()),
         names => Some(format!("[{}]", names.join(", "))),
+    }
+}
+
+/// What the scripts of a Svelte component say, where all of it was read.
+pub(crate) fn svelte_syntax(
+    evidence: &ScriptFactEvidence<SvelteScriptFacts>,
+) -> Option<&SvelteScriptSyntaxFacts> {
+    match evidence {
+        ScriptFactEvidence::Exact(exact) => Some(exact.facts().syntax()),
+        ScriptFactEvidence::Partial(partial) => partial.exact_syntax(),
+        ScriptFactEvidence::Unavailable(_) | ScriptFactEvidence::NotApplicable(_) => None,
     }
 }

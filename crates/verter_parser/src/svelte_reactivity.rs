@@ -7,7 +7,8 @@
 //! consume this module.
 
 use oxc_ast::ast::{
-    ArrowFunctionExpression, BindingPattern, BlockStatement, CatchClause, Class, Declaration,
+    ArrowFunctionExpression, AssignmentTarget, AssignmentTargetMaybeDefault,
+    AssignmentTargetProperty, BindingPattern, BlockStatement, CatchClause, Class, Declaration,
     Expression, ForInStatement, ForOfStatement, ForStatement, Function, FunctionType,
     IdentifierReference, ImportDeclarationSpecifier, Program, Statement, VariableDeclaration,
     VariableDeclarationKind,
@@ -143,6 +144,108 @@ pub fn combined_store_rune_exemptions(
 
 fn statement_in_module(start: u32, module_region: Option<(u32, u32)>) -> bool {
     matches!(module_region, Some((region_start, region_end)) if start >= region_start && start < region_end)
+}
+
+/// The variables the instance script declares by assigning to them in a `$:`
+/// statement: each name nothing at the top level of either script declares, at
+/// its first such assignment, in source order.
+///
+/// Only a component in legacy mode has any; see [`infer_combined_program_mode`].
+#[must_use]
+pub fn implicit_declarations<'p, 'a>(
+    program: &'p Program<'a>,
+    module_region: Option<(u32, u32)>,
+) -> Vec<&'p IdentifierReference<'a>> {
+    let mut assigned = Vec::new();
+    for statement in &program.body {
+        if !statement_in_module(statement.span().start, module_region) {
+            assigned.extend(reactive_assignment_names(statement));
+        }
+    }
+    if assigned.is_empty() {
+        return assigned;
+    }
+    let mut declared = FxHashSet::default();
+    collect_direct_decls(&program.body, &mut declared);
+    // A walk refused its stack finds no `var`; the operation around it is
+    // refused with the refusal.
+    let _ = crate::oxc_parse::leased_program_walk(program, || {
+        collect_var_hoists(&program.body, &mut declared);
+    });
+    // `$name = …` writes to the store `name`.
+    assigned.retain(|name| !name.name.starts_with('$') && declared.insert(name.name.to_string()));
+    assigned
+}
+
+/// The names a `$: target = value` statement assigns to, in source order; none
+/// for any other statement.
+///
+/// A pattern assigns to every identifier in it, and a member (`$: a.b = value`)
+/// to none.
+#[must_use]
+pub fn reactive_assignment_names<'p, 'a>(
+    statement: &'p Statement<'a>,
+) -> Vec<&'p IdentifierReference<'a>> {
+    enum Part<'p, 'a> {
+        Target(&'p AssignmentTarget<'a>),
+        Element(&'p AssignmentTargetMaybeDefault<'a>),
+        Name(&'p IdentifierReference<'a>),
+    }
+
+    let mut names = Vec::new();
+    let Statement::LabeledStatement(labeled) = statement else {
+        return names;
+    };
+    let Statement::ExpressionStatement(body) = &labeled.body else {
+        return names;
+    };
+    let mut expression = &body.expression;
+    while let Expression::ParenthesizedExpression(inner) = expression {
+        expression = &inner.expression;
+    }
+    let Expression::AssignmentExpression(assignment) = expression else {
+        return names;
+    };
+    if labeled.label.name != "$" {
+        return names;
+    }
+    let mut parts = vec![Part::Target(&assignment.left)];
+    while let Some(part) = parts.pop() {
+        // What a pattern holds goes on the stack last to first.
+        match part {
+            Part::Name(name) => names.push(name),
+            Part::Element(AssignmentTargetMaybeDefault::AssignmentTargetWithDefault(element)) => {
+                parts.push(Part::Target(&element.binding));
+            }
+            Part::Element(element) => {
+                parts.extend(element.as_assignment_target().map(Part::Target));
+            }
+            Part::Target(AssignmentTarget::AssignmentTargetIdentifier(name)) => names.push(name),
+            Part::Target(AssignmentTarget::ObjectAssignmentTarget(object)) => {
+                parts.extend(object.rest.iter().map(|rest| Part::Target(&rest.target)));
+                parts.extend(
+                    object
+                        .properties
+                        .iter()
+                        .rev()
+                        .map(|property| match property {
+                            AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(
+                                property,
+                            ) => Part::Name(&property.binding),
+                            AssignmentTargetProperty::AssignmentTargetPropertyProperty(
+                                property,
+                            ) => Part::Element(&property.binding),
+                        }),
+                );
+            }
+            Part::Target(AssignmentTarget::ArrayAssignmentTarget(array)) => {
+                parts.extend(array.rest.iter().map(|rest| Part::Target(&rest.target)));
+                parts.extend(array.elements.iter().rev().flatten().map(Part::Element));
+            }
+            Part::Target(_) => {}
+        }
+    }
+    names
 }
 
 fn collect_import_store_bases(

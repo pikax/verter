@@ -3,10 +3,11 @@
 use std::collections::{HashMap, HashSet};
 
 use verter_compiler::{camelize, to_pascal_case};
+use verter_parser::svelte_reactivity::RUNE_ROOT_NAMES;
 use verter_parser::utils::oxc::bindings::keywords::{is_global, is_keyword};
 use verter_session_query::analysis::file_analysis::FileAnalysisSnapshot;
 use verter_session_query::analysis::template::{
-    TemplateAnalysisSnapshot, TemplateDeclarationKind, TemplateIdentifierAccess,
+    TemplateDeclarationKind, TemplateIdentifierAccess, TemplateIdentifierDeclaration,
     TemplateIdentifierReference,
 };
 use verter_session_query::analysis::types::{AnalyzedBindingKind, LocalDeclarationKind};
@@ -16,7 +17,8 @@ use crate::model::{
     ScriptBinding, TemplateBinding, TemplateBindingKind, TemplateReference,
 };
 use crate::session::{byte_range, Session};
-use crate::surface::file_name;
+use crate::surface::{file_name, svelte_syntax};
+use crate::template::Template;
 
 /// The names the script makes visible to the template.
 pub(crate) struct Scope {
@@ -26,6 +28,7 @@ pub(crate) struct Scope {
     setup: HashSet<String>,
     /// The names, in PascalCase, a tag may call this component by.
     own_names: Vec<String>,
+    svelte: bool,
 }
 
 impl Scope {
@@ -35,10 +38,14 @@ impl Scope {
         blocks: &[Block],
         surface: &ComponentSurface,
     ) -> Self {
+        if session.svelte {
+            return Self::of_svelte(session, facts, surface);
+        }
         let mut scope = Self {
             values: HashMap::new(),
             types: HashMap::new(),
             setup: HashSet::new(),
+            svelte: false,
             own_names: surface
                 .name
                 .iter()
@@ -86,19 +93,41 @@ impl Scope {
         scope
     }
 
+    /// Svelte's markup sees every top-level name of both scripts, and a tag
+    /// spells the name exactly.
+    fn of_svelte(
+        session: &Session,
+        facts: &FileAnalysisSnapshot,
+        surface: &ComponentSurface,
+    ) -> Self {
+        let mut scope = Self {
+            values: HashMap::new(),
+            types: HashMap::new(),
+            setup: HashSet::new(),
+            own_names: Vec::new(),
+            svelte: true,
+        };
+        scope.add_module(session, facts);
+        let script = session
+            .host
+            .resolve_svelte_script_facts(&session.paths.file);
+        for name in svelte_syntax(&script)
+            .iter()
+            .flat_map(|syntax| syntax.implicit_declarations.iter())
+        {
+            let declaration = session.own_location(name.name_span);
+            scope.add_value(&name.name, BindingKind::Let, Some(declaration));
+        }
+        for parameter in &surface.generics {
+            scope.add_type(&parameter.name, Some(parameter.declaration.clone()));
+        }
+        scope
+    }
+
     fn add_module(&mut self, session: &Session, facts: &FileAnalysisSnapshot) {
         for binding in &facts.bindings {
-            let kind = match binding.kind {
-                AnalyzedBindingKind::Const => BindingKind::Const,
-                AnalyzedBindingKind::Let => BindingKind::Let,
-                AnalyzedBindingKind::Var => BindingKind::Var,
-                AnalyzedBindingKind::Function | AnalyzedBindingKind::AsyncFunction => {
-                    BindingKind::Function
-                }
-                AnalyzedBindingKind::Class => BindingKind::Class,
-            };
             let declaration = session.own_location(binding.span);
-            self.add_value(&binding.name, kind, Some(declaration));
+            self.add_value(&binding.name, binding_kind(binding.kind), Some(declaration));
         }
         for import in &facts.imports {
             for binding in &import.bindings {
@@ -110,8 +139,12 @@ impl Scope {
                 }
             }
         }
-        // What is neither a runtime binding nor an import: types and enums.
         let script = session.host.scheduler_script_analysis(&session.paths.file);
+        for binding in script.iter().flat_map(|script| &script.exported_bindings) {
+            let declaration = session.own_location(binding.span);
+            self.add_value(&binding.name, binding_kind(binding.kind), Some(declaration));
+        }
+        // What is neither a runtime binding nor an import: types and enums.
         for entry in script.iter().flat_map(|script| &script.declaration_entries) {
             let declaration = Some(session.own_location(entry.name_span));
             match entry.kind {
@@ -150,17 +183,14 @@ impl Scope {
 
     fn target(&self, reference: &TemplateIdentifierReference) -> ReferenceTarget {
         if let Some(declaration) = &reference.declaration {
-            return ReferenceTarget::Template(TemplateBinding {
-                kind: match declaration.kind {
-                    TemplateDeclarationKind::ForAlias => TemplateBindingKind::ForAlias,
-                    TemplateDeclarationKind::SlotParameter => TemplateBindingKind::SlotProp,
-                    TemplateDeclarationKind::ExpressionLocal => TemplateBindingKind::Local,
-                },
-                declaration: byte_range(declaration.span),
-            });
+            return ReferenceTarget::Template(template_binding(declaration));
         }
         let name = reference.name.as_str();
-        let value = self.values.get(name);
+        let value = self.values.get(name).or_else(|| {
+            // `$count` is the value of the store `count`.
+            let store = name.strip_prefix('$').filter(|_| self.svelte)?;
+            self.values.get(store)
+        });
         let binding = if reference.access == TemplateIdentifierAccess::Type {
             self.types.get(name).or(value)
         } else {
@@ -168,7 +198,8 @@ impl Scope {
         };
         match binding {
             Some(binding) => ReferenceTarget::Script(binding.clone()),
-            None if is_builtin(name) => ReferenceTarget::Builtin,
+            None if self.svelte && is_svelte_builtin(name) => ReferenceTarget::Builtin,
+            None if !self.svelte && is_builtin(name) => ReferenceTarget::Builtin,
             None => ReferenceTarget::Unresolved,
         }
     }
@@ -181,6 +212,9 @@ impl Scope {
     /// The script binding a component tag names. A tag may spell the
     /// binding's name in kebab-case or camelCase.
     pub(crate) fn component(&self, tag: &str) -> Option<&ScriptBinding> {
+        if self.svelte {
+            return self.values.get(tag);
+        }
         spellings(tag)
             .iter()
             .find(|name| self.setup.contains(*name))
@@ -222,12 +256,94 @@ fn is_builtin(name: &str) -> bool {
         )
 }
 
-pub(crate) fn references(
-    template: &TemplateAnalysisSnapshot,
-    scope: &Scope,
-) -> Vec<TemplateReference> {
+/// The runes, the legacy component members, and what every module in a browser
+/// sees. A name declared nowhere and missing here is unresolved, so the list
+/// holds the globals markup commonly reads.
+fn is_svelte_builtin(name: &str) -> bool {
+    is_global(name.as_bytes())
+        || is_keyword(name.as_bytes())
+        || RUNE_ROOT_NAMES.contains(&name)
+        || matches!(
+            name,
+            "$$props" | "$$restProps" | "$$slots" | "arguments" | "globalThis"
+        )
+        || BROWSER_GLOBALS.contains(&name)
+}
+
+const BROWSER_GLOBALS: &[&str] = &[
+    "AbortController",
+    "AbortSignal",
+    "Blob",
+    "CustomEvent",
+    "DOMParser",
+    "Document",
+    "Element",
+    "Event",
+    "File",
+    "FileReader",
+    "FormData",
+    "HTMLElement",
+    "Headers",
+    "IntersectionObserver",
+    "KeyboardEvent",
+    "MouseEvent",
+    "MutationObserver",
+    "Node",
+    "Request",
+    "ResizeObserver",
+    "Response",
+    "TextDecoder",
+    "TextEncoder",
+    "URL",
+    "URLSearchParams",
+    "WebSocket",
+    "Window",
+    "alert",
+    "atob",
+    "btoa",
+    "cancelAnimationFrame",
+    "clearInterval",
+    "clearTimeout",
+    "confirm",
+    "crypto",
+    "customElements",
+    "document",
+    "fetch",
+    "getComputedStyle",
+    "getSelection",
+    "history",
+    "localStorage",
+    "location",
+    "matchMedia",
+    "navigator",
+    "performance",
+    "prompt",
+    "queueMicrotask",
+    "requestAnimationFrame",
+    "screen",
+    "sessionStorage",
+    "setInterval",
+    "setTimeout",
+    "structuredClone",
+    "window",
+];
+
+/// A name the template declares, as callers see it.
+pub(crate) fn template_binding(declaration: &TemplateIdentifierDeclaration) -> TemplateBinding {
+    TemplateBinding {
+        kind: match declaration.kind {
+            TemplateDeclarationKind::ForAlias => TemplateBindingKind::ForAlias,
+            TemplateDeclarationKind::SlotParameter => TemplateBindingKind::SlotProp,
+            TemplateDeclarationKind::Markup => TemplateBindingKind::Markup,
+            TemplateDeclarationKind::ExpressionLocal => TemplateBindingKind::Local,
+        },
+        declaration: byte_range(declaration.span),
+    }
+}
+
+pub(crate) fn references(template: &Template, scope: &Scope) -> Vec<TemplateReference> {
     template
-        .identifier_references
+        .references()
         .iter()
         .map(|reference| TemplateReference {
             name: reference.name.clone(),
@@ -241,4 +357,14 @@ pub(crate) fn references(
             target: scope.target(reference),
         })
         .collect()
+}
+
+fn binding_kind(kind: AnalyzedBindingKind) -> BindingKind {
+    match kind {
+        AnalyzedBindingKind::Const => BindingKind::Const,
+        AnalyzedBindingKind::Let => BindingKind::Let,
+        AnalyzedBindingKind::Var => BindingKind::Var,
+        AnalyzedBindingKind::Function | AnalyzedBindingKind::AsyncFunction => BindingKind::Function,
+        AnalyzedBindingKind::Class => BindingKind::Class,
+    }
 }

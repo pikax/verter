@@ -9,22 +9,26 @@
 //! declaration belongs to the component instance or is a global; deciding
 //! which needs the script facts and is the reader's step.
 //!
-//! The walk reads the retained expression syntax trees, so no text is
-//! searched and no expression is parsed again.
+//! For a Vue template the walk reads the retained expression syntax trees,
+//! so no text is searched and no expression is parsed again. A carrier that
+//! retains only the spans of its expressions reads each one through
+//! [`IdentifierInventory::expression_at`] and its siblings, which parse the
+//! span once and share everything after that.
 
 use std::rc::Rc;
 
+use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    AssignmentTargetPropertyIdentifier, BindingIdentifier, CallExpression, Class, ClassType,
-    Expression, Function, FunctionType, IdentifierReference, NewExpression, SimpleAssignmentTarget,
-    TSTypeAnnotation, TSTypeName, TaggedTemplateExpression, VariableDeclaration,
-    VariableDeclarationKind,
+    AssignmentTargetPropertyIdentifier, BindingIdentifier, BindingPattern, CallExpression, Class,
+    ClassType, Expression, FormalParameters, Function, FunctionType, IdentifierReference,
+    NewExpression, SimpleAssignmentTarget, Statement, TSTypeAnnotation, TSTypeName,
+    TaggedTemplateExpression, VariableDeclaration, VariableDeclarationKind,
 };
 use oxc_ast_visit::{walk, Visit};
-use oxc_span::GetSpan;
+use oxc_span::{GetSpan, SourceType};
 use oxc_syntax::scope::{ScopeFlags, ScopeId};
 use rustc_hash::{FxHashMap, FxHashSet};
-use verter_parser::oxc_parse::{leased_program_walk, leased_span_walk, StackUnavailable};
+use verter_parser::oxc_parse::{leased_program_walk, leased_span_walk, Parser, StackUnavailable};
 
 use crate::ast::types::ElementNode;
 use crate::common::Span;
@@ -47,10 +51,13 @@ pub enum RawIdentifierAccess {
 /// What kind of scope declares a template identifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RawTemplateDeclarationKind {
-    /// An alias of a `v-for`.
+    /// An alias of a `v-for` or an `{#each}`.
     ForAlias,
-    /// A parameter of a `v-slot`.
+    /// A parameter of a `v-slot`, a `{#snippet}` or a `let:` directive.
     SlotParameter,
+    /// A value the markup names itself: a `{@const}` or `{const}` tag, the
+    /// name of a `{#snippet}`, or what an `{#await}` came to.
+    Markup,
     /// A parameter, variable, function or type parameter declared inside the
     /// expression.
     ExpressionLocal,
@@ -79,7 +86,7 @@ pub struct RawIdentifierReference {
 
 /// The names one element declares for the scopes below it.
 #[derive(Debug)]
-pub(super) struct TemplateScope {
+pub(crate) struct TemplateScope {
     parent: Option<Rc<TemplateScope>>,
     kind: RawTemplateDeclarationKind,
     names: Vec<(String, Span)>,
@@ -94,20 +101,33 @@ impl TemplateScope {
         locals: &[Span],
         source: &str,
     ) -> Option<Rc<Self>> {
-        if locals.is_empty() {
+        let names = locals
+            .iter()
+            .map(|span| (span.slice(source).to_string(), *span))
+            .collect();
+        Self::declaring(parent, kind, names)
+    }
+
+    /// `parent` extended by `names`; `parent` itself when there are none.
+    pub(crate) fn declaring(
+        parent: Option<Rc<Self>>,
+        kind: RawTemplateDeclarationKind,
+        names: Vec<(String, Span)>,
+    ) -> Option<Rc<Self>> {
+        if names.is_empty() {
             return parent;
         }
         Some(Rc::new(Self {
             parent,
             kind,
-            names: locals
-                .iter()
-                .map(|span| (span.slice(source).to_string(), *span))
-                .collect(),
+            names,
         }))
     }
 
-    fn declaration_of(mut scope: Option<&Self>, name: &str) -> Option<RawTemplateDeclaration> {
+    pub(crate) fn declaration_of(
+        mut scope: Option<&Self>,
+        name: &str,
+    ) -> Option<RawTemplateDeclaration> {
         while let Some(current) = scope {
             if let Some((_, span)) = current.names.iter().find(|(local, _)| local == name) {
                 return Some(RawTemplateDeclaration {
@@ -121,29 +141,46 @@ impl TemplateScope {
     }
 }
 
+/// What an [`IdentifierInventory`] collected.
+pub(crate) struct FoundIdentifiers {
+    /// In source order.
+    pub(crate) references: Vec<RawIdentifierReference>,
+    /// The spans that did not parse, in source order.
+    pub(crate) unread: Vec<Span>,
+    /// Some expression, parsed or not, was left out of the references.
+    pub(crate) incomplete: bool,
+}
+
 /// Collects the identifier references of one template.
-pub(super) struct IdentifierInventory<'s> {
+pub(crate) struct IdentifierInventory<'s> {
     source: &'s str,
     references: Vec<RawIdentifierReference>,
+    unread: Vec<Span>,
     /// An expression could not be walked, so names are missing.
     incomplete: bool,
 }
 
 impl<'s> IdentifierInventory<'s> {
-    pub(super) fn new(source: &'s str) -> Self {
+    pub(crate) fn new(source: &'s str) -> Self {
         Self {
             source,
             references: Vec::new(),
+            unread: Vec::new(),
             incomplete: false,
         }
     }
 
-    /// The references in source order, and whether any expression was left
-    /// out of them.
-    pub(super) fn finish(mut self) -> (Vec<RawIdentifierReference>, bool) {
+    pub(crate) fn finish(mut self) -> FoundIdentifiers {
         self.references
             .sort_by_key(|reference| (reference.span.start, reference.span.end));
-        (self.references, self.incomplete)
+        // A pattern is read for the names it declares and those it refers to.
+        self.unread.sort_by_key(|span| (span.start, span.end));
+        self.unread.dedup();
+        FoundIdentifiers {
+            references: self.references,
+            incomplete: self.incomplete || !self.unread.is_empty(),
+            unread: self.unread,
+        }
     }
 
     pub(super) fn interpolation(
@@ -307,6 +344,169 @@ impl<'s> IdentifierInventory<'s> {
         self.record(walked, visitor, scope);
     }
 
+    /// Read the expression written at `span`.
+    ///
+    /// `writes_root`: the markup assigns the expression, so an identifier
+    /// standing alone is written (`bind:value={name}`). In `form.name` the
+    /// member is written and `form` read.
+    pub(crate) fn expression_at(
+        &mut self,
+        span: Span,
+        scope: Option<&TemplateScope>,
+        writes_root: bool,
+    ) {
+        let written = span.slice(self.source);
+        let text = written.trim();
+        if text.is_empty() {
+            return;
+        }
+        let offset = span.start + (written.len() - written.trim_start().len()) as u32;
+        let allocator = Allocator::default();
+        let Ok(expression) = Parser::new(&allocator, text, SourceType::ts()).parse_expression()
+        else {
+            self.unread.push(span);
+            return;
+        };
+        let mut visitor = ReferenceVisitor::new(offset, offset);
+        if writes_root {
+            visitor.mark(&expression, RawIdentifierAccess::Write);
+        }
+        let region = oxc_span::Span::new(offset, offset + text.len() as u32);
+        let walked = leased_span_walk(self.source, region, || {
+            visitor.visit_expression(&expression);
+        });
+        self.record(walked, visitor, scope);
+    }
+
+    /// The names the binding patterns at `span` declare: one pattern, or a
+    /// parameter list written without its parentheses.
+    pub(crate) fn names_of_patterns(&mut self, span: Span) -> Vec<(String, Span)> {
+        self.with_patterns(span, |_, params, offset| {
+            let mut names = Vec::new();
+            for param in &params.items {
+                push_names(&param.pattern, offset, &mut names);
+            }
+            if let Some(rest) = &params.rest {
+                push_names(&rest.rest.argument, offset, &mut names);
+            }
+            names
+        })
+        .unwrap_or_default()
+    }
+
+    /// Read what the binding patterns at `span` refer to: defaults, computed
+    /// keys and types.
+    pub(crate) fn references_of_patterns(&mut self, span: Span, scope: Option<&TemplateScope>) {
+        self.with_patterns(span, |inventory, params, offset| {
+            let mut visitor = ReferenceVisitor::new(offset, offset);
+            visitor.root_declares = false;
+            let walked = leased_span_walk(inventory.source, oxc_region(span), || {
+                visitor.visit_formal_parameters(params);
+            });
+            inventory.record(walked, visitor, scope);
+        });
+    }
+
+    /// The names the declarators at `span` declare (`x = 1` of
+    /// `{@const x = 1}`).
+    pub(crate) fn names_of_declarators(&mut self, span: Span) -> Vec<(String, Span)> {
+        self.with_declarators(span, |_, declaration, offset| {
+            let mut names = Vec::new();
+            for declarator in &declaration.declarations {
+                push_names(&declarator.id, offset, &mut names);
+            }
+            names
+        })
+        .unwrap_or_default()
+    }
+
+    /// Read what the declarators at `span` refer to.
+    pub(crate) fn references_of_declarators(&mut self, span: Span, scope: Option<&TemplateScope>) {
+        self.with_declarators(span, |inventory, declaration, offset| {
+            let mut visitor = ReferenceVisitor::new(offset, offset);
+            visitor.root_declares = false;
+            let walked = leased_span_walk(inventory.source, oxc_region(span), || {
+                visitor.visit_variable_declaration(declaration);
+            });
+            inventory.record(walked, visitor, scope);
+        });
+    }
+
+    /// Record a name the markup spells outside every expression, as the
+    /// shorthand `{title}` and the action of `use:tooltip`.
+    pub(crate) fn name_at(
+        &mut self,
+        span: Span,
+        access: RawIdentifierAccess,
+        scope: Option<&TemplateScope>,
+    ) {
+        let name = span.slice(self.source);
+        if name.is_empty() {
+            return;
+        }
+        self.references.push(RawIdentifierReference {
+            declaration: TemplateScope::declaration_of(scope, name),
+            name: name.to_string(),
+            span,
+            access,
+        });
+    }
+
+    /// Run `read` on the patterns at `span`, parsed as a parameter list, with
+    /// the offset that makes their spans file-absolute.
+    fn with_patterns<R>(
+        &mut self,
+        span: Span,
+        read: impl FnOnce(&mut Self, &FormalParameters<'_>, u32) -> R,
+    ) -> Option<R> {
+        const OPEN: &str = "(";
+        let written = span.slice(self.source);
+        if written.trim().is_empty() {
+            return None;
+        }
+        let allocator = Allocator::default();
+        let text = format!("{OPEN}{written}\n)=>{{}}");
+        let parsed = Parser::new(&allocator, &text, SourceType::ts()).parse_expression();
+        match (parsed, span.start.checked_sub(OPEN.len() as u32)) {
+            (Ok(Expression::ArrowFunctionExpression(arrow)), Some(offset)) => {
+                Some(read(self, &arrow.params, offset))
+            }
+            _ => {
+                self.unread.push(span);
+                None
+            }
+        }
+    }
+
+    /// The same for the declarators of a `let`.
+    fn with_declarators<R>(
+        &mut self,
+        span: Span,
+        read: impl FnOnce(&mut Self, &VariableDeclaration<'_>, u32) -> R,
+    ) -> Option<R> {
+        const OPEN: &str = "let ";
+        let written = span.slice(self.source);
+        if written.trim().is_empty() {
+            return None;
+        }
+        let allocator = Allocator::default();
+        let text = format!("{OPEN}{written}\n;");
+        let parsed = Parser::new(&allocator, &text, SourceType::ts()).parse();
+        match (
+            parsed.diagnostics.is_empty(),
+            parsed.program.body.first(),
+            span.start.checked_sub(OPEN.len() as u32),
+        ) {
+            (true, Some(Statement::VariableDeclaration(declaration)), Some(offset)) => {
+                Some(read(self, declaration, offset))
+            }
+            _ => {
+                self.unread.push(span);
+                None
+            }
+        }
+    }
+
     /// Keep what a walk found.
     fn record(
         &mut self,
@@ -321,6 +521,18 @@ impl<'s> IdentifierInventory<'s> {
         }
         visitor.resolve_into(scope, &mut self.references);
     }
+}
+
+fn oxc_region(span: Span) -> oxc_span::Span {
+    oxc_span::Span::new(span.start, span.end)
+}
+
+/// Add every name `pattern` declares, `offset` making its span file-absolute.
+fn push_names(pattern: &BindingPattern<'_>, offset: u32, names: &mut Vec<(String, Span)>) {
+    names.extend(pattern.get_binding_identifiers().into_iter().map(|name| {
+        let span = Span::new(name.span.start + offset, name.span.end + offset);
+        (name.name.to_string(), span)
+    }));
 }
 
 /// A lexical scope inside one expression.

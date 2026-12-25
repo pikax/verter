@@ -21,21 +21,51 @@ pub(crate) fn blocks(session: &Session) -> Vec<ParsedBlock> {
     };
     let inventory = structure.inventory();
     let source = &*session.source;
-    inventory
-        .blocks()
-        .iter()
-        .filter_map(|block| match block {
+    let mut blocks = Vec::new();
+    let mut markup: Option<ByteRange> = None;
+    for block in inventory.blocks() {
+        match block {
             CarrierBlock::Section { role, syntax, .. } => {
-                Some(section(inventory, source, role, syntax))
+                blocks.extend(markup.take().and_then(|run| markup_block(source, run)));
+                blocks.push(section(inventory, source, session.svelte, role, syntax));
             }
-            CarrierBlock::MarkupRoot { .. } => None,
-        })
-        .collect()
+            CarrierBlock::MarkupRoot { node, .. } => {
+                let node = &inventory.markup().nodes()[node.0 as usize];
+                let node = range(node.kind.full_span());
+                let start = markup.map_or(node.start, |run| run.start);
+                markup = Some(ByteRange::new(start, node.end));
+            }
+        }
+    }
+    blocks.extend(markup.and_then(|run| markup_block(source, run)));
+    blocks
+}
+
+/// The stretch of markup at `run`, unless it is only space.
+fn markup_block(source: &str, run: ByteRange) -> Option<ParsedBlock> {
+    let text = run.slice(source);
+    let kept = text.trim();
+    if kept.is_empty() {
+        return None;
+    }
+    let start = run.start + (text.len() - text.trim_start().len());
+    let range = ByteRange::new(start, start + kept.len());
+    Some(ParsedBlock {
+        block: Block {
+            kind: BlockKind::Markup,
+            name: String::new(),
+            attributes: Vec::new(),
+            range,
+            content_range: range,
+        },
+        external: false,
+    })
 }
 
 fn section(
     inventory: &CarrierBlockInventory,
     source: &str,
+    svelte: bool,
     role: &SectionRole,
     syntax: &TaggedSyntax,
 ) -> ParsedBlock {
@@ -46,6 +76,11 @@ fn section(
                 role: ScriptRole::Setup,
                 ..
             } => BlockKind::ScriptSetup,
+            SectionRole::Script {
+                role: ScriptRole::Module,
+                ..
+            } if svelte => BlockKind::ScriptModule,
+            // In Vue the module script is the one without `setup`.
             SectionRole::Script { .. } => BlockKind::Script,
             SectionRole::Style { .. } => BlockKind::Style,
             SectionRole::Custom { .. } => BlockKind::Custom,
@@ -77,7 +112,7 @@ fn attribute(
         ..
     } = authored
     else {
-        // Vue has no directives, spreads or attachments on a block's own tag.
+        // A block's own tag takes no directives, spreads or attachments.
         return None;
     };
     let name_range = range(*name_span);

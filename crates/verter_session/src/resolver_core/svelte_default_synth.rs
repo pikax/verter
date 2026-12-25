@@ -166,7 +166,7 @@ fn props_instance_fact(candidates: &SvelteScriptCandidates) -> FactOrLocator {
             .map(|p| SynthesizedLeafMember {
                 name: p.name.clone(),
                 // `optional`: a prop with a default value is optional.
-                optional: p.has_default,
+                optional: p.default_value.is_some(),
                 ty: LeafTypeFact::Primitive(PrimitiveName::Any),
             })
             .collect();
@@ -364,12 +364,12 @@ mod tests {
                 SvelteLegacyProp {
                     name: "name".to_string(),
                     name_span: verter_span::Span::new(0, 4),
-                    has_default: false,
+                    default_value: None,
                 },
                 SvelteLegacyProp {
                     name: "count".to_string(),
                     name_span: verter_span::Span::new(5, 10),
-                    has_default: true,
+                    default_value: Some("0".to_string()),
                 },
             ],
             ..Default::default()

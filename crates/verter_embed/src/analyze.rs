@@ -2,9 +2,6 @@ use std::sync::Arc;
 
 use verter_compiler::RecoveredSyntaxDiagnostic;
 use verter_session::HostSeverity;
-use verter_session_query::analysis::template::{
-    TemplateAnalysisSnapshot, TemplateDiagnosticSeverity,
-};
 
 use crate::blocks::{blocks, ParsedBlock};
 use crate::input::{AnalyzeError, ComponentInput, FileAccess};
@@ -14,6 +11,7 @@ use crate::model::{
 use crate::references::{references, Scope};
 use crate::session::{byte_range, Session};
 use crate::surface::surface;
+use crate::template::Template;
 use crate::usages::usages;
 
 /// Analyse one component.
@@ -32,7 +30,7 @@ pub fn analyze(
 ) -> Result<ComponentAnalysis, AnalyzeError> {
     let session = Session::open(input, Arc::new(files))?;
     let facts = session.facts()?;
-    let own_template = session.host.own_template_analysis(&session.paths.file);
+    let own_template = Template::read(&session);
     let template = own_template.as_ref();
     let script_errors = session.host.script_syntax_errors(&session.paths.file);
 
@@ -63,19 +61,16 @@ pub fn analyze(
     })
 }
 
-fn template_status(
-    blocks: &[Block],
-    template: Option<&TemplateAnalysisSnapshot>,
-) -> TemplateStatus {
+fn template_status(blocks: &[Block], template: Option<&Template>) -> TemplateStatus {
     let Some(block) = blocks
         .iter()
-        .find(|block| block.kind == BlockKind::Template)
+        .find(|block| matches!(block.kind, BlockKind::Template | BlockKind::Markup))
     else {
         return TemplateStatus::Absent;
     };
     match template {
         Some(_) if block.attribute("src").is_some() => TemplateStatus::Unavailable,
-        Some(template) if template.has_expression_errors => TemplateStatus::Partial,
+        Some(template) if !template.is_complete() => TemplateStatus::Partial,
         Some(_) => TemplateStatus::Complete,
         None => TemplateStatus::Unavailable,
     }
@@ -84,7 +79,7 @@ fn template_status(
 fn diagnostics(
     session: &Session,
     script_errors: &[RecoveredSyntaxDiagnostic],
-    template: Option<&TemplateAnalysisSnapshot>,
+    template: Option<&Template>,
 ) -> Vec<Diagnostic> {
     let parsing = session
         .parse_diagnostics
@@ -107,17 +102,7 @@ fn diagnostics(
     });
     let expressions = template
         .into_iter()
-        .flat_map(|template| &template.expression_diagnostics)
-        .map(|diagnostic| Diagnostic {
-            severity: match diagnostic.severity {
-                TemplateDiagnosticSeverity::Error => Severity::Error,
-                TemplateDiagnosticSeverity::Warning => Severity::Warning,
-                TemplateDiagnosticSeverity::Info => Severity::Info,
-            },
-            code: diagnostic.code.to_string(),
-            message: diagnostic.message.to_string(),
-            range: byte_range(diagnostic.span),
-        });
+        .flat_map(|template| template.diagnostics(&session.source));
     let mut all: Vec<Diagnostic> = parsing.chain(scripts).chain(expressions).collect();
     all.sort_by(|a, b| {
         (a.range, a.severity, &a.code, &a.message).cmp(&(b.range, b.severity, &b.code, &b.message))

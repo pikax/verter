@@ -5,7 +5,6 @@ use oxc_span::{GetSpan, SourceType};
 use verter_parser::oxc_parse::Parser;
 use verter_session_query::analysis::types::AnalysisFlags;
 use verter_session_query::analysis::types::AnalyzedBinding;
-use verter_session_query::analysis::types::AnalyzedBindingKind;
 use verter_session_query::analysis::types::AnalyzedExportedFunction;
 use verter_session_query::analysis::types::AnalyzedImport;
 use verter_session_query::analysis::types::AnalyzedMacro;
@@ -40,6 +39,7 @@ use verter_session_query::analysis::types::StoreUsage;
 use verter_session_query::analysis::types::VueApiCallSite;
 use verter_session_query::analysis::types::VueApiCallbackParam;
 use verter_session_query::analysis::types::VueApiClassification;
+use verter_session_query::analysis::types::{AnalyzedBindingKind, ExportedBinding};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use verter_span::Span;
@@ -566,14 +566,7 @@ fn build_script_analysis_inner(
             }
 
             Statement::VariableDeclaration(var_decl) => {
-                let kind = match var_decl.kind {
-                    VariableDeclarationKind::Const => AnalyzedBindingKind::Const,
-                    VariableDeclarationKind::Let => AnalyzedBindingKind::Let,
-                    VariableDeclarationKind::Var => AnalyzedBindingKind::Var,
-                    VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing => {
-                        AnalyzedBindingKind::Const
-                    }
-                };
+                let kind = variable_binding_kind(var_decl.kind);
 
                 for decl in &var_decl.declarations {
                     if let (BindingPattern::BindingIdentifier(id), Some(init)) =
@@ -827,6 +820,7 @@ fn build_script_analysis_inner(
 
     let nested_macro_calls = collect_nested_macro_calls(program, 0);
     let declaration_entries = collect_declaration_entries(content, program, owners);
+    let exported_bindings = collect_exported_bindings(program);
 
     // Script-side usage facts for macro-declared members (unused-declaration
     // diagnostics). One extra typed pass, only for files that use Vue macros.
@@ -881,6 +875,7 @@ fn build_script_analysis_inner(
         store_definitions,
         is_typescript: source_type.is_typescript(),
         declaration_entries,
+        exported_bindings,
         // Filled by the session-side style cross-reference
         // (`mark_bindings_used_in_style`) when style blocks are analyzed.
         style_vbind_roots: Vec::new(),
@@ -3184,6 +3179,65 @@ fn collect_declaration_entries(
     }
 
     entries
+}
+
+/// The values the top-level `export <declaration>` statements bind, in source
+/// order.
+fn collect_exported_bindings(program: &Program<'_>) -> Vec<ExportedBinding> {
+    let mut exported = Vec::new();
+    for statement in &program.body {
+        let Statement::ExportDeclaration(export) = statement else {
+            continue;
+        };
+        let (id, kind) = match &export.declaration {
+            Declaration::VariableDeclaration(declaration) => {
+                let kind = variable_binding_kind(declaration.kind);
+                let mut bindings = Vec::new();
+                for declarator in &declaration.declarations {
+                    extract_destructured_binding_leaves(
+                        &declarator.id,
+                        kind,
+                        false,
+                        ReactivityKind::None,
+                        &None,
+                        &mut bindings,
+                    );
+                }
+                exported.extend(bindings.into_iter().map(|binding| ExportedBinding {
+                    name: binding.name,
+                    kind: binding.kind,
+                    span: binding.span,
+                }));
+                continue;
+            }
+            Declaration::FunctionDeclaration(function) => (
+                &function.id,
+                if function.r#async {
+                    AnalyzedBindingKind::AsyncFunction
+                } else {
+                    AnalyzedBindingKind::Function
+                },
+            ),
+            Declaration::ClassDeclaration(class) => (&class.id, AnalyzedBindingKind::Class),
+            _ => continue,
+        };
+        exported.extend(id.iter().map(|id| ExportedBinding {
+            name: id.name.to_string(),
+            kind,
+            span: Span::new(id.span.start, id.span.end),
+        }));
+    }
+    exported
+}
+
+fn variable_binding_kind(kind: VariableDeclarationKind) -> AnalyzedBindingKind {
+    match kind {
+        VariableDeclarationKind::Let => AnalyzedBindingKind::Let,
+        VariableDeclarationKind::Var => AnalyzedBindingKind::Var,
+        VariableDeclarationKind::Const
+        | VariableDeclarationKind::Using
+        | VariableDeclarationKind::AwaitUsing => AnalyzedBindingKind::Const,
+    }
 }
 
 fn hash_owned_declaration(owner: verter_type_expr::TopLevelOwnerId, body: &str) -> Hash16 {

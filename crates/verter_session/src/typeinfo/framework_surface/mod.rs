@@ -38,6 +38,7 @@ pub use results::{
     NormalizedSurfaces, OptionsSurface, PropsSurface, ResolvedEmitOccurrence, ResolvedMacroPayload,
     ResolvedOutcome,
 };
+pub use svelte_exec::SvelteDeclaredSurfaces;
 
 /// One framework's plan/normalize adapter.
 ///

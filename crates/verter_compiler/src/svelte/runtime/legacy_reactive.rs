@@ -33,11 +33,12 @@ use oxc_ast::ast::{
 };
 use oxc_ast_visit::{walk, Visit};
 use rustc_hash::{FxHashMap, FxHashSet};
+use verter_parser::svelte_reactivity::reactive_assignment_names;
 
 use super::expr::{
     arrow_scope_names, block_scope_names, collect_pattern_names, for_left_names,
-    function_scope_names, peel_parens, reparse_module, BindingInfo, BindingRuntimeKind,
-    BindingTable, ScopeGraph, ScopeId, ShadowStack,
+    function_scope_names, reparse_module, BindingInfo, BindingRuntimeKind, BindingTable,
+    ScopeGraph, ScopeId, ShadowStack,
 };
 
 /// Declare the IMPLICIT `$:` assignment-target bindings at the instance root
@@ -66,25 +67,8 @@ pub(super) fn declare_reactive_assignment_targets(
     };
     let mut synthesized = Vec::new();
     for stmt in &program.body {
-        let Statement::LabeledStatement(labeled) = stmt else {
-            continue;
-        };
-        if labeled.label.name != "$" {
-            continue;
-        }
-        let Statement::ExpressionStatement(expr_stmt) = &labeled.body else {
-            continue;
-        };
-        // A parenthesized assignment (`$: (y = x + 1)`) is the same implicit
-        // declaration — standard JS paren transparency (official's acorn AST
-        // carries no paren nodes, so its scope pass sees the assignment
-        // directly).
-        let Expression::AssignmentExpression(assign) = peel_parens(&expr_stmt.expression) else {
-            continue;
-        };
-        let mut names = Vec::new();
-        collect_bound_target_names(&assign.left, &mut names);
-        for name in names {
+        for identifier in reactive_assignment_names(stmt) {
+            let name = identifier.name.to_string();
             if name.starts_with('$') {
                 continue;
             }
@@ -102,64 +86,6 @@ pub(super) fn declare_reactive_assignment_targets(
         }
     }
     synthesized
-}
-
-/// Collect the BOUND identifier names of an assignment target — the official
-/// target-pattern identifier extraction: a bare identifier binds itself; an
-/// object/array pattern binds its nested identifier elements (a default binds
-/// its LEFT, a rest binds its inner target); a MEMBER target binds nothing.
-fn collect_bound_target_names(target: &AssignmentTarget<'_>, out: &mut Vec<String>) {
-    match target {
-        AssignmentTarget::AssignmentTargetIdentifier(id) => out.push(id.name.to_string()),
-        AssignmentTarget::ObjectAssignmentTarget(obj) => collect_object_target_names(obj, out),
-        AssignmentTarget::ArrayAssignmentTarget(arr) => collect_array_target_names(arr, out),
-        // A member (or TS-wrapped) target binds no name.
-        _ => {}
-    }
-}
-
-/// The object-pattern half of [`collect_bound_target_names`].
-fn collect_object_target_names(obj: &ObjectAssignmentTarget<'_>, out: &mut Vec<String>) {
-    for prop in &obj.properties {
-        match prop {
-            AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(p) => {
-                out.push(p.binding.name.to_string());
-            }
-            AssignmentTargetProperty::AssignmentTargetPropertyProperty(p) => {
-                collect_maybe_default_target_names(&p.binding, out);
-            }
-        }
-    }
-    if let Some(rest) = &obj.rest {
-        collect_bound_target_names(&rest.target, out);
-    }
-}
-
-/// The array-pattern half of [`collect_bound_target_names`].
-fn collect_array_target_names(arr: &ArrayAssignmentTarget<'_>, out: &mut Vec<String>) {
-    for element in arr.elements.iter().flatten() {
-        collect_maybe_default_target_names(element, out);
-    }
-    if let Some(rest) = &arr.rest {
-        collect_bound_target_names(&rest.target, out);
-    }
-}
-
-/// A pattern element with an optional default — the default's LEFT binds.
-fn collect_maybe_default_target_names(
-    element: &AssignmentTargetMaybeDefault<'_>,
-    out: &mut Vec<String>,
-) {
-    match element {
-        AssignmentTargetMaybeDefault::AssignmentTargetWithDefault(with_default) => {
-            collect_bound_target_names(&with_default.binding, out);
-        }
-        other => {
-            if let Some(target) = other.as_assignment_target() {
-                collect_bound_target_names(target, out);
-            }
-        }
-    }
 }
 
 /// The typed BODY shape of a `$:` reactive statement — the effect-thunk

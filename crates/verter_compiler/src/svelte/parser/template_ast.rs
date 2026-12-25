@@ -1019,7 +1019,8 @@ pub enum SvelteAttributeKind {
         /// The value span (string body or `{expr}` inner), if present.
         value: Option<SvelteAttributeValue>,
     },
-    /// A spread attribute (`{...rest}`). Carries the inner-expression span.
+    /// A spread attribute (`{...rest}`). Carries what stands between the
+    /// braces, the dots included.
     Spread(Span),
     /// A directive attribute (`bind:`, `class:`, `style:`, `use:`,
     /// `transition:`/`in:`/`out:`, `animate:`, legacy `on:`).
@@ -1047,6 +1048,16 @@ pub enum SvelteAttributeValue {
     Mixed(Span),
 }
 
+impl SvelteAttributeValue {
+    /// The value without its quotes or braces.
+    #[must_use]
+    pub const fn span(&self) -> Span {
+        match self {
+            Self::Text(span) | Self::Expression(span) | Self::Mixed(span) => *span,
+        }
+    }
+}
+
 /// A directive attribute.
 #[derive(Debug, Clone)]
 pub struct SvelteDirective {
@@ -1065,6 +1076,16 @@ pub struct SvelteDirective {
     /// A two-expression function binding `bind:x={get, set}` records the whole
     /// inner span (both expressions); the projector splits it.
     pub value: Option<SvelteAttributeValue>,
+}
+
+impl SvelteDirective {
+    /// Where the local name stands in `attribute`, the one that carries this
+    /// directive.
+    #[must_use]
+    pub fn local_span(&self, attribute: &SvelteAttribute) -> Span {
+        let start = attribute.span.start + self.prefix.len() as u32 + 1;
+        Span::new(start, start + self.local.len() as u32)
+    }
 }
 
 /// The closed family of directive kinds.

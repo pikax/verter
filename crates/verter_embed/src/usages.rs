@@ -1,6 +1,8 @@
 //! The components a template uses, and what each usage passes in.
 
 use verter_compiler::builtin_component;
+use verter_compiler::svelte::template_inventory::{SvelteComponentUsage, SvelteUsageKind};
+use verter_session::SvelteMarkup;
 use verter_session_query::analysis::file_analysis::FileAnalysisSnapshot;
 use verter_session_query::analysis::template::{
     TemplateAnalysisSnapshot, TemplateDirective, TemplateElement, TemplateTextSegment,
@@ -11,16 +13,107 @@ use crate::model::{
     BindingKind, ByteRange, ComponentTarget, ComponentUsage, FilledSlot, UsedDirective, UsedEvent,
     UsedProp,
 };
-use crate::references::{spellings, Scope};
+use crate::references::{spellings, template_binding, Scope};
 use crate::session::{byte_range, Session};
+use crate::template::Template;
 
 pub(crate) fn usages(
+    session: &Session,
+    facts: &FileAnalysisSnapshot,
+    template: &Template,
+    scope: &Scope,
+) -> Vec<ComponentUsage> {
+    let mut usages = match template {
+        Template::Vue(template) => of_vue(session, facts, template, scope),
+        Template::Svelte(markup) => markup
+            .inventory
+            .usages
+            .iter()
+            .map(|usage| of_svelte(session, facts, markup, usage, scope))
+            .collect(),
+    };
+    for usage in &mut usages {
+        usage.props.sort_by_key(|prop| prop.range);
+        usage.events.sort_by_key(|event| event.range);
+        usage.slots.sort_by_key(|slot| slot.range);
+        usage.directives.sort_by_key(|directive| directive.range);
+    }
+    usages.sort_by_key(|usage| usage.range);
+    usages
+}
+
+fn of_svelte(
+    session: &Session,
+    facts: &FileAnalysisSnapshot,
+    markup: &SvelteMarkup,
+    usage: &SvelteComponentUsage,
+    scope: &Scope,
+) -> ComponentUsage {
+    let target = match (markup.declaration_of(usage), usage.kind) {
+        (Some(declaration), _) => ComponentTarget::Template(template_binding(&declaration)),
+        (None, SvelteUsageKind::Dynamic) => ComponentTarget::Dynamic,
+        (None, SvelteUsageKind::SelfReference) => ComponentTarget::SelfReference,
+        (None, SvelteUsageKind::Component) => {
+            bound_target(session, facts, scope, &usage.name).unwrap_or(ComponentTarget::Unresolved)
+        }
+    };
+    ComponentUsage {
+        name: usage.name.clone(),
+        name_range: byte_range(usage.name_span),
+        range: byte_range(usage.span),
+        target,
+        props: usage
+            .props
+            .iter()
+            .map(|prop| UsedProp {
+                name: Some(prop.name.clone()),
+                name_range: byte_range(prop.name_span),
+                range: byte_range(prop.span),
+                value_range: prop.value_span.map(byte_range),
+                bound: prop.bound,
+            })
+            .collect(),
+        events: usage
+            .events
+            .iter()
+            .map(|event| UsedEvent {
+                name: Some(event.name.clone()),
+                name_range: byte_range(event.name_span),
+                range: byte_range(event.span),
+                handler_range: event.handler_span.map(byte_range),
+                modifiers: event.modifiers.clone(),
+            })
+            .collect(),
+        slots: usage
+            .contents
+            .iter()
+            .map(|content| FilledSlot {
+                name: Some(content.name.clone()),
+                range: byte_range(content.span),
+                content_range: byte_range(content.content_span),
+            })
+            .collect(),
+        directives: usage
+            .directives
+            .iter()
+            .map(|directive| UsedDirective {
+                name: directive.name.clone(),
+                argument: directive.argument.clone(),
+                modifiers: directive.modifiers.clone(),
+                range: byte_range(directive.span),
+                value_range: directive.value_span.map(byte_range),
+            })
+            .collect(),
+    }
+}
+
+fn of_vue(
     session: &Session,
     facts: &FileAnalysisSnapshot,
     template: &TemplateAnalysisSnapshot,
     scope: &Scope,
 ) -> Vec<ComponentUsage> {
-    let mut usages: Vec<_> = template
+    template
         .elements
         .iter()
         .enumerate()
@@ -40,9 +133,7 @@ pub(crate) fn usages(
             pass_in(&mut usage, element);
             usage
         })
-        .collect();
-    usages.sort_by_key(|usage| usage.range);
-    usages
+        .collect()
 }
 
 fn target(
@@ -57,27 +148,8 @@ fn target(
     if builtin_component(tag).is_some() {
         return ComponentTarget::Builtin;
     }
-    // `<Form.Input>` reads a member of the binding `Form`.
-    let name = tag.split('.').next().unwrap_or(tag);
-    if let Some(binding) = scope.component(name) {
-        let import = facts
-            .imports
-            .iter()
-            .filter(|_| binding.kind == BindingKind::Import)
-            .find(|import| {
-                import
-                    .bindings
-                    .iter()
-                    .any(|imported| imported.name == binding.name)
-            });
-        return match import {
-            Some(import) => ComponentTarget::Import {
-                binding: binding.clone(),
-                specifier: import.source.clone(),
-                path: resolved_path(session, facts, &import.source),
-            },
-            None => ComponentTarget::Script(binding.clone()),
-        };
+    if let Some(bound) = bound_target(session, facts, scope, tag) {
+        return bound;
     }
     let names = spellings(tag);
     if let Some(registered) = facts.options_api.as_ref().and_then(|options| {
@@ -157,9 +229,6 @@ fn pass_in(usage: &mut ComponentUsage, element: &TemplateElement) {
             }),
         }
     }
-    usage.props.sort_by_key(|prop| prop.range);
-    usage.events.sort_by_key(|event| event.range);
-    usage.directives.sort_by_key(|directive| directive.range);
 }
 
 /// The argument, unless an expression computes it.
@@ -215,7 +284,6 @@ fn filled_slots(
             content_range: byte_range(content),
         });
     }
-    slots.sort_by_key(|slot| slot.range);
     slots
 }
 
@@ -235,4 +303,35 @@ fn filled_by(directive: &TemplateDirective, element: &TemplateElement) -> Filled
         range: byte_range(directive.span),
         content_range: byte_range(Span::new(element.tag_span_end, element.content_end)),
     }
+}
+
+/// What the script binding a tag names refers to; `None` for a tag that names
+/// none.
+fn bound_target(
+    session: &Session,
+    facts: &FileAnalysisSnapshot,
+    scope: &Scope,
+    tag: &str,
+) -> Option<ComponentTarget> {
+    // `<Form.Input>` reads a member of the binding `Form`.
+    let name = tag.split('.').next().unwrap_or(tag);
+    let binding = scope.component(name)?;
+    let import = facts
+        .imports
+        .iter()
+        .filter(|_| binding.kind == BindingKind::Import)
+        .find(|import| {
+            import
+                .bindings
+                .iter()
+                .any(|imported| imported.name == binding.name)
+        });
+    Some(match import {
+        Some(import) => ComponentTarget::Import {
+            binding: binding.clone(),
+            specifier: import.source.clone(),
+            path: resolved_path(session, facts, &import.source),
+        },
+        None => ComponentTarget::Script(binding.clone()),
+    })
 }

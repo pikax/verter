@@ -314,7 +314,10 @@ pub(super) fn stable_candidate_hash(candidates: &SvelteScriptCandidates) -> [u8;
     }
     for p in &candidates.legacy_props {
         p.name.hash(&mut hasher);
-        p.has_default.hash(&mut hasher);
+        p.default_value.hash(&mut hasher);
+    }
+    for declaration in &candidates.implicit_declarations {
+        declaration.name.hash(&mut hasher);
     }
     candidates.dispatcher_import_source.hash(&mut hasher);
     candidates.dispatcher_events.hash(&mut hasher);

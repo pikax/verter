@@ -421,9 +421,9 @@ pub fn extract_raw_template_data(
         }
     }
 
-    let (identifier_references, incomplete) = identifiers.finish();
-    data.identifier_references = identifier_references;
-    data.has_expression_errors |= incomplete;
+    let identifiers = identifiers.finish();
+    data.identifier_references = identifiers.references;
+    data.has_expression_errors |= identifiers.incomplete;
     data.max_nesting_depth = max_depth;
     data
 }

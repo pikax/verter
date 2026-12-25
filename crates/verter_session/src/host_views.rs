@@ -132,6 +132,32 @@ impl VerterHost {
         ))
     }
 
+    /// What the markup of a committed Svelte component refers to and uses,
+    /// for a caller that reads one component instead of compiling it.
+    ///
+    /// `None` for a file that is not a Svelte component. Read from the
+    /// retained parse on every call and not retained itself.
+    #[must_use]
+    pub fn svelte_markup(&self, canonical_id: &str) -> Option<SvelteMarkup> {
+        let canonical_id = self.resolve_alias_or_canonical(canonical_id);
+        let snapshot = self.scheduler.try_get_source(&canonical_id)?;
+        let data = snapshot.downcast_data::<host_executor::HostSourceData>()?;
+        let parsed =
+            crate::typeinfo::adapters::svelte::svelte_parse(data.framework_parse.as_deref()?)?;
+        let inventory = verter_compiler::svelte::template_inventory::SvelteTemplateInventory::read(
+            &parsed,
+            &snapshot.source,
+        );
+        Some(SvelteMarkup {
+            references: inventory
+                .references
+                .iter()
+                .map(crate::template_convert::identifier_reference)
+                .collect(),
+            inventory,
+        })
+    }
+
     /// Clone the structure and revision stamp from one committed source record.
     #[doc(hidden)]
     pub fn registered_file_structure_snapshot(
@@ -342,5 +368,28 @@ impl VerterHost {
         let raw = &ad.style_analyses;
 
         Some(raw.as_ref().clone())
+    }
+}
+
+/// The markup of one Svelte component; see [`VerterHost::svelte_markup`].
+#[derive(Debug, Clone)]
+pub struct SvelteMarkup {
+    /// The inventory's references, in the form template analysis has them.
+    pub references: Vec<verter_session_query::analysis::template::TemplateIdentifierReference>,
+    pub inventory: verter_compiler::svelte::template_inventory::SvelteTemplateInventory,
+}
+
+impl SvelteMarkup {
+    /// The markup's own declaration of the component `usage` names, in the
+    /// form template analysis has it.
+    #[must_use]
+    pub fn declaration_of(
+        &self,
+        usage: &verter_compiler::svelte::template_inventory::SvelteComponentUsage,
+    ) -> Option<verter_session_query::analysis::template::TemplateIdentifierDeclaration> {
+        usage
+            .declaration
+            .as_ref()
+            .map(crate::template_convert::identifier_declaration)
     }
 }

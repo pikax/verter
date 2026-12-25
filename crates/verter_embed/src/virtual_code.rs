@@ -11,6 +11,7 @@ use verter_session::content_mapper::{CarrierAnswer, ContentMapper};
 use verter_session::sfc_projection_mapper::{
     ContentMapperProjectionAdapter, MapperDiagnostic, StandaloneTransform,
 };
+use verter_session::svelte_projection_mapper::{SvelteProjectionSeverity, SvelteProjector};
 
 use crate::input::{AnalyzeError, ComponentInput};
 use crate::model::{ByteRange, Diagnostic, Severity};
@@ -122,19 +123,20 @@ pub struct Original {
 pub enum Origin {
     /// A script block.
     Script,
-    /// An interpolation, `{{ … }}`.
+    /// An interpolation: `{{ … }}`, or in Svelte `{…}` and the tags, such as
+    /// `{@render …}`.
     TemplateExpression,
     /// An attribute, static or bound: its name and its value.
     PropBinding,
     /// An event listener: its name and its handler.
     EventHandler,
-    /// A slot outlet's tag and name, or a `v-slot`.
+    /// A slot outlet's tag and name, a `v-slot`, or a `{#snippet …}`.
     Slot,
     /// A component's tag, or the component `is` names.
     ComponentTag,
     /// A native element's tag.
     ElementTag,
-    /// Any other directive.
+    /// Any other directive, `{#if …}` and the other blocks among them.
     Directive,
     /// Text of the template that is part of no single construct above.
     Template,
@@ -319,23 +321,27 @@ fn written_from(roles: &AuthoredRoles, at: u32) -> ByteRange {
 /// Generates the documents of one call.
 pub(crate) struct Generator {
     adapter: ContentMapperProjectionAdapter,
+    svelte: SvelteProjector,
 }
 
 impl Generator {
     pub(crate) fn new() -> Self {
         Self {
             adapter: ContentMapperProjectionAdapter::new(),
+            svelte: SvelteProjector::new(),
         }
     }
 
     /// Whether the file at `canonical_id` is a component.
     pub(crate) fn accepts(&self, canonical_id: &str) -> bool {
-        self.adapter.owns(canonical_id)
+        self.adapter.owns(canonical_id) || self.svelte.owns(canonical_id)
     }
 
     /// The component whose virtual file would be `canonical_id`.
     pub(crate) fn component_of(&self, canonical_id: &str) -> Option<String> {
-        self.adapter.carrier_of_checking_module(canonical_id)
+        self.adapter
+            .carrier_of_checking_module(canonical_id)
+            .or_else(|| self.svelte.component_of_module(canonical_id))
     }
 
     /// Every name the document of the component at `canonical_id` can have,
@@ -344,7 +350,11 @@ impl Generator {
         &'a self,
         canonical_id: &'a str,
     ) -> impl Iterator<Item = String> + 'a {
-        self.adapter.checking_modules(canonical_id)
+        let svelte = self.svelte.owns(canonical_id);
+        self.adapter
+            .checking_modules(canonical_id)
+            .filter(move |_| !svelte)
+            .chain(self.svelte.modules(canonical_id).filter(move |_| svelte))
     }
 
     /// The document of the component at `canonical_id`, spelled for `paths`.
@@ -354,6 +364,9 @@ impl Generator {
         canonical_id: &str,
         source: &Arc<str>,
     ) -> VirtualDocument {
+        if self.svelte.owns(canonical_id) {
+            return self.svelte_document(paths, canonical_id, source);
+        }
         let StandaloneTransform { result, roles } =
             self.adapter.transform_standalone(canonical_id, source, &[]);
         let external = |id: &str| paths.external(id).unwrap_or(id).to_owned();
@@ -376,6 +389,47 @@ impl Generator {
             restatements: restatements.unwrap_or_default(),
             map: result.plane,
             roles,
+        }
+    }
+
+    fn svelte_document(
+        &self,
+        paths: &ProjectPaths,
+        canonical_id: &str,
+        source: &Arc<str>,
+    ) -> VirtualDocument {
+        let made = self.svelte.transform(canonical_id, source);
+        let external = |id: &str| paths.external(id).unwrap_or(id).to_owned();
+        let mut diagnostics: Vec<Diagnostic> = made
+            .diagnostics
+            .into_iter()
+            .map(|reported| Diagnostic {
+                severity: match reported.severity {
+                    SvelteProjectionSeverity::Error => Severity::Error,
+                    SvelteProjectionSeverity::Information => Severity::Info,
+                },
+                code: reported.code.to_owned(),
+                message: reported.message,
+                range: ByteRange::new(reported.span.start as usize, reported.span.end as usize),
+            })
+            .collect();
+        diagnostics.sort_by_key(|diagnostic| (diagnostic.range.start, diagnostic.range.end));
+        VirtualDocument {
+            path: external(canonical_id),
+            file_name: external(&made.virtual_file),
+            script_kind: if made.is_jsx {
+                ScriptKind::Jsx
+            } else {
+                ScriptKind::Tsx
+            },
+            segments: segments(&made.text, made.plane.as_deref(), &made.roles),
+            text: made.text,
+            diagnostics,
+            complete: made.complete,
+            source: Arc::clone(source),
+            restatements: Restatements::default(),
+            map: made.plane,
+            roles: made.roles,
         }
     }
 }

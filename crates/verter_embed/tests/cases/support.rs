@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use verter_embed::{
-    analyze, ByteRange, ComponentAnalysis, ComponentInput, ComponentTarget, DefaultValue,
-    FileAccess, Location, NoFiles, ReferenceTarget, ScriptBinding,
+    analyze, BlockKind, ByteRange, ComponentAnalysis, ComponentInput, ComponentTarget,
+    DefaultValue, FileAccess, Location, NoFiles, ReferenceTarget, ScriptBinding, TemplateBinding,
 };
 
 /// The files of a project that exists nowhere on disk.
@@ -83,7 +83,8 @@ impl Texts<'_> {
         let mut lines = Vec::new();
         for block in &analysis.blocks {
             let text = slice(self.source, block.range);
-            assert!(text.starts_with('<') && text.ends_with('>'), "{text:?}");
+            let tagged = text.starts_with('<') && text.ends_with('>');
+            assert!(tagged || block.kind == BlockKind::Markup, "{text:?}");
             lines.push(format!(
                 "{:?} {} {}",
                 block.kind,
@@ -178,19 +179,13 @@ impl Texts<'_> {
 
     /// `text access -> what it refers to @ line of the declaration`.
     pub(crate) fn references(&self, analysis: &ComponentAnalysis) -> Vec<String> {
-        let line = |offset: usize| self.source[..offset].matches('\n').count() + 1;
         analysis
             .references
             .iter()
             .map(|reference| {
                 let target = match &reference.target {
                     ReferenceTarget::Script(binding) => self.binding(binding),
-                    ReferenceTarget::Template(binding) => format!(
-                        "{:?} {} on line {}",
-                        binding.kind,
-                        slice(self.source, binding.declaration),
-                        line(binding.declaration.start)
-                    ),
+                    ReferenceTarget::Template(binding) => self.template_binding(binding),
                     other => format!("{other:?}"),
                 };
                 let text = slice(self.source, reference.range);
@@ -205,6 +200,16 @@ impl Texts<'_> {
                 )
             })
             .collect()
+    }
+
+    fn template_binding(&self, binding: &TemplateBinding) -> String {
+        let before = &self.source[..binding.declaration.start];
+        format!(
+            "{:?} {} on line {}",
+            binding.kind,
+            slice(self.source, binding.declaration),
+            before.matches('\n').count() + 1
+        )
     }
 
     fn binding(&self, binding: &ScriptBinding) -> String {
@@ -239,6 +244,7 @@ impl Texts<'_> {
                     or_dash(path.as_deref())
                 ),
                 ComponentTarget::Script(binding) => self.binding(binding),
+                ComponentTarget::Template(binding) => self.template_binding(binding),
                 ComponentTarget::Registered {
                     name,
                     declaration,

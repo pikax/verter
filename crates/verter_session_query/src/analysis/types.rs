@@ -998,6 +998,26 @@ pub enum AnalyzedBindingKind {
     Class,
 }
 
+/// A name an `export <declaration>` binds to a value.
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+    verter_retention::heap_size::HeapSize,
+)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportedBinding {
+    /// Binding name as declared in source.
+    pub name: String,
+    /// Declaration kind (`const`, `let`, `function`, etc.).
+    pub kind: AnalyzedBindingKind,
+    /// SFC-absolute byte span of the name.
+    pub span: Span,
+}
+
 /// A single JSDoc tag extracted from a `/** ... */` comment.
 #[derive(
     Debug,

@@ -261,7 +261,14 @@ const itemId = 1, row = {} as unknown, rows = [], f = 1, g = 2
 <template>
   <p :item-id :title="f &amp;&amp; g" :class="{ row, f: g }">{{ (row as Row).id }} {{ Tone.Loud }}</p>
   <p v-for="row in rows" @click="(e) => (f = e.row)">{{ rows.map((g) => g + row) }}</p>
+  {{ deep }}{{ nested }}{{ helper() }}{{ Kind }}{{ renamed }}
 </template>
+<script lang="ts">
+export const { deep, list: [nested = 1] } = {} as any
+export async function helper() {}
+export class Kind {}
+export { deep as renamed }
+</script>
 "#;
     let files = Files::default();
     let analysis = alone(source);
@@ -282,6 +289,11 @@ const itemId = 1, row = {} as unknown, rows = [], f = 1, g = 2
         rows Read -> Const rows @ rows
         g Read -> Local g on line 8
         row Read -> ForAlias row on line 8
+        deep Read -> Const deep @ deep
+        nested Read -> Const nested @ nested
+        helper Call -> Function helper @ helper
+        Kind Read -> Class Kind @ Kind
+        renamed Read -> Unresolved
         "#,
     );
     assert!(

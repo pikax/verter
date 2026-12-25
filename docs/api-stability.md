@@ -131,7 +131,8 @@ artifact, basis, source-space, and hash stamps.
 
 ### Rust library (`verter_embed`)
 
-Every item the `verter_embed` crate exports is Stable. See
+Every item the `verter_embed` crate exports is Stable; what it returns for
+`.svelte` files is Experimental. See
 [Embedding Verter](/embedding).
 
 - A breaking change ships only in a new version, as the policy above describes,

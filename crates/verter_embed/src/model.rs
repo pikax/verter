@@ -74,11 +74,13 @@ pub struct ComponentAnalysis {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum TemplateStatus {
-    /// The component has no template block.
+    /// The component has no template: no `<template>` block in Vue, no markup
+    /// in Svelte.
     Absent,
     /// References and usages are complete.
     Complete,
-    /// Some markup or an expression did not parse. What did is covered.
+    /// Some markup or an expression did not parse, or is a construct Verter
+    /// does not support. What was understood is covered.
     Partial,
     /// The template is in another file (`src`) or in a language other than
     /// HTML, so there are no references or usages.
@@ -109,12 +111,13 @@ pub enum Severity {
 #[non_exhaustive]
 pub struct Block {
     pub kind: BlockKind,
-    /// The tag name as written.
+    /// The tag name as written; empty for [`BlockKind::Markup`].
     pub name: String,
     pub attributes: Vec<Attribute>,
     /// From `<` of the opening tag to `>` of the closing tag.
     pub range: ByteRange,
-    /// Between the tags; empty for a self-closing block.
+    /// Between the tags; empty for a self-closing block. The markup of a
+    /// Svelte component has no tags, so there it equals `range`.
     pub content_range: ByteRange,
 }
 
@@ -136,10 +139,16 @@ impl Block {
 #[non_exhaustive]
 pub enum BlockKind {
     Template,
+    /// Vue's `<script>`, or the instance script of a Svelte component.
     Script,
     /// `<script setup>`.
     ScriptSetup,
+    /// Svelte's `<script module>`, also written `<script context="module">`.
+    ScriptModule,
     Style,
+    /// What a Svelte component has outside its scripts and styles: one block
+    /// for each stretch between them, without the space around it.
+    Markup,
     /// Any other block, such as `<i18n>`.
     Custom,
 }
@@ -175,7 +184,8 @@ pub struct ComponentSurface {
     pub events: Vec<Event>,
     pub slots: Vec<Slot>,
     pub exposed: Vec<Exposed>,
-    /// `defineModel` calls. Each also contributes a prop and an event.
+    /// `defineModel` calls. Each also contributes a prop and an event. A
+    /// `$bindable` prop of a Svelte component is among the props only.
     pub models: Vec<Model>,
     /// Type parameters of the component.
     pub generics: Vec<Generic>,
@@ -230,7 +240,8 @@ pub struct Slot {
     /// What the slot hands to its content: the declared props, then those only
     /// a `<slot>` element passes.
     pub props: Vec<SlotProp>,
-    /// The `defineSlots` member, or else the first `<slot>` element.
+    /// The `defineSlots` member or snippet prop, or else the first `<slot>`
+    /// element.
     pub declaration: Option<Location>,
 }
 
@@ -261,7 +272,8 @@ pub struct Model {
     pub declaration: Location,
 }
 
-/// A type parameter, as in `generic="T extends string = 'a'"`.
+/// A type parameter, as in `generic="T extends string = 'a'"` (`generics` in
+/// Svelte).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Generic {
@@ -278,7 +290,8 @@ pub struct Generic {
 #[non_exhaustive]
 pub struct TemplateReference {
     /// The identifier. For the shorthand `:item-id` it is `itemId`, and the
-    /// range covers `item-id`.
+    /// range covers `item-id`. A Svelte store subscription keeps its `$`; its
+    /// target is the store.
     pub name: String,
     pub range: ByteRange,
     pub access: Access,
@@ -289,7 +302,8 @@ pub struct TemplateReference {
 #[non_exhaustive]
 pub enum Access {
     Read,
-    /// Assigned or updated (`count++`), including through `v-model`.
+    /// Assigned or updated (`count++`), including through `v-model` and
+    /// Svelte's `bind:`.
     Write,
     Call,
     /// Named in a type position.
@@ -304,8 +318,9 @@ pub enum ReferenceTarget {
     Script(ScriptBinding),
     /// A name the template itself declares.
     Template(TemplateBinding),
-    /// A name available to every template: a JavaScript global Vue allows,
-    /// or a member of the component instance such as `$emit`.
+    /// A name available to every template: a JavaScript global, or a member
+    /// of the component instance such as `$emit` in Vue and `$$props` in
+    /// Svelte. Vue templates see the globals its compiler allows.
     Builtin,
     /// Nothing visible has this name.
     Unresolved,
@@ -355,10 +370,13 @@ pub struct TemplateBinding {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum TemplateBindingKind {
-    /// Declared by `v-for`.
+    /// Declared by `v-for`, or by `{#each}`.
     ForAlias,
-    /// Declared by `v-slot`.
+    /// Declared by `v-slot`, or by `let:` or a snippet's parameters.
     SlotProp,
+    /// Declared by the markup itself: `{@const}`, the name of a `{#snippet}`,
+    /// or the value of an `{#await}`.
+    Markup,
     /// Declared inside the expression, such as an arrow function's parameter.
     Local,
 }
@@ -375,11 +393,14 @@ pub struct ComponentUsage {
     pub range: ByteRange,
     pub target: ComponentTarget,
     /// Every attribute and `v-bind` argument, whether or not the component
-    /// declares a prop of that name (`class`, `key` and `ref` included).
+    /// declares a prop of that name (`class`, `key` and `ref` included). In
+    /// Svelte also the name of each `bind:`.
     pub props: Vec<UsedProp>,
     pub events: Vec<UsedEvent>,
     pub slots: Vec<FilledSlot>,
-    /// Every other directive on the element, `v-model` included.
+    /// Every other directive on the element, `v-model` included. In Svelte
+    /// every directive but `on:`, with `{...rest}` as `spread` and
+    /// `{@attach}` as `attach`.
     pub directives: Vec<UsedDirective>,
 }
 
@@ -398,6 +419,9 @@ pub enum ComponentTarget {
     },
     /// Another binding of the script.
     Script(ScriptBinding),
+    /// A name the template itself declares, as in
+    /// `{#each tabs as Tab}<Tab />{/each}`.
+    Template(TemplateBinding),
     /// Listed in the `components` option.
     #[non_exhaustive]
     Registered {
@@ -411,9 +435,11 @@ pub enum ComponentTarget {
     },
     /// A component Vue provides, such as `KeepAlive`.
     Builtin,
-    /// `<component>`, whose target its `is` attribute decides.
+    /// `<component>`, whose target its `is` attribute decides, or
+    /// `<svelte:component>`, whose target its `this` attribute decides.
     Dynamic,
-    /// The component itself, by its declared name or its file name.
+    /// The component itself, by its declared name or its file name, or by
+    /// `<svelte:self>`.
     SelfReference,
     /// Nothing the component declares; it may be registered globally.
     Unresolved,

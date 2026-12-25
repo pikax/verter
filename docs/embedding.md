@@ -360,7 +360,7 @@ hosts share nothing and can run side by side.
 
 ## Limits
 
-- Only `.vue` files are supported.
+- Only `.vue` files and, experimentally, [`.svelte` files](#svelte) are read.
 - A block whose content is in another file (`src="…"`) is listed but not
   followed. Its template is `Unavailable`, and its script leaves the surface
   incomplete. A template in another language (`lang="pug"`) is `Unavailable`
@@ -373,6 +373,53 @@ hosts share nothing and can run side by side.
 - While a script has a syntax error its bindings are unknown, so template
   references to them are `Unresolved`.
 
+## Svelte
+
+Support for `.svelte` files is experimental: what is returned for them may change
+in any version, and the promise under [Stability](#stability) does not cover it.
+The calls, the input and the result types are the ones for Vue. `support` tells
+what a language has without reading a file:
+
+```rust
+use verter_embed::{support, ComponentLanguage};
+
+let svelte = support(ComponentLanguage::Svelte);
+assert!(svelte.virtual_code.is_supported());
+assert!(!svelte.type_queries.is_supported());
+```
+
+| Capability     | Svelte       | What a Svelte component gives                                                                      |
+| -------------- | ------------ | -------------------------------------------------------------------------------------------------- |
+| `structure`    | Experimental | The module script, the instance script, the style and each stretch of markup (`Markup`)            |
+| `surface`      | Experimental | Props, events, snippets and slots, exported members and `generics`, with and without runes         |
+| `bindings`     | Experimental | Every identifier in the markup, with `$store` names, `$:` declarations and block variables         |
+| `usages`       | Experimental | Components with their props, `on:` and `bind:` directives, snippets and slot content               |
+| `virtual_code` | Experimental | The module that stands for the component, `.svelte.tsx` with `lang="ts"` and `.svelte.jsx` without |
+| `type_queries` | Unsupported  | A `TypeHost` answers `Unsupported` inside a `.svelte` file                                         |
+
+A few things have no counterpart in Vue:
+
+- A snippet the component accepts is both a prop and a slot. Content written
+  between a component's tags is the slot `default`.
+- `bind:open={value}` on a component is the prop `open` and a directive `bind`.
+- What the instance script exports is under `exposed`.
+- In a virtual project, a component that imports a Svelte component sees the
+  props annotated on `$props()` in that file. Props declared another way accept
+  any value.
+
+What Verter does not know is reported, never left out in silence:
+
+| Code                           | Meaning                                                              |
+| ------------------------------ | -------------------------------------------------------------------- |
+| `svelte-unsupported-construct` | A block, tag, `svelte:` element or directive Verter does not support |
+| `svelte-unreadable-expression` | An expression that is not valid JavaScript or TypeScript             |
+
+Either sets `template_status` to `Partial` and leaves the virtual document not
+`complete`; the names and components in the rest of the markup are still listed.
+
+A module of runes (`.svelte.ts`, `.svelte.js`) is a script, not a
+component, and is refused.
+
 ## Concurrency
 
 A call shares nothing with any other call. Analyse as many files as you like, or
@@ -381,6 +428,7 @@ results.
 
 ## Stability
 
-Everything `verter_embed` exports is a stable API. A breaking change to it comes
-only with a new version and has an entry in the changelog.
+Everything `verter_embed` exports is a stable API, except what it returns for
+[Svelte](#svelte). A breaking change to it comes only with a new version and has
+an entry in the changelog.
 [API Stability](/api-stability) has the details.

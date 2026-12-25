@@ -387,7 +387,7 @@ pub mod resolver_core;
 #[cfg(test)]
 mod resolver_core_tests;
 mod resolver_store;
-pub use host_views::CommittedSourceContent;
+pub use host_views::{CommittedSourceContent, SvelteMarkup};
 pub use resolver_store::{HostAuthority, HostAuthorityView};
 pub use resolver_store::{
     StoreViewError, StoreViewHandoff, StoreViewProducer, StoreViewStep, StoreViewValue,
@@ -500,6 +500,7 @@ mod lint;
 mod project_profiles;
 mod recovery;
 mod style_facts;
+pub mod svelte_projection_mapper;
 mod utility_css;
 
 // The TS7 oracle harness snapshot GENERATOR entry — `pub` ONLY under the

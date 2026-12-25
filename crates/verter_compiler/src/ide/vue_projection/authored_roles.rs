@@ -3,7 +3,9 @@
 //! The checking module's mapping says which authored bytes a generated region
 //! stands for. This says what those bytes are: script text, a template
 //! expression, a prop binding and so on. It reads the admitted parse only, so
-//! a composer that needs no roles pays nothing for them.
+//! a composer that needs no roles pays nothing for them. The roles are the
+//! same for every component format; the Svelte reading of them stands with
+//! the Svelte projection.
 
 use smallvec::SmallVec;
 use verter_parser::ast::types::{AstNodeKind, ElementNode};
@@ -68,12 +70,16 @@ impl AuthoredRoles {
                 AstNodeKind::Text(_) | AstNodeKind::Comment(_) => {}
             }
         }
-        roles
-            .constructs
+        roles.ordered()
+    }
+
+    /// Finish a collection made in any order.
+    pub(crate) fn ordered(mut self) -> Self {
+        self.constructs
             .sort_by_key(|construct| (construct.span.start, construct.span.end));
-        // The parser keeps some directives both apart and in the list.
-        roles.constructs.dedup();
-        roles
+        // The Vue parser keeps some directives both apart and in the list.
+        self.constructs.dedup();
+        self
     }
 
     /// The role of the authored `span`, or `None` when it lies outside every
@@ -108,7 +114,7 @@ impl AuthoredRoles {
             .filter(|construct| span.end <= construct.span.end)
     }
 
-    fn push<const N: usize>(
+    pub(crate) fn push<const N: usize>(
         &mut self,
         (start, end): (u32, u32),
         role: AuthoredRole,
