@@ -3839,3 +3839,30 @@ fn svelte_ide_projection_publishes_helper_preamble_end_boundary() {
         "the boundary column must be 0 (the prelude ends with a newline), got {boundary:?}"
     );
 }
+
+/// HTML lets a void element go without a slash; the projection is JSX, where
+/// it needs one.
+#[test]
+fn void_elements_are_closed() {
+    let code = project(
+        "<script lang=\"ts\">let el; let ok = true;</script>\n\
+         <input bind:this={el}><br>{#if ok}<img src=\"a.png\">{/if}<input {ok}><hr/>",
+    );
+    let body = render_body(&code);
+    assert!(body.contains("<br />"), "{body}");
+    assert!(body.contains("<img src=\"a.png\" />"), "{body}");
+    assert!(body.contains("<hr/>"), "{body}");
+
+    let allocator = oxc_allocator::Allocator::default();
+    let parsed = verter_parser::oxc_parse::Parser::new(
+        &allocator,
+        &code,
+        oxc_span::SourceType::from_path("a.tsx").unwrap(),
+    )
+    .parse();
+    assert!(
+        parsed.diagnostics.is_empty(),
+        "{:?}\n{code}",
+        parsed.diagnostics
+    );
+}

@@ -895,6 +895,13 @@ impl<M: verter_audit::observe::ObserveExec> TemplateProjector<'_, '_, M> {
         if matches!(el.kind, SvelteElementKind::Component) {
             self.inject_native_component_call_check(el);
         }
+        // HTML leaves a void element open (`<input>`); JSX has to close it.
+        // The parser marks both spellings self-closing.
+        if el.self_closing && !self.slice(el.open_span).ends_with("/>") {
+            if let Some(at) = el.open_span.end.checked_sub(1) {
+                self.ct.append_left(at, " /");
+            }
+        }
         // `let:` slot-prop directives introduce a binding scoped to this element's
         // CHILDREN (`<C let:item={$row}>{$row}</C>`). Collect each `let:` binding's
         // `$`-names and push them while projecting the children so a `$`-named
