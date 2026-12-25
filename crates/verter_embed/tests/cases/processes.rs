@@ -5,7 +5,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use verter_embed::{HostProcess, ProcessSpec, StartProcess};
+use verter_embed::{FileAccess, HostProcess, ProcessSpec, StartProcess};
 
 use super::support::Overlay;
 
@@ -103,6 +103,18 @@ impl HostProcess for Watched {
         HostProcess::wait(&mut *self.child.lock().expect("no panic"))?;
         self.left.fetch_sub(1, Ordering::SeqCst);
         Ok(())
+    }
+}
+
+/// Files that call a function when the one with this name is read.
+pub(crate) struct Told<F>(pub(crate) Overlay, pub(crate) &'static str, pub(crate) F);
+
+impl<F: Fn() + Send + Sync> FileAccess for Told<F> {
+    fn read_file(&self, path: &str) -> Option<Vec<u8>> {
+        if path.ends_with(self.1) {
+            self.2();
+        }
+        self.0.read_file(path)
     }
 }
 

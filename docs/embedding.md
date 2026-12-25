@@ -379,8 +379,8 @@ given. The host ends a process through the `kill` of what your function returns,
 so that has to end whatever the process started.
 
 `shutdown`, or dropping the host, ends every process and waits until they are
-gone. If the compiler ends by itself, requests fail with `Crashed` and `restart`
-starts it again.
+gone. If the compiler ends by itself, every request that waits fails with `Crashed`,
+also while your `FileAccess` holds a file, and `restart` starts it again.
 
 ### What is read
 

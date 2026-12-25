@@ -9,11 +9,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use verter_embed::{
-    Answer, CancelToken, Compiler, CompilerKind, FileAccess, ProcessSpec, Query, RequestOptions,
-    TypeHost, TypeHostError, TypeHostOptions,
+    Answer, CancelToken, Compiler, CompilerKind, ProcessSpec, Query, RequestOptions, TypeHost,
+    TypeHostError, TypeHostOptions,
 };
 
-use super::super::processes::{files, Watch, ROOT};
+use super::super::processes::{files, Told, Watch, ROOT};
 use super::super::support::{node, options, spelled, Disk, Overlay};
 use super::{compiler, installed};
 
@@ -21,18 +21,6 @@ const KINDS: [CompilerKind; 2] = [CompilerKind::Classic, CompilerKind::Native];
 
 /// When a caller that should have been answered is taken to wait for ever.
 const FOR_EVER: Duration = Duration::from_secs(20);
-
-/// Files that call a function when one of them is read.
-struct Told<F>(Overlay, &'static str, F);
-
-impl<F: Fn() + Send + Sync> FileAccess for Told<F> {
-    fn read_file(&self, path: &str) -> Option<Vec<u8>> {
-        if path.ends_with(self.1) {
-            self.2();
-        }
-        self.0.read_file(path)
-    }
-}
 
 fn type_of(host: &TypeHost, file: &str, options: &RequestOptions) -> Result<Answer, TypeHostError> {
     let offset = if file == "a.ts" { 13 } else { 4 };
@@ -205,7 +193,13 @@ fn answers_after(
 
 #[test]
 fn requests_end_with_the_compiler() {
-    for_each_kind(|kind, options, watch| {
+    // The one that serves the requests finds the compiler gone, or cannot see
+    // it because the file stays held.
+    for stays_held in [false, true] {
+        for_each_kind(|kind, options, watch| end_with_it(stays_held, kind, options, &watch));
+    }
+
+    fn end_with_it(stays_held: bool, kind: CompilerKind, options: TypeHostOptions, watch: &Watch) {
         let (reached, wait) = channel();
         let (release, held) = channel::<()>();
         let (held, victims) = (Mutex::new(held), watch.clone());
@@ -218,7 +212,11 @@ fn requests_end_with_the_compiler() {
         let files = Told(files(), "/b.ts", read);
         let mut host = TypeHost::start(options, files).expect("it starts");
         let mut answers = answers_after(&host, &wait, release, |release| {
-            release.send(()).expect("the file is held");
+            if stays_held {
+                watch.kill_all();
+            } else {
+                release.send(()).expect("the file is held");
+            }
         });
         assert_eq!(watch.left(), 0, "what crashed is cleared away");
         answers.push(type_of(&host, "b.ts", &RequestOptions::new()));
@@ -231,12 +229,12 @@ fn requests_end_with_the_compiler() {
                     Err(TypeHostError::Crashed { .. })
                 ]
             ),
-            "{kind:?}: under way, behind it and later: {answers:?}"
+            "{kind:?}, held {stays_held}: under way, behind it and later: {answers:?}"
         );
         host.restart().expect("it starts again");
         let answer = type_of(&host, "b.ts", &RequestOptions::new());
         assert_eq!(answer, text("string"));
-    });
+    }
 }
 
 #[test]

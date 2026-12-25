@@ -5,7 +5,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
@@ -22,6 +22,10 @@ use crate::paths::{join, ProjectPaths};
 /// The queries put to a compiler at once. Between two such parts a request
 /// that was given up on is dropped.
 const PART: usize = 256;
+
+/// How long a caller waits at most before it looks whether the compiler still
+/// runs.
+const LOOK: Duration = Duration::from_millis(50);
 
 /// Queries asked together, by their place in the request, and the file a program
 /// of their own is about.
@@ -137,22 +141,25 @@ impl Instance {
                 message: format!("no thread could be started: {error}"),
             })?;
 
-        let version = match options.start_timeout {
-            None => ready.recv().ok(),
-            Some(timeout) => match ready.recv_timeout(timeout) {
-                Err(RecvTimeoutError::Timeout) => {
-                    processes.stop();
-                    return Err(TypeHostError::Timeout);
-                }
-                answer => answer.ok(),
-            },
+        let deadline = options
+            .start_timeout
+            .and_then(|timeout| Instant::now().checked_add(timeout));
+        let failed = |message: &str| TypeHostError::StartFailed {
+            program,
+            message: message.to_owned(),
         };
-        let version = version.unwrap_or_else(|| {
-            Err(TypeHostError::StartFailed {
-                program,
-                message: "the project's files could not be read".to_owned(),
-            })
-        })?;
+        let version = match wait(&ready, deadline, &processes) {
+            Waited::Answer(version) => version?,
+            Waited::Late => {
+                processes.stop();
+                return Err(TypeHostError::Timeout);
+            }
+            Waited::Lost => {
+                processes.stop();
+                return Err(failed(ENDED));
+            }
+            Waited::Unanswered => return Err(failed("the project's files could not be read")),
+        };
         Ok(Self {
             version,
             jobs,
@@ -171,10 +178,7 @@ impl Instance {
             reply,
             abandoned: Arc::default(),
         };
-        let remaining = options
-            .deadline
-            .map(|deadline| deadline.saturating_duration_since(Instant::now()));
-        if remaining.is_some_and(|remaining| remaining.is_zero()) {
+        if options.deadline.is_some_and(|at| at <= Instant::now()) {
             return Err(TypeHostError::Timeout);
         }
         // Dropped on return, which ends the interest in the request.
@@ -189,17 +193,24 @@ impl Instance {
         };
         // Without a worker to take the job, the end of the run answers it.
         let _ = self.jobs.send(job);
-        let answer = match remaining {
-            None => answer.recv().ok(),
-            Some(remaining) => match answer.recv_timeout(remaining) {
-                Err(RecvTimeoutError::Timeout) => {
-                    waiter.abandoned.store(true, Ordering::Relaxed);
-                    return Err(TypeHostError::Timeout);
-                }
-                answer => answer.ok(),
-            },
-        };
-        answer.unwrap_or_else(|| Err(unreadable()))
+        match wait(&answer, options.deadline, &self.processes) {
+            Waited::Answer(reply) => reply,
+            Waited::Late => {
+                waiter.abandoned.store(true, Ordering::Relaxed);
+                Err(TypeHostError::Timeout)
+            }
+            Waited::Lost => {
+                let message = ENDED.to_owned();
+                end_run(
+                    &self.processes,
+                    &self.requests,
+                    &TypeHostError::Crashed { message },
+                );
+                // This request is among those that were just answered.
+                answer.recv().unwrap_or_else(|_| Err(unreadable()))
+            }
+            Waited::Unanswered => Err(unreadable()),
+        }
     }
 
     pub(super) fn stop(&self) {
@@ -214,6 +225,47 @@ impl Drop for Instance {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// What is said of a compiler that is found to have ended.
+const ENDED: &str = "its process is gone";
+
+/// How waiting for the worker went.
+enum Waited<T> {
+    Answer(T),
+    /// The deadline passed.
+    Late,
+    /// The compiler has ended by itself.
+    Lost,
+    /// The worker ended without a word.
+    Unanswered,
+}
+
+/// Wait for what the worker says. It may be waiting for a file of the caller's
+/// and see nothing of the compiler, so whoever waits looks after that too.
+fn wait<T>(answer: &Receiver<T>, deadline: Option<Instant>, processes: &Processes) -> Waited<T> {
+    loop {
+        let left = deadline.map(|at| at.saturating_duration_since(Instant::now()));
+        match answer.recv_timeout(left.map_or(LOOK, |left| left.min(LOOK))) {
+            Ok(answer) => return Waited::Answer(answer),
+            Err(RecvTimeoutError::Disconnected) => return Waited::Unanswered,
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+        if processes.has_lost_one() {
+            // The worker may have had its last words.
+            return answer.try_recv().map_or(Waited::Lost, Waited::Answer);
+        }
+        if deadline.is_some_and(|at| at <= Instant::now()) {
+            return Waited::Late;
+        }
+    }
+}
+
+/// The run is over because of `reason`, unless it was before.
+fn end_run(processes: &Processes, requests: &Waiters, reason: &TypeHostError) {
+    // Nothing may be left running when a caller hears of it.
+    processes.stop();
+    requests.end(reason);
 }
 
 /// Why a request ends when the worker does without a word.
@@ -231,11 +283,8 @@ struct Ends {
 }
 
 impl Ends {
-    /// The run is over because of `reason`, unless it was before.
     fn now(&self, reason: &TypeHostError) {
-        // Nothing may be left running when a caller hears of it.
-        self.processes.stop();
-        self.requests.end(reason);
+        end_run(&self.processes, &self.requests, reason);
     }
 }
 
@@ -549,26 +598,101 @@ impl Drop for Registration<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::io;
-    use std::time::Duration;
+    use std::io::{self, Read, Write};
 
     use super::super::process::HostProcess;
     use super::*;
 
-    /// Two requests are in the queue of a worker that takes neither: the one
-    /// under way and the one behind it.
-    #[test]
-    fn requests_in_the_queue_end_with_their_token_and_with_the_run() {
-        let no_process = |_: &ProcessSpec| -> io::Result<Box<dyn HostProcess>> {
-            Err(io::ErrorKind::Unsupported.into())
+    /// A process that runs until it is told to have ended. Its output stays
+    /// open, as when another process holds it too.
+    #[derive(Clone, Default)]
+    struct Pretended {
+        ended: Arc<AtomicBool>,
+        cleared: Arc<AtomicBool>,
+    }
+
+    impl HostProcess for Pretended {
+        fn take_stdin(&mut self) -> Option<Box<dyn Write + Send>> {
+            Some(Box::new(io::sink()))
+        }
+
+        fn take_stdout(&mut self) -> Option<Box<dyn Read + Send>> {
+            Some(Box::new(io::empty()))
+        }
+
+        fn kill(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn try_wait(&mut self) -> io::Result<Option<bool>> {
+            Ok(self.ended.load(Ordering::SeqCst).then_some(false))
+        }
+
+        fn wait(&mut self) -> io::Result<()> {
+            self.cleared.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    /// An instance over `process`, and the queue of its worker, which is not
+    /// there: whoever has the queue holds the requests.
+    fn held(process: &Pretended) -> (Instance, Receiver<Job>) {
+        let process = process.clone();
+        let start = move |_: &ProcessSpec| -> io::Result<Box<dyn HostProcess>> {
+            Ok(Box::new(process.clone()))
         };
+        let processes = Processes::new(Arc::new(start));
+        let spec = ProcessSpec {
+            program: "compiler".into(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            cwd: ".".into(),
+        };
+        processes.start(&spec).expect("it starts");
         let (jobs, queue) = channel();
         let instance = Instance {
             version: String::new(),
             jobs,
-            processes: Arc::new(Processes::new(Arc::new(no_process))),
+            processes: Arc::new(processes),
             requests: Arc::default(),
         };
+        (instance, queue)
+    }
+
+    /// Two requests are in the queue of a worker that can see nothing: the one
+    /// under way and the one behind it.
+    #[test]
+    fn requests_in_the_queue_end_with_the_compiler() {
+        let process = Pretended::default();
+        let (instance, queue) = held(&process);
+        // The deadline decides nothing: it keeps a lost request from hanging.
+        let options = RequestOptions::new().deadline(Instant::now() + Duration::from_secs(5));
+        let ask = || instance.query(&[], &options);
+        let gone = Some(TypeHostError::Crashed {
+            message: ENDED.to_owned(),
+        });
+        std::thread::scope(|scope| {
+            // A job is in the queue only after its request waits.
+            let asked = [(); 2].map(|()| {
+                let asked = scope.spawn(ask);
+                (asked, queue.recv().expect("it is asked"))
+            });
+            assert_eq!(instance.requests.lock().requests.len(), 2);
+
+            process.ended.store(true, Ordering::SeqCst);
+            for (asked, _held) in asked {
+                assert_eq!(asked.join().expect("no panic").err(), gone);
+            }
+        });
+        assert!(process.cleared.load(Ordering::SeqCst));
+        assert_eq!(ask().err(), gone, "a later request");
+        assert!(queue.try_recv().is_err(), "it was not asked");
+    }
+
+    /// The same two, ended by the caller.
+    #[test]
+    fn requests_in_the_queue_end_with_their_token_and_with_the_run() {
+        let (instance, queue) = held(&Pretended::default());
         let token = CancelToken::new();
         // The deadline decides nothing: it keeps a lost request from hanging.
         let options = RequestOptions::new().deadline(Instant::now() + Duration::from_secs(5));

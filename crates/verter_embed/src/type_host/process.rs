@@ -163,6 +163,8 @@ pub(super) struct Processes {
 struct State {
     stopped: bool,
     running: Option<Box<dyn HostProcess>>,
+    /// Whether what runs is to run until it is stopped.
+    stays: bool,
 }
 
 impl Processes {
@@ -173,8 +175,13 @@ impl Processes {
         }
     }
 
-    /// Start a process. One runs at a time: the one before must have ended.
+    /// Start a process that is to run until it is stopped. One runs at a time:
+    /// the one before must have ended.
     pub(super) fn start(&self, spec: &ProcessSpec) -> Result<Pipes, TypeHostError> {
+        self.start_one(spec, true)
+    }
+
+    fn start_one(&self, spec: &ProcessSpec, stays: bool) -> Result<Pipes, TypeHostError> {
         let failed = |message: String| TypeHostError::StartFailed {
             program: spec.program.display().to_string(),
             message,
@@ -190,6 +197,7 @@ impl Processes {
             .map_err(|error| failed(error.to_string()))?;
         let pipes = process.take_stdin().zip(process.take_stdout());
         state.running = Some(process);
+        state.stays = stays;
         match pipes {
             Some((to, from)) => Ok(Pipes { to, from }),
             None => {
@@ -202,7 +210,7 @@ impl Processes {
     /// Run a process that takes no input to its end, and answer what it wrote
     /// and whether it succeeded.
     pub(super) fn run(&self, spec: &ProcessSpec) -> Result<(Vec<u8>, bool), TypeHostError> {
-        let Pipes { to, mut from } = self.start(spec)?;
+        let Pipes { to, mut from } = self.start_one(spec, false)?;
         drop(to);
         let mut written = Vec::new();
         // A process that is stopped meanwhile is told apart below.
@@ -238,6 +246,15 @@ impl Processes {
         let mut state = self.state();
         end(&mut state);
         !std::mem::replace(&mut state.stopped, true)
+    }
+
+    /// Whether a process that was to stay has ended by itself. What its pipes
+    /// say does not count: another process may hold them.
+    pub(super) fn has_lost_one(&self) -> bool {
+        let mut state = self.state();
+        let State { running, stays, .. } = &mut *state;
+        let running = running.as_mut().filter(|_| *stays);
+        running.is_some_and(|process| !matches!(process.try_wait(), Ok(None)))
     }
 
     pub(super) fn is_stopped(&self) -> bool {

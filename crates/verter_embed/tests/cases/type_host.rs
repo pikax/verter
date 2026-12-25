@@ -3,11 +3,13 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::channel;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use verter_embed::{Compiler, CompilerKind, HostProcess, ProcessSpec, TypeHost, TypeHostError};
 
-use super::processes::{files, Watch, ROOT};
+use super::processes::{files, Told, Watch, ROOT};
 use super::support::{node, options, spelled};
 
 /// A package at `base/name` that looks like a supported TypeScript.
@@ -207,6 +209,37 @@ fn a_start_that_fails_leaves_no_process() {
     let options = options(ROOT, compiler.clone()).start_process(refuse);
     let error = TypeHost::start(options, files()).expect_err("it is refused");
     assert!(error.to_string().contains("not in this sandbox"), "{error}");
+}
+
+/// The thread that talks to the compiler waits for the file meanwhile, and
+/// cannot see that the compiler is gone.
+#[test]
+fn a_start_ends_with_the_compiler_while_a_file_is_held() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let compiler = Compiler::classic(package(directory.path(), "typescript"), node());
+    // Asks for a file, and for nothing more.
+    let watch = Watch::giving(&[
+        "-e",
+        "console.log(JSON.stringify({ read: process.env.FILE })); setInterval(() => {}, 1e6)",
+    ]);
+    let (release, held) = channel::<()>();
+    let (held, victims) = (Mutex::new(held), watch.clone());
+    let read = move || {
+        victims.kill_all();
+        let _ = held.lock().expect("no panic").recv();
+    };
+    // The timeout decides nothing: it keeps a lost start from hanging.
+    let options = options(ROOT, compiler)
+        .env("FILE", format!("{ROOT}/a.ts"))
+        .start_process(watch.clone())
+        .start_timeout(Duration::from_secs(5));
+    let error = TypeHost::start(options, Told(files(), "/a.ts", read)).expect_err("it is gone");
+    assert!(
+        matches!(error, TypeHostError::StartFailed { .. }),
+        "{error:?}"
+    );
+    assert_eq!((watch.started().len(), watch.left()), (1, 0));
+    drop(release);
 }
 
 #[test]
