@@ -274,6 +274,42 @@ fn empty_template_root_fails_closed() {
 }
 
 #[test]
+fn a_template_cut_short_by_its_nesting_emits_nothing() {
+    use crate::svelte::parser::MAX_TEMPLATE_NESTING;
+
+    let nest = |pairs: usize| {
+        format!(
+            "<script>let {{ ok }} = $props();</script>\n{}x{}\n",
+            "<div>{#if ok}".repeat(pairs),
+            "{/if}</div>".repeat(pairs)
+        )
+    };
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || {
+            let code = emit_result(&nest(MAX_TEMPLATE_NESTING / 2)).expect("the limit compiles");
+            assert!(parses_as_js(&code));
+
+            let past = nest(MAX_TEMPLATE_NESTING / 2 + 1);
+            match emit_result(&past) {
+                Err(ClientCompileError::Unsupported(
+                    surface @ UnsupportedSvelteRuntimeSurface::NestingTooDeep { span },
+                )) => {
+                    assert_eq!(&past[span.start as usize..span.end as usize], "<div>");
+                    assert_eq!(
+                        surface.diagnostic_code(),
+                        "svelte-runtime-unsupported-nesting"
+                    );
+                }
+                other => panic!("a template cut short must not be emitted, got: {other:?}"),
+            }
+        })
+        .expect("a thread")
+        .join()
+        .expect("the limit fits the stack");
+}
+
+#[test]
 fn dev_codegen_request_fails_closed() {
     // F4: a DEV-MODE codegen request (`dev_codegen: true`) fails closed — the
     // dev-mode output axis is not emitted; only production output is. The dev signal

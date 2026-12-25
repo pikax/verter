@@ -73,6 +73,15 @@ impl Template {
         }
     }
 
+    /// Whether the markup stops being read partway, and with it every block that
+    /// follows.
+    pub(crate) fn is_cut_short(&self) -> bool {
+        match self {
+            Self::Vue(_) => false,
+            Self::Svelte(markup) => markup.inventory.cut_short,
+        }
+    }
+
     /// What reading the expressions reported, beside the parser's own
     /// diagnostics.
     pub(crate) fn diagnostics(&self, source: &str) -> Vec<Diagnostic> {

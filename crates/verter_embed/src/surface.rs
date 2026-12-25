@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use oxc_allocator::Allocator;
+use verter_compiler::svelte::template_inventory::SVELTE_UNSUPPORTED_CONSTRUCT;
 use verter_macro_dto::model_modifiers_prop_name;
 use verter_parser::utils::oxc::vue::parse_generic;
 use verter_semantic::analysis::framework_facts::svelte::{
@@ -29,18 +30,19 @@ use verter_type_expr::MemberVisibility;
 
 use crate::input::AnalyzeError;
 use crate::model::{
-    Block, BlockKind, ComponentName, ComponentSurface, DefaultValue, Event, Exposed, Generic,
-    Location, Model, Prop, Slot, SlotProp,
+    Block, BlockKind, ComponentName, ComponentSurface, DefaultValue, Diagnostic, Event, Exposed,
+    Generic, Location, Model, Prop, Severity, Slot, SlotProp,
 };
-use crate::session::{internal, Session};
+use crate::session::{byte_range, internal, Session};
 use crate::template::{Outlet, Template};
 
+/// The surface, and what in the scripts keeps it from being complete.
 pub(crate) fn surface(
     session: &Session,
     facts: &FileAnalysisSnapshot,
     blocks: &[Block],
     template: Option<&Template>,
-) -> Result<ComponentSurface, AnalyzeError> {
+) -> Result<(ComponentSurface, Vec<Diagnostic>), AnalyzeError> {
     let delivery = session
         .host
         .try_get_component_meta(&session.paths.file)
@@ -52,7 +54,7 @@ pub(crate) fn surface(
         ..ComponentSurface::default()
     };
     let Some(delivery) = delivery else {
-        return Ok(surface);
+        return Ok((surface, Vec::new()));
     };
     let meta: &ComponentMetaAnalysis = delivery.analysis();
     let outlets = template.map_or_else(Vec::new, Template::outlets);
@@ -62,7 +64,18 @@ pub(crate) fn surface(
         Sites::collect(session, facts, &outlets)
     };
 
-    surface.complete = delivery.is_complete() && !sites.open;
+    surface.complete = delivery.is_complete() && sites.open.is_empty();
+    let problems = sites
+        .open
+        .iter()
+        .map(|call| Diagnostic {
+            severity: Severity::Error,
+            code: SVELTE_UNSUPPORTED_CONSTRUCT.to_owned(),
+            message: "neither a pattern nor a TypeScript type names every prop taken here"
+                .to_owned(),
+            range: byte_range(*call),
+        })
+        .collect();
     surface.props = meta
         .props
         .iter()
@@ -148,7 +161,7 @@ pub(crate) fn surface(
             })
             .collect();
     }
-    Ok(surface)
+    Ok((surface, problems))
 }
 
 /// Whether a prop is the record of modifiers Vue adds beside a model, which
@@ -298,8 +311,8 @@ struct Sites {
     exports: Vec<Exposed>,
     /// Prop name to the default's text, where the metadata has none.
     defaults: HashMap<String, String>,
-    /// The component takes props it does not name.
-    open: bool,
+    /// The `$props()` calls that take props nothing names.
+    open: Vec<Span>,
 }
 
 /// Earlier sources win; later ones fill what is still missing.
@@ -395,14 +408,16 @@ impl Sites {
                     .insert(default.key.clone(), default.value.clone());
             }
             for call in syntax.props_calls().iter() {
-                sites.open |= call.has_rest && syntax.props_type.is_none();
+                if call.has_rest && syntax.props_type.is_none() {
+                    sites.open.push(call.call_span);
+                }
                 for key in &call.public_keys {
                     let site = here(session, key.span, None);
                     add(&mut sites.props, &key.name, site);
                 }
             }
             for prop in syntax.legacy_props.iter() {
-                let site = here(session, prop.name_span, None);
+                let site = here(session, prop.name_span, prop.type_text.clone());
                 add(&mut sites.props, &prop.name, site);
                 if let Some(text) = &prop.default_value {
                     sites.defaults.insert(prop.name.clone(), text.clone());
@@ -411,7 +426,7 @@ impl Sites {
             for export in syntax.instance_exports.iter() {
                 sites.exports.push(Exposed {
                     name: export.exported_name.clone(),
-                    type_text: None,
+                    type_text: export.type_text.clone(),
                     declaration: Some(session.own_location(export.source_span)),
                 });
             }

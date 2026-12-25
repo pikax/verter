@@ -41,14 +41,16 @@ pub fn analyze(
         .map(|ParsedBlock { block, .. }| block)
         .collect();
 
-    let mut surface = surface(&session, &facts, &blocks, template)?;
-    // Whatever a file named by `src` declares is not part of the surface.
-    surface.complete &= !external && script_errors.is_empty();
+    let (mut surface, surface_problems) = surface(&session, &facts, &blocks, template)?;
+    // Whatever a file named by `src` or a script that was not read declares is
+    // not part of the surface.
+    surface.complete &=
+        !external && script_errors.is_empty() && !template.is_some_and(Template::is_cut_short);
     let scope = Scope::new(&session, &facts, &blocks, &surface);
 
     Ok(ComponentAnalysis {
         path: session.path().to_owned(),
-        diagnostics: diagnostics(&session, &script_errors, template),
+        diagnostics: diagnostics(&session, &script_errors, surface_problems, template),
         template_status: template_status(&blocks, template),
         references: template.map_or_else(Vec::new, |template| references(template, &scope)),
         usages: template.map_or_else(Vec::new, |template| {
@@ -79,6 +81,7 @@ fn template_status(blocks: &[Block], template: Option<&Template>) -> TemplateSta
 fn diagnostics(
     session: &Session,
     script_errors: &[RecoveredSyntaxDiagnostic],
+    surface_problems: Vec<Diagnostic>,
     template: Option<&Template>,
 ) -> Vec<Diagnostic> {
     let parsing = session
@@ -103,7 +106,11 @@ fn diagnostics(
     let expressions = template
         .into_iter()
         .flat_map(|template| template.diagnostics(&session.source));
-    let mut all: Vec<Diagnostic> = parsing.chain(scripts).chain(expressions).collect();
+    let mut all: Vec<Diagnostic> = parsing
+        .chain(scripts)
+        .chain(surface_problems)
+        .chain(expressions)
+        .collect();
     all.sort_by(|a, b| {
         (a.range, a.severity, &a.code, &a.message).cmp(&(b.range, b.severity, &b.code, &b.message))
     });

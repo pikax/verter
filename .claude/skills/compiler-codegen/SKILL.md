@@ -584,6 +584,10 @@ binding contexts so an unused directive prelude is not emitted. Type tests live 
 generated syntax, placement and source anchors. Keep the shared helper's source,
 compiler preludes, published declaration and provider fallbacks synchronized.
 
+### Svelte template nesting
+
+The Svelte template is parsed, walked and dropped by recursion. `MAX_TEMPLATE_NESTING` (`svelte/parser/tokenizer.rs`) bounds how many element and block bodies are open at once, so every walk of the tree fits a 2 MiB thread stack; a new walk needs no bound of its own. Past the limit the parser reports one `nesting-too-deep` error, sets `ParsedSvelte.nested_too_deep` and ends the template there. Such a tree is not the component: `compile_client` refuses it with `UnsupportedSvelteRuntimeSurface::NestingTooDeep`, and a consumer that lists what a component holds must report itself incomplete.
+
 ### Svelte IDE structural projection
 
 Svelte block projectors consume parser-owned structural spans. In particular, `{#snippet ...}` uses `SvelteBlock.head_span`, whose end is the grammar-balanced outer brace; downstream code must not rediscover the head with a first-`}` scan because destructured/defaulted parameters can contain nested braces. Element-owned snippets lower into a lexical IIFE so same-name snippets in sibling elements do not collide and forward, mutual, and recursive references remain valid. Unchanged snippet names, parameter lists, and bodies move as original `CodeTransform` chunks; only punctuation, annotations, or parameter text that genuinely requires a store/await-default rewrite is synthetic.

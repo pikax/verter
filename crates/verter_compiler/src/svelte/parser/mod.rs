@@ -35,4 +35,4 @@ pub use template_ast::{
     SvelteParseRejectKind, SvelteScript, SvelteSpecialKind, SvelteStrictParseError,
     SvelteStrictParseErrorKind, SvelteStyle, SvelteTag, SvelteTagKind,
 };
-pub use tokenizer::parse_svelte;
+pub use tokenizer::{parse_svelte, MAX_TEMPLATE_NESTING};

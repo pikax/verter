@@ -48,6 +48,9 @@ pub struct ParsedSvelte {
     pub forced_runes: Option<bool>,
     /// Parse diagnostics collected inline (never a hard failure).
     pub diagnostics: Vec<SvelteParseDiagnostic>,
+    /// The opening of the element, block or clause nested too deep to read.
+    /// The template ends there: its body and what follows it are missing.
+    pub nested_too_deep: Option<Span>,
     /// The CLOSE-TAG well-formedness violations the parser observed and silently
     /// recovered from — an element open at EOF, a stray / mismatched close tag, or a
     /// void element carrying content / an explicit close. The official compiler
