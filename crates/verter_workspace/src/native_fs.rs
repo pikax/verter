@@ -319,6 +319,12 @@ impl NativeFs {
         std::path::Path::new(&os_path).is_dir()
     }
 
+    /// What the link at `path` leads to, as it is written there: a relative
+    /// target is relative to the directory of the link.
+    pub fn read_link(&self, path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+        std::fs::read_link(path)
+    }
+
     // ── Directory listing ──
 
     /// List entries in a directory.

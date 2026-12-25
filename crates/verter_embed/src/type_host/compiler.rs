@@ -281,7 +281,7 @@ fn links_on(path: &Path) -> io::Result<Vec<PathBuf>> {
         if links.len() == MAX_LINKS {
             return Err(io::Error::other("too many links"));
         }
-        let target = std::fs::read_link(&at)?;
+        let target = NativeFs::new().read_link(&at)?;
         at.pop();
         links.push(at.canonicalize()?);
         ahead.extend::<Vec<_>>(ahead_of(&target));
