@@ -111,7 +111,8 @@ pub(super) fn program(project: &VirtualProject) -> Value {
 pub(super) fn check(package: &Path, program: &Value) -> Value {
     let mut node = Command::new("node")
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/typescript_host.cjs"))
-        .arg(package.join("node_modules/typescript/lib/typescript.js"))
+        // Node does not take the way Windows spells a canonical path.
+        .arg(spelled(package) + "/node_modules/typescript/lib/typescript.js")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
