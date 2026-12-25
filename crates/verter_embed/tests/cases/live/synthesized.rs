@@ -17,7 +17,7 @@ use super::super::virtual_code::FORM;
 use super::installed;
 use super::typescript::{check, program};
 
-/// Each statement reads one part of the component above.
+/// Each statement of the script reads one part of `Form.vue`.
 const USES: &str = r#"<script setup lang="ts">
 import Form from './Form.vue'
 const form = new Form({ title: '' })
