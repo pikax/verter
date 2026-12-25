@@ -1,6 +1,7 @@
 use super::public_constructor::*;
 use super::script_setup::{ScriptBlockInput, SetupProjectionRefusal};
 use crate::cursor::ScriptLanguage;
+use crate::emission::{map_capture_events, reset_map_capture_events};
 
 fn block(content: &str) -> ScriptBlockInput<'_> {
     ScriptBlockInput {
@@ -911,4 +912,29 @@ fn authored_default_declaration_extras_reach_both_public_props_sites() {
         "{:?}\n{output}",
         parsed.diagnostics
     );
+}
+
+/// A declaration rendered for a product without a map records no place of
+/// the authored text it repeats.
+#[test]
+fn a_rendered_declaration_captures_no_map_facts() {
+    let contract = project(
+        concat!(
+            "defineProps<{ label: string }>()\n",
+            "defineEmits<{ picked: [n: number] }>()\n",
+            "defineSlots<{ head(p: { n: 1 }): any }>()\n",
+            "defineModel<number>('open', { required: Boolean(1) })\n",
+        ),
+        None,
+    );
+    reset_map_capture_events();
+    let rendered = declaration(&contract);
+    let over = contract
+        .declaration_over("__Scope", &PublicDeclarationExtras::default())
+        .expect("setup renders a constructor");
+    assert_eq!(map_capture_events(), 0);
+    for text in [rendered, over] {
+        assert!(text.contains("({ label: string })"), "{text}");
+        assert!(text.contains("= (Boolean(1));"), "{text}");
+    }
 }
