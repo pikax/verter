@@ -221,6 +221,14 @@ struct Group {
 
 /// Read `inputs` and put together those that follow the same configuration. The
 /// files are `None` when there is no input.
+thread_local! { static SPENT: std::cell::RefCell<BTreeMap<&'static str, std::time::Duration>> = const { std::cell::RefCell::new(BTreeMap::new()) }; }
+fn spent<T>(what: &'static str, work: impl FnOnce() -> T) -> T {
+    let begun = std::time::Instant::now();
+    let done = work();
+    SPENT.with_borrow_mut(|spent| *spent.entry(what).or_default() += begun.elapsed());
+    done
+}
+
 fn by_configuration(
     inputs: &[ComponentInput<'_>],
     files: impl FileAccess + 'static,
@@ -255,7 +263,9 @@ fn by_configuration(
     let supplied = ProjectFiles::new(Arc::new(files), first, given.clone());
     let mut groups: Vec<Group> = Vec::new();
     for root in roots {
-        let (workspace, configuration) = supplied.workspace(&root, &given[&root.file]);
+        let (workspace, configuration) = spent("workspace", || {
+            supplied.workspace(&root, &given[&root.file])
+        });
         let followed = |project: &Option<IdeProjectConfig>| {
             let project = project.as_ref()?;
             project.tsconfig_path.clone()
@@ -310,8 +320,9 @@ impl Group {
             imports: Vec::new(),
         };
         for (input, workspace) in &self.inputs {
-            walk.follow(workspace, &input.file)?;
+            spent("follow", || walk.follow(workspace, &input.file))?;
         }
+        SPENT.with_borrow(|spent| eprintln!("spent {spent:?}"));
         let mut entries: Vec<_> = self.inputs.iter().map(|(p, _)| p.file.clone()).collect();
         if let Some(ambient) = ambient {
             entries.extend(walk.ambient(&self.inputs[0].1, ambient)?);
@@ -446,7 +457,9 @@ impl Walk {
             if std::mem::replace(followed, true) {
                 return None;
             }
-            let named = modules_named_by(&document.file_name, &document.text)?;
+            let named = spent("named", || {
+                modules_named_by(&document.file_name, &document.text)
+            })?;
             return Some((document.file_name.clone(), named));
         }
         if self.files.contains_key(id) || !in_program(workspace, id) {
@@ -454,7 +467,7 @@ impl Walk {
         }
         let path = self.paths.external(id)?.to_owned();
         let text = workspace.read_file(id)?;
-        let named = modules_named_by(&path, &text);
+        let named = spent("named file", || modules_named_by(&path, &text));
         let file = ProjectFile {
             path: path.clone(),
             text,
@@ -468,7 +481,9 @@ impl Walk {
         if !self.documents.contains_key(id) {
             self.paths.external(id)?;
             let text = workspace.read_file(id)?;
-            let document = self.generator.document(&self.paths, id, &text);
+            let document = spent("document", || {
+                self.generator.document(&self.paths, id, &text)
+            });
             self.documents.insert(id.to_owned(), (document, false));
         }
         self.documents.get(id).map(|(document, _)| document)
@@ -489,7 +504,9 @@ impl Walk {
                     phase: ResolvePhase::ProviderGraph,
                     kind: ResolveRequestKind::TypeImport,
                 };
-                let found = workspace.resolve_import(importer, specifier, context);
+                let found = spent("resolve", || {
+                    workspace.resolve_import(importer, specifier, context)
+                });
                 found.map(|found| found.source_id)
             }
         }?;

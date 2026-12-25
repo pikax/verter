@@ -454,8 +454,12 @@ impl Generator {
         if self.svelte.owns(canonical_id) {
             return self.svelte_document(paths, canonical_id, source);
         }
-        let StandaloneTransform { result, roles } =
-            self.adapter.transform_standalone(canonical_id, source, &[]);
+        let StandaloneTransform { result, roles } = {
+            let begun = std::time::Instant::now();
+            let made = self.adapter.transform_standalone(canonical_id, source, &[]);
+            eprintln!("transform {} {:?}", source.len(), begun.elapsed());
+            made
+        };
         let external = |id: &str| paths.external(id).unwrap_or(id).to_owned();
         let module = result.module.as_ref();
         let restatements = module.map(|module| module.restatements.clone());
