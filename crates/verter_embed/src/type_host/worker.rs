@@ -23,6 +23,10 @@ use crate::paths::{join, ProjectPaths};
 /// that was given up on is dropped.
 const PART: usize = 256;
 
+/// Queries asked together, by their place in the request, and the file a program
+/// of their own is about.
+type Part<'a> = (Option<&'a str>, Vec<&'a (usize, Ask)>);
+
 type Reply = Result<Vec<Answer>, TypeHostError>;
 
 /// A compiler that has been started.
@@ -427,7 +431,7 @@ fn request(
         // Any other is in a program of its own: beside another of them it
         // would see that one's global declarations too.
         let mut together: Vec<&(usize, Ask)> = Vec::new();
-        let mut parts: Vec<(Option<&str>, Vec<&(usize, Ask)>)> = Vec::new();
+        let mut parts: Vec<Part<'_>> = Vec::new();
         for (asked, held) in by_file().zip(held) {
             if held {
                 together.extend(asked);
