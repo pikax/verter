@@ -89,7 +89,8 @@ fn function_type(function: &Function<'_>, source: &str) -> Option<String> {
 }
 
 /// `(id: number, at?: string) => void` for a function whose result type is
-/// written. A parameter with a default is optional to a caller.
+/// written. A caller can leave out a parameter with a default, unless one after
+/// it is required: then the caller passes `undefined` for it.
 fn signature(
     type_parameters: Option<&TSTypeParameterDeclaration<'_>>,
     this: Option<&TSThisParameter<'_>>,
@@ -99,6 +100,10 @@ fn signature(
 ) -> Option<String> {
     let result = type_syntax_display(&result?.type_annotation, source)?;
     let slice = |span: oxc_span::Span| source.get(span.start as usize..span.end as usize);
+    let required = parameters
+        .items
+        .iter()
+        .rposition(|parameter| !parameter.optional && parameter.initializer.is_none());
     let annotated = |mut text: String, annotation: Option<&TSTypeAnnotation<'_>>| {
         if let Some(annotation) = annotation {
             text.push_str(": ");
@@ -111,12 +116,24 @@ fn signature(
         let annotation = this.type_annotation.as_deref();
         written.push(annotated("this".to_string(), annotation)?);
     }
-    for parameter in &parameters.items {
+    for (index, parameter) in parameters.items.iter().enumerate() {
         let mut text = slice(parameter.pattern.span())?.to_string();
-        if parameter.optional || parameter.initializer.is_some() {
+        let annotation = parameter.type_annotation.as_deref();
+        let omissible = parameter.optional || parameter.initializer.is_some();
+        let before_required = required.is_some_and(|required| index < required);
+        if omissible && !before_required {
             text.push('?');
         }
-        written.push(annotated(text, parameter.type_annotation.as_deref())?);
+        let mut text = annotated(text, annotation)?;
+        if let Some(annotation) = annotation.filter(|_| omissible && before_required) {
+            if ends_in_a_type_of_its_own(&annotation.type_annotation) {
+                let written = slice(annotation.type_annotation.span())?;
+                text.insert(text.len() - written.len(), '(');
+                text.push(')');
+            }
+            text.push_str(" | undefined");
+        }
+        written.push(text);
     }
     if let Some(rest) = &parameters.rest {
         let text = format!("...{}", slice(rest.rest.argument.span())?);
@@ -128,4 +145,12 @@ fn signature(
     };
     let parameters = written.join(", ");
     Some(format!("{type_parameters}({parameters}) => {result}"))
+}
+
+/// Whether a `|` behind the type would belong to its last part.
+fn ends_in_a_type_of_its_own(written: &TSType<'_>) -> bool {
+    matches!(
+        written,
+        TSType::TSFunctionType(_) | TSType::TSConstructorType(_) | TSType::TSConditionalType(_)
+    )
 }
