@@ -4,8 +4,8 @@
 use super::support::{assert_lines, Files};
 use verter_embed::{
     component_of_virtual_file, virtual_document, virtual_project, AnalyzeError, ByteRange,
-    ComponentInput, FileAccess, NoFiles, Origin, RequestOutcome, ScriptKind, VirtualDocument,
-    VirtualProject,
+    ComponentInput, ConstructKind, FileAccess, NoFiles, Origin, RequestOutcome, ScriptKind,
+    StandsFor, VirtualDocument, VirtualProject,
 };
 
 const CARD: &str = r#"<script setup lang="ts">
@@ -19,6 +19,22 @@ let count = 0
   <p v-if="count > 1">{{ label.length }}</p>
 </template>
 <style>p { width: v-bind(count) }</style>
+"#;
+
+/// A component that declares every part of its surface.
+pub(super) const FORM: &str = r#"<script setup lang="ts" generic="Item extends string">
+import { ref } from 'vue'
+const props = defineProps<{ title: string; pick?: Item }>()
+const emit = defineEmits<{ save: [id: number] }>()
+const slots = defineSlots<{ footer(props: { total: number }): unknown }>()
+const open = defineModel<boolean>('open')
+const field = ref<HTMLInputElement>()
+const focus = () => field.value?.focus()
+defineExpose({ focus })
+</script>
+<template>
+  <input ref="field" @input="emit('save', 1)"><slot name="footer" :total="title.length" />
+</template>
 "#;
 
 fn document(path: &str, source: &str) -> VirtualDocument {
@@ -328,4 +344,124 @@ fn inputs_that_make_no_project_are_refused() {
     }
     let refused = virtual_project(&[row("src/row.css")], NoFiles);
     assert!(matches!(refused, Err(AnalyzeError::UnsupportedFile { .. })));
+}
+
+#[test]
+fn a_synthesized_declaration_says_what_it_stands_for() {
+    let form = document("src/Form.vue", FORM);
+    assert!(form.complete, "{:?}", form.diagnostics);
+    let text = &form.text;
+    for (after, name, kind, written) in [
+        (
+            "declare const ",
+            "__VerterPublicComponent",
+            ConstructKind::Component,
+            FORM,
+        ),
+        (
+            "type __VerterPublicProps",
+            "Item",
+            ConstructKind::GenericParameter,
+            "Item extends string",
+        ),
+        (
+            "type __VerterPublicProps",
+            "title",
+            ConstructKind::Props,
+            "title",
+        ),
+        (
+            "type __VerterPublicProps",
+            "\"open\"",
+            ConstructKind::Model,
+            "defineModel<boolean>('open')",
+        ),
+        (
+            "type __VerterPublicInstance",
+            "$props:",
+            ConstructKind::Props,
+            "defineProps<{ title: string; pick?: Item }>()",
+        ),
+        (
+            "type __VerterPublicInstance",
+            "$emit:",
+            ConstructKind::Emits,
+            "defineEmits<{ save: [id: number] }>()",
+        ),
+        (
+            "type __VerterPublicInstance",
+            "$slots:",
+            ConstructKind::Slots,
+            "defineSlots<{ footer(props: { total: number }): unknown }>()",
+        ),
+        (
+            "const ",
+            "__VerterExposedValue",
+            ConstructKind::Exposed,
+            "defineExpose({ focus })",
+        ),
+        (
+            "const ",
+            "__VerterRef_0",
+            ConstructKind::TemplateRef,
+            "field",
+        ),
+    ] {
+        let declared = find(text, after, name);
+        assert_eq!(form.to_original(declared), None, "{name}");
+        let Some(StandsFor::Construct {
+            kind: told, range, ..
+        }) = form.stands_for(declared)
+        else {
+            panic!("{name}: {:?}", form.stands_for(declared));
+        };
+        assert_eq!((told, range.slice(FORM)), (kind, written), "{name}");
+    }
+
+    let helper = find(text, "declare function ", "__VerterExposed");
+    assert_eq!(form.stands_for(helper), Some(StandsFor::Helper));
+    // The author's own text stands for itself, and two parts for nothing known.
+    let authored = find(text, "", "const focus = ");
+    assert!(form.to_original(authored).is_some());
+    assert_eq!(form.stands_for(authored), None);
+    let whole = ByteRange::new(0, text.len());
+    assert_eq!(form.stands_for(whole), Some(StandsFor::Unknown));
+    let outside = ByteRange::new(0, text.len() + 1);
+    assert_eq!(form.stands_for(outside), None);
+}
+
+/// A surface no macro declares is the component's own, and a JavaScript
+/// document says the same as a TypeScript one.
+#[test]
+fn what_no_macro_declares_stands_for_the_component() {
+    let options = "<script>\nexport default { props: { msg: String } }\n</script>\n<template><p>{{ msg }}</p></template>\n";
+    let setup = "<script setup>\nconst { size } = defineProps({ size: Number })\n</script>\n<template><p>{{ size }}</p></template>\n";
+    let instance = "import(\"vue\").ComponentPublicInstance, ";
+    for (source, after, name, kind, written) in [
+        (
+            setup,
+            instance,
+            "$props:",
+            ConstructKind::Props,
+            "defineProps({ size: Number })",
+        ),
+        (setup, instance, "$emit:", ConstructKind::Component, setup),
+        (
+            options,
+            "",
+            "__VerterPublicComponent",
+            ConstructKind::Component,
+            "export default { props: { msg: String } }",
+        ),
+    ] {
+        let made = document("src/Item.vue", source);
+        let declared = find(&made.text, after, name);
+        let Some(StandsFor::Construct {
+            kind: told, range, ..
+        }) = made.stands_for(declared)
+        else {
+            panic!("{name}: {:?} in {}", made.stands_for(declared), made.text);
+        };
+        assert_eq!((told, range.slice(source)), (kind, written), "{name}");
+    }
 }

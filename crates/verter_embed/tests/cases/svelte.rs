@@ -3,8 +3,8 @@
 use super::support::{assert_lines, Files, Texts};
 use verter_embed::{
     analyze, component_of_virtual_file, support, virtual_document, virtual_project, BlockKind,
-    ComponentAnalysis, ComponentInput, ComponentLanguage, NoFiles, ScriptKind, Severity,
-    SupportLevel, TemplateStatus, VirtualDocument,
+    ByteRange, ComponentAnalysis, ComponentInput, ComponentLanguage, ConstructKind, NoFiles,
+    ScriptKind, Severity, StandsFor, SupportLevel, TemplateStatus, VirtualDocument,
 };
 
 const PANEL: &str = r#"<script module lang="ts">
@@ -378,4 +378,33 @@ fn a_project_holds_the_components_its_imports_reach() {
         .collect();
     names.sort_unstable();
     assert_eq!(names, ["app/Card.svelte.jsx", "app/Panel.svelte.tsx"]);
+}
+
+#[test]
+fn a_synthesized_declaration_says_what_it_stands_for() {
+    let source = "<script lang=\"ts\">\n  let { depth }: { depth: number } = $props()\n</script>\n{#if depth > 0}<svelte:self depth={depth - 1} />{/if}\n";
+    let tree = document(source);
+    let told = |name: &str| {
+        let start = tree.text.find(name).expect("the declaration");
+        tree.stands_for(ByteRange::new(start, start + name.len()))
+    };
+    for (name, kind, written) in [
+        (
+            "__VerterSelfProps",
+            ConstructKind::Props,
+            "{ depth: number }",
+        ),
+        ("__verter_self", ConstructKind::Component, source),
+        ("__VerterPublicComponent", ConstructKind::Component, source),
+    ] {
+        let Some(StandsFor::Construct {
+            kind: told, range, ..
+        }) = told(name)
+        else {
+            panic!("{name}: {:?}", told(name));
+        };
+        assert_eq!((told, range.slice(source)), (kind, written), "{name}");
+    }
+    assert_eq!(told("__verter_render"), Some(StandsFor::Helper));
+    assert_eq!(told("let { depth }"), None);
 }

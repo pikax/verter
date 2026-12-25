@@ -75,7 +75,8 @@ const wrong: number = 'text'
 
 const MATH: &str = "export const double = (n: number): number => n * 2\n";
 
-fn check(typescript: &Path, project: &VirtualProject) -> Value {
+/// What `typescript_host.cjs` reads: `project`, and the options it needs.
+pub(super) fn program(project: &VirtualProject) -> Value {
     let mut options = json!({ "strict": true, "module": "esnext", "checkJs": true });
     for option in REQUIRED_COMPILER_OPTIONS {
         options[option.name] = match option.value {
@@ -96,23 +97,25 @@ fn check(typescript: &Path, project: &VirtualProject) -> Value {
             target.is_some_and(|target| target.package),
         ])
     });
-    let payload = json!({
+    json!({
         "options": options,
         "documents": documents.collect::<Vec<_>>(),
         "files": files.collect::<Vec<_>>(),
         "imports": imports.collect::<Vec<_>>(),
-    });
+    })
+}
 
+pub(super) fn check(package: &Path, program: &Value) -> Value {
     let mut node = Command::new("node")
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/typescript_host.cjs"))
-        .arg(typescript)
+        .arg(package.join("node_modules/typescript/lib/typescript.js"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .expect("node starts");
     let mut stdin = node.stdin.take().expect("piped");
     stdin
-        .write_all(payload.to_string().as_bytes())
+        .write_all(program.to_string().as_bytes())
         .expect("the host reads its input");
     drop(stdin);
     let output = node.wait_with_output().expect("the host ends");
@@ -142,10 +145,7 @@ fn a_plain_typescript_program_checks_components_and_its_errors_map_back() {
     let project = virtual_project(&inputs, Disk).expect("the project");
     assert!(project.documents.iter().all(|document| document.complete));
 
-    let answer = check(
-        Path::new(&format!("{root}/node_modules/typescript/lib/typescript.js")),
-        &project,
-    );
+    let answer = check(&package, &program(&project));
     assert_eq!(answer["unknown"], json!([]), "imports nobody resolved");
 
     let broken = at("Broken.vue");
