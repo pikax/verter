@@ -48,12 +48,13 @@ pub(super) fn append_svelte_public_facade<'a>(
             ", {}, \"\">} */ (/** @type {unknown} */ (null));\nexport default __VerterPublicComponent;\n",
         ),
     };
-    let prefix = synthesized.whole(ct, prefix, component);
-    let suffix = synthesized.whole(ct, suffix, component);
+    let mut declared = synthesized.text();
+    declared.push_for(prefix, component);
+    let prefix = synthesized.place(ct, &declared);
+    let props_ty = ct.alloc_str(props_ty);
     let mut fragments = Vec::with_capacity(props_ty.lines().count() + 2);
     fragments.push((at, None, prefix));
     if let Some(span) = source_span {
-        let props_ty = ct.alloc_str(props_ty);
         // An InsertedMapped chunk owns one source-map token. Source-map state
         // does not carry across a generated newline, so a multiline authored
         // annotation must start a mapped chunk on every line. The copied bytes
@@ -65,7 +66,7 @@ pub(super) fn append_svelte_public_facade<'a>(
             source_offset += line.len() as u32;
         }
     } else {
-        fragments.push((at, None, synthesized.whole(ct, props_ty, component)));
+        fragments.push((at, None, props_ty));
     }
     fragments.push((at, None, suffix));
     ct.batch_prepend_left_with_source_map(&fragments);

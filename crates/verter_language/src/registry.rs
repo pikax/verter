@@ -9,12 +9,6 @@ use crate::language::{FileLanguage, ScriptSourceType};
 /// id for a `.svelte.ts` / `.svelte.js` standalone rune module).
 pub const SVELTE_RUNE_MODULE_LANGUAGE_ID: &str = "svelte_rune_module";
 
-/// The ending of the files of the Vue carrier.
-pub const VUE_SUFFIX: &str = ".vue";
-
-/// The ending of the files of the Svelte carrier.
-pub const SVELTE_SUFFIX: &str = ".svelte";
-
 /// A project-gated candidate classification.
 ///
 /// The row's extension names a language only in projects with the
@@ -170,8 +164,8 @@ impl LanguageRegistry {
     /// The built-in rows: the TS/JS script family plus the `.vue` and
     /// `.svelte` framework carriers.
     pub fn built_in() -> Self {
-        let vue_row = LanguageRow::carrier(&VUE_SUFFIX[1..], FileLanguage::vue());
-        let svelte_row = LanguageRow::carrier(&SVELTE_SUFFIX[1..], FileLanguage::svelte());
+        let vue_row = LanguageRow::carrier("vue", FileLanguage::vue());
+        let svelte_row = LanguageRow::carrier("svelte", FileLanguage::svelte());
         // Svelte 5 standalone rune modules. These are NOT carriers — they are
         // adapter-module SCRIPTS (`FileLanguage::adapter_module`), matched
         // BEFORE the plain `.ts` / `.js` rows by the longest-suffix-first sort
@@ -296,6 +290,19 @@ impl LanguageRegistry {
                 _ => None,
             })
             .collect()
+    }
+
+    /// The ending (`".vue"`) of the files of the carrier `language`, or
+    /// `None` when no static row has it. The longest one, if it has several.
+    pub fn carrier_suffix(&self, language: &FileLanguage) -> Option<&str> {
+        self.rows
+            .iter()
+            .find_map(|(suffix, row)| match &row.classification {
+                RowClassification::Static(own) if own.is_framework_carrier() && own == language => {
+                    Some(suffix.as_str())
+                }
+                _ => None,
+            })
     }
 
     /// Resolve an EDITOR `language_id` (the client's `TextDocumentItem`
@@ -619,16 +626,13 @@ mod tests {
     }
 
     #[test]
-    fn a_carrier_suffix_is_the_extension_of_that_carrier() {
+    fn a_carrier_suffix_names_files_of_that_carrier_only() {
         let registry = LanguageRegistry::built_in();
-        assert_eq!(
-            registry.carrier_rows(),
-            [
-                (&SVELTE_SUFFIX[1..], FileLanguage::svelte()),
-                (&VUE_SUFFIX[1..], FileLanguage::vue()),
-            ]
-        );
-        assert!(VUE_SUFFIX.starts_with('.') && SVELTE_SUFFIX.starts_with('.'));
+        assert_eq!(registry.carrier_suffix(&FileLanguage::vue()), Some(".vue"));
+        // Not the longer `.svelte.ts`, which is a module and no component.
+        let svelte = registry.carrier_suffix(&FileLanguage::svelte());
+        assert_eq!(svelte, Some(".svelte"));
+        assert_eq!(registry.carrier_suffix(&FileLanguage::script_ts()), None);
     }
 
     #[test]

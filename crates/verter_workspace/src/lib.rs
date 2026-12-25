@@ -125,7 +125,6 @@ mod test_allocator;
 pub mod traits;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod tsgo_virtual_config;
-pub mod type_references;
 pub mod types;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod virtual_config;

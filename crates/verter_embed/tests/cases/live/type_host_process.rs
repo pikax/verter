@@ -169,9 +169,8 @@ fn a_request_can_be_given_up_on() {
 }
 
 /// Ask `host` about `b.ts`, whose file is held until `release` is used or gone,
-/// and at the same time about `a.ts` with a token that is not cancelled, which is
-/// in the queue or on its way there when `end` is called. The answers both have
-/// after `end`, while the file is held as `end` left it.
+/// and behind it about `a.ts` with a token that is not cancelled. The answers
+/// both have after `end`, while the file is held as `end` left it.
 fn answers_after(
     host: &TypeHost,
     reached: &Receiver<()>,

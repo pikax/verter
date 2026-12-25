@@ -670,8 +670,6 @@ struct ElementScopeSite {
     is_component: bool,
     /// The owning element's tag name.
     name: String,
-    /// The use of the owning element.
-    stands_for: StandsFor,
     /// The element's open-tag span start (the IIFE anchor).
     open_start: u32,
     /// The element's open-tag span end (the props-wiring insertion point).
@@ -682,24 +680,11 @@ struct ElementScopeSite {
     snippets: Vec<SnippetMove>,
 }
 
-/// The use of `el`, for the text written around it.
-fn element_use(el: &SvelteElement) -> StandsFor {
-    let kind = match el.kind {
-        SvelteElementKind::Component
-        | SvelteElementKind::Special(SvelteSpecialKind::Component | SvelteSpecialKind::SelfRef) => {
-            ConstructKind::ComponentUse
-        }
-        _ => ConstructKind::Element,
-    };
-    construct(kind, el.name_span)
-}
-
 impl ElementScopeSite {
     fn new(el: &SvelteElement, snippets: Vec<SnippetMove>) -> Self {
         Self {
             is_component: matches!(el.kind, SvelteElementKind::Component),
             name: el.name.clone(),
-            stands_for: element_use(el),
             open_start: el.open_span.start,
             open_end: el.open_span.end,
             close_end: el.close_span.unwrap_or(el.open_span).end,
@@ -761,21 +746,16 @@ impl<M: verter_audit::observe::ObserveExec> TemplateProjector<'_, '_, M> {
         let decl_moves = std::mem::take(&mut self.decl_moves);
         for decl in &decl_moves {
             let kw = if decl.is_let { "let " } else { "const " };
-            let stands_for = construct(ConstructKind::TemplateExpression, decl.inner_span);
             match &decl.text_rewrite {
                 None => {
                     // The mapped path — the original inner bytes are MOVED to the
                     // anchor (kept mapped via `move_wrapped`).
-                    let prefix = self
-                        .synthesized
-                        .whole(self.ct, &format!("\n{kw}"), stands_for);
-                    let suffix = self.synthesized.whole(self.ct, ";\n", stands_for);
-                    self.ct.move_wrapped_allocated(
+                    self.ct.move_wrapped(
                         decl.inner_span.start,
                         decl.inner_span.end,
                         first,
-                        Some(prefix),
-                        Some(suffix),
+                        &format!("\n{kw}"),
+                        ";\n",
                     );
                 }
                 Some(rewritten) => {
@@ -787,11 +767,12 @@ impl<M: verter_audit::observe::ObserveExec> TemplateProjector<'_, '_, M> {
                     // ABOVE the render header (which is `prepend_left(first, …)` at
                     // the very end — prepends sit before appends at the same index).
                     self.ct.remove(decl.inner_span.start, decl.inner_span.end);
-                    let declaration = self.synthesized.whole(
-                        self.ct,
+                    let mut declaration = self.synthesized.text();
+                    declaration.push_for(
                         &format!("\n{kw}{rewritten};\n"),
-                        stands_for,
+                        construct(ConstructKind::TemplateExpression, decl.inner_span),
                     );
+                    let declaration = self.synthesized.place(self.ct, &declaration);
                     self.ct.append_left_allocated(first, declaration);
                 }
             }
@@ -843,10 +824,7 @@ impl<M: verter_audit::observe::ObserveExec> TemplateProjector<'_, '_, M> {
         // still nests its IIFE closer INSIDE the render fragment.
         // The file is made a module by the PUBLIC-FACADE `export default`
         // appended after the projector runs.
-        let closer = self
-            .synthesized
-            .whole(self.ct, "\n</>);\n}\n", StandsFor::Helper);
-        self.ct.append_left_allocated(last, closer);
+        self.ct.append_left(last, "\n</>);\n}\n");
     }
 
     /// Emit one hoisted snippet declarator at the scope top.
@@ -854,10 +832,9 @@ impl<M: verter_audit::observe::ObserveExec> TemplateProjector<'_, '_, M> {
     /// The declarator is moved to BEFORE the `;function __verter_render()`
     /// header we prepended at `scope_anchor` — i.e. it relocates the mapped
     /// snippet body to the scope top while branding it through
-    /// `__verter_snippet`. It starts a line of its own: the script before it
-    /// need not end with a line break or a semicolon.
+    /// `__verter_snippet`.
     fn emit_snippet_declarator(&mut self, scope_anchor: u32, snip: &SnippetMove) {
-        self.emit_snippet_binding(scope_anchor, snip, "\nconst ", "");
+        self.emit_snippet_binding(scope_anchor, snip, "const ", "");
     }
 
     /// Emit one snippet binding while moving every unchanged authored chunk
@@ -870,13 +847,12 @@ impl<M: verter_audit::observe::ObserveExec> TemplateProjector<'_, '_, M> {
         prefix: &str,
         annotation: &str,
     ) {
-        let snippet = construct(ConstructKind::TemplateExpression, snip.name_span);
         let mut header_tail = self.synthesized.text();
         header_tail.push_str(annotation);
         match (&snip.params_rewrite, snip.params) {
             (Some(params), written) => {
                 header_tail.push_str(" = __verter_snippet((");
-                let stands_for = written.map_or(snippet, |written| {
+                let stands_for = written.map_or(StandsFor::Unknown, |written| {
                     construct(ConstructKind::TemplateExpression, written)
                 });
                 header_tail.push_for(params, stands_for);
@@ -887,41 +863,33 @@ impl<M: verter_audit::observe::ObserveExec> TemplateProjector<'_, '_, M> {
             }
             _ => header_tail.push_str(" = __verter_snippet(() => (<>\n"),
         }
-        header_tail.stands_for_since(0, snippet);
-        let prefix = self.synthesized.whole(self.ct, prefix, snippet);
+        let prefix = (!prefix.is_empty()).then(|| self.ct.alloc_str(prefix));
         let header_tail = self.synthesized.place(self.ct, &header_tail);
         self.ct.move_wrapped_allocated(
             snip.name_span.start,
             snip.name_span.end,
             scope_anchor,
-            Some(prefix),
+            prefix,
             Some(header_tail),
         );
         if snip.params_rewrite.is_none() {
             if let Some(params) = snip.params.filter(|params| params.start < params.end) {
-                let suffix = self.synthesized.whole(self.ct, ") => (<>\n", snippet);
-                self.ct.move_wrapped_allocated(
-                    params.start,
-                    params.end,
-                    scope_anchor,
-                    None,
-                    Some(suffix),
-                );
+                self.ct
+                    .move_wrapped(params.start, params.end, scope_anchor, "", ") => (<>\n");
             }
         }
         // Move the snippet body separately so both the public binding name and
         // parameter declarations/body retain their source-map identity.
-        let closer = self.synthesized.whole(self.ct, "\n</>));\n", snippet);
         if snip.body_span.start < snip.body_span.end {
-            self.ct.move_wrapped_allocated(
+            self.ct.move_wrapped(
                 snip.body_span.start,
                 snip.body_span.end,
                 scope_anchor,
-                None,
-                Some(closer),
+                "",
+                "\n</>));\n",
             );
         } else {
-            self.ct.append_left_allocated(scope_anchor, closer);
+            self.ct.append_left(scope_anchor, "\n</>));\n");
         }
     }
 
@@ -1170,10 +1138,7 @@ impl<M: verter_audit::observe::ObserveExec> TemplateProjector<'_, '_, M> {
             self.emit_snippet_binding(anchor, snip, &prefix, &annotation);
         }
 
-        let opener = self
-            .synthesized
-            .whole(self.ct, "return (\n", site.stands_for);
-        self.ct.append_left_allocated(anchor, opener);
+        self.ct.append_left(anchor, "return (\n");
     }
 
     /// The in-element half of an element snippet scope: the component's
@@ -1183,21 +1148,15 @@ impl<M: verter_audit::observe::ObserveExec> TemplateProjector<'_, '_, M> {
     /// insertions during the walk — opens AFTER this element's scope closes.
     fn emit_element_snippet_scope_tail(&mut self, site: &ElementScopeSite) {
         if site.is_component {
-            let mut insertion = self.synthesized.text();
-            for snip in &site.snippets {
-                insertion.push_for(
-                    &format!(" {}={{{}}}", snip.name, snip.name),
-                    construct(ConstructKind::TemplateExpression, snip.name_span),
-                );
-            }
-            let insertion = self.synthesized.place(self.ct, &insertion);
+            let insertion = site.snippets.iter().fold(String::new(), |mut out, snip| {
+                use std::fmt::Write;
+                let _ = write!(out, " {}={{{}}}", snip.name, snip.name);
+                out
+            });
             self.ct
-                .append_left_allocated(site.open_end.saturating_sub(1), insertion);
+                .append_left(site.open_end.saturating_sub(1), &insertion);
         }
-        let closer = self
-            .synthesized
-            .whole(self.ct, "\n); })()}", site.stands_for);
-        self.ct.append_left_allocated(site.close_end, closer);
+        self.ct.append_left(site.close_end, "\n); })()}");
     }
 
     /// Add a private direct-call check for a component's prop bag.
@@ -1238,11 +1197,9 @@ impl<M: verter_audit::observe::ObserveExec> TemplateProjector<'_, '_, M> {
                 "/** @type {import(\"svelte\").ComponentInternals} */ (null)".to_string()
             }
         };
-        let checked = element_use(el);
         let mut segments = vec![(
             format!(" {{...(__verter_component({})({}, {{ ", el.name, internals),
             None,
-            checked,
         )];
         let mut has_props = false;
         for attr in &el.attributes {
@@ -1264,13 +1221,6 @@ impl<M: verter_audit::observe::ObserveExec> TemplateProjector<'_, '_, M> {
                     } else {
                         (format!("{name:?}"), None)
                     };
-                    let written = match value {
-                        Some(
-                            SvelteAttributeValue::Expression(span)
-                            | SvelteAttributeValue::Text(span),
-                        ) => construct(ConstructKind::TemplateExpression, *span),
-                        _ => checked,
-                    };
                     let value = match value {
                         Some(SvelteAttributeValue::Expression(span)) => {
                             let raw = self.slice(*span).to_string();
@@ -1283,17 +1233,17 @@ impl<M: verter_audit::observe::ObserveExec> TemplateProjector<'_, '_, M> {
                         None => "true".to_string(),
                     };
                     if has_props {
-                        segments.push((", ".to_string(), None, checked));
+                        segments.push((", ".to_string(), None));
                     }
-                    segments.push((key, key_source, checked));
-                    segments.push((format!(": {value}"), None, written));
+                    segments.push((key, key_source));
+                    segments.push((format!(": {value}"), None));
                     has_props = true;
                 }
                 SvelteAttributeKind::Spread(span) => {
                     let raw = self.slice(*span).trim().to_string();
                     let expr = raw.strip_prefix("...").unwrap_or(&raw).trim().to_string();
                     if has_props {
-                        segments.push((", ".to_string(), None, checked));
+                        segments.push((", ".to_string(), None));
                     }
                     // Parentheses and store rewrites make this spelling differ
                     // from the authored spread. Keep it synthetic; the ordinary
@@ -1301,7 +1251,6 @@ impl<M: verter_audit::observe::ObserveExec> TemplateProjector<'_, '_, M> {
                     segments.push((
                         format!("...({})", self.rewrite_store_subs_in_text(&expr)),
                         None,
-                        construct(ConstructKind::TemplateExpression, *span),
                     ));
                     has_props = true;
                 }
@@ -1336,7 +1285,7 @@ impl<M: verter_audit::observe::ObserveExec> TemplateProjector<'_, '_, M> {
                         dir.local.clone()
                     };
                     if has_props {
-                        segments.push((", ".to_string(), None, checked));
+                        segments.push((", ".to_string(), None));
                     }
                     let local_source_start = self
                         .slice(attr.span)
@@ -1350,27 +1299,23 @@ impl<M: verter_audit::observe::ObserveExec> TemplateProjector<'_, '_, M> {
                         // spellings, not byte-identical authored ranges.
                         (format!("{name:?}"), None)
                     };
-                    segments.push((key, key_source, checked));
-                    segments.push((
-                        format!(": ({value})"),
-                        None,
-                        construct(ConstructKind::TemplateExpression, *span),
-                    ));
+                    segments.push((key, key_source));
+                    segments.push((format!(": ({value})"), None));
                     has_props = true;
                 }
                 _ => {}
             }
         }
-        segments.push((" }), {})}".to_string(), None, checked));
+        segments.push((" }), {})}".to_string(), None));
         let close_offset = if el.self_closing { 2 } else { 1 };
         if let Some(at) = el.open_span.end.checked_sub(close_offset) {
             let mapped = segments
                 .iter()
-                .map(|(content, source_start, stands_for)| {
+                .map(|(content, source_start)| {
                     (
                         at,
                         source_start.map(|source_start| (source_start, 0)),
-                        self.synthesized.whole(self.ct, content, *stands_for),
+                        self.ct.alloc_str(content),
                     )
                 })
                 .collect::<Vec<_>>();

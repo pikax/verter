@@ -19,7 +19,6 @@ use verter_workspace::resolver::ide_project_config;
 use verter_workspace::snapshot_builder::{
     build_selected_projects_snapshot, configured_ide_project,
 };
-use verter_workspace::type_references::TypeReferences;
 use verter_workspace::workspace_snapshot::SnapshotGeneration;
 use verter_workspace::{
     CanonicalPath, MemoryOptions, MemoryWorkspace, SuppliedFileSource, SuppliedFiles,
@@ -226,7 +225,6 @@ impl ProjectFiles {
         Ambient {
             declarations: named_declarations(configuration),
             packages: load_type_packages(workspace, &config),
-            references: TypeReferences::new(workspace, Some(&config)),
             config,
         }
     }
@@ -271,8 +269,6 @@ pub(crate) struct Ambient {
     pub(crate) declarations: Vec<String>,
     /// The packages of its `types`.
     pub(crate) packages: Vec<String>,
-    /// How those and the type references of its files are resolved.
-    pub(crate) references: TypeReferences,
 }
 
 /// The caller's files under the engine's ids.

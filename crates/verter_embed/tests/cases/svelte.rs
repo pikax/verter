@@ -436,12 +436,6 @@ fn markup_nested_too_deep_is_reported_and_leaves_the_result_incomplete() {
     }
 }
 
-/// The extension of a component file is known where a constant needs it.
-const EXTENSIONS: [&str; 2] = [
-    ComponentLanguage::Vue.extension(),
-    ComponentLanguage::Svelte.extension(),
-];
-
 #[test]
 fn the_support_report_needs_no_file_and_agrees_with_the_results() {
     let svelte = support(ComponentLanguage::Svelte);
@@ -464,13 +458,6 @@ fn the_support_report_needs_no_file_and_agrees_with_the_results() {
         ComponentLanguage::of_path("app/Panel.svelte"),
         Some(ComponentLanguage::Svelte)
     );
-    for (extension, language) in EXTENSIONS
-        .into_iter()
-        .zip([ComponentLanguage::Vue, ComponentLanguage::Svelte])
-    {
-        let path = format!("app/Panel{extension}");
-        assert_eq!(ComponentLanguage::of_path(&path), Some(language));
-    }
     // A module of runes is a script, not a component.
     assert_eq!(ComponentLanguage::of_path("app/state.svelte.ts"), None);
     assert!(analyze(&ComponentInput::new("app/state.svelte.ts", ""), NoFiles).is_err());

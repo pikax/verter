@@ -2,7 +2,6 @@
 
 use verter_compiler::svelte::template_inventory::{SvelteComponentUsage, SvelteUsageKind};
 use verter_compiler::{builtin_component, camelize};
-use verter_macro_dto::model_modifiers_prop_name;
 use verter_session::SvelteMarkup;
 use verter_session_query::analysis::file_analysis::FileAnalysisSnapshot;
 use verter_session_query::analysis::template::{
@@ -237,8 +236,8 @@ fn pass_in(usage: &mut ComponentUsage, element: &TemplateElement) {
     }
 }
 
-/// `v-model` passes a prop and listens for its update, and passes what modifiers
-/// it has in a second prop. One without an expression passes nothing, as in Vue.
+/// `v-model` passes a prop and listens for its update. One without an
+/// expression passes nothing, as in Vue.
 fn pass_in_model(usage: &mut ComponentUsage, directive: &TemplateDirective) {
     let written = directive.expression.as_deref().unwrap_or_default();
     let Some(value) = directive
@@ -264,16 +263,6 @@ fn pass_in_model(usage: &mut ComponentUsage, directive: &TemplateDirective) {
     };
     let name_range = byte_range(name_span);
     let range = byte_range(directive.span);
-    let modifiers = directive.modifier_spans.first();
-    if let Some((first, last)) = modifiers.zip(directive.modifier_spans.last()) {
-        usage.props.push(UsedProp {
-            name: name.as_deref().map(model_modifiers_prop_name),
-            name_range: byte_range(Span::new(first.start, last.end)),
-            range,
-            value_range: None,
-            bound: true,
-        });
-    }
     usage.props.push(UsedProp {
         name,
         name_range,

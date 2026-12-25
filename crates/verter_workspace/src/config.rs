@@ -1007,46 +1007,30 @@ pub fn raw_paths_json(
 /// are part of every program of the configuration. A configuration that does not
 /// name any takes over what it extends, the last base winning.
 pub fn load_type_packages(ws: &dyn WorkspaceRead, tsconfig_path: &str) -> Vec<String> {
-    effective_option(ws, tsconfig_path, "types", 0)
-        .map(|(_, packages)| packages)
-        .unwrap_or_default()
+    type_packages_inner(ws, tsconfig_path, 0).unwrap_or_default()
 }
 
-/// The directories `compilerOptions.typeRoots` names, each relative to the
-/// configuration that sets it, or `None` when no `typeRoots` is in effect.
-/// Inherited as [`load_type_packages`] is.
-pub fn load_type_roots(ws: &dyn WorkspaceRead, tsconfig_path: &str) -> Option<Vec<String>> {
-    let (directory, roots) = effective_option(ws, tsconfig_path, "typeRoots", 0)?;
-    let resolved = roots
-        .iter()
-        .map(|root| resolve_path_value(&directory, root));
-    Some(resolved.collect())
-}
-
-/// The list in effect for the compiler option `name`, with the directory of the
-/// configuration that sets it. `None` when neither the configuration nor what it
-/// extends sets the option.
-fn effective_option(
+/// `None` when neither the configuration nor what it extends declares `types`.
+fn type_packages_inner(
     ws: &dyn WorkspaceRead,
     tsconfig_path: &str,
-    name: &str,
     depth: u8,
-) -> Option<(String, Vec<String>)> {
+) -> Option<Vec<String>> {
     if depth > MAX_TSCONFIG_EXTENDS_DEPTH {
         return None;
     }
     let content = ws.read_file(tsconfig_path)?;
     let json: serde_json::Value = serde_json::from_str(&strip_json_comments(&content)).ok()?;
-    let directory = parent_dir(tsconfig_path);
     if let Some(options) = json.get("compilerOptions") {
-        if options.get(name).is_some() {
-            return Some((directory, json_string_array(options, name)));
+        if options.get("types").is_some() {
+            return Some(json_string_array(options, "types"));
         }
     }
+    let directory = parent_dir(tsconfig_path);
     let bases = extends_specs(&json).into_iter().rev();
     bases
         .filter_map(|spec| resolve_tsconfig_extends(ws, &directory, spec))
-        .find_map(|base| effective_option(ws, &base, name, depth + 1))
+        .find_map(|base| type_packages_inner(ws, &base, depth + 1))
 }
 
 /// Array-`extends` overlay for `raw_paths_json`: last-wins per declared key.

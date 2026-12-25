@@ -1,6 +1,6 @@
 //! What is answered for each component language, without a file at hand.
 
-use verter_language::{LanguageRegistry, StaticClassification, SVELTE_SUFFIX, VUE_SUFFIX};
+use verter_language::{FileLanguage, LanguageRegistry, StaticClassification};
 
 use crate::type_host::queries_of;
 
@@ -17,11 +17,14 @@ impl ComponentLanguage {
     pub const ALL: &'static [Self] = &[Self::Vue, Self::Svelte];
 
     /// The extension of its files, with the dot.
-    pub const fn extension(self) -> &'static str {
-        match self {
-            Self::Vue => VUE_SUFFIX,
-            Self::Svelte => SVELTE_SUFFIX,
-        }
+    pub fn extension(self) -> &'static str {
+        let language = match self {
+            Self::Vue => FileLanguage::vue(),
+            Self::Svelte => FileLanguage::svelte(),
+        };
+        LanguageRegistry::global()
+            .carrier_suffix(&language)
+            .expect("every component language is registered")
     }
 
     /// The language of the component at `path`, by its extension. `None` for

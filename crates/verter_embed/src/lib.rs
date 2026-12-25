@@ -18,8 +18,7 @@
 //!
 //! [`virtual_document`] generates the TypeScript module that stands for a
 //! component in type analysis, with a mapping between the two.
-//! [`virtual_project`] adds every other file such a TypeScript program needs, and
-//! [`virtual_projects`] does so for files of several `tsconfig.json`.
+//! [`virtual_project`] adds every other file such a TypeScript program needs.
 //!
 //! [`TypeHost`] answers what TypeScript resolves at a position of a component
 //! or a module, with a compiler the caller supplies.
