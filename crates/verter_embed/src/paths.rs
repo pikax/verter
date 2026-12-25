@@ -225,6 +225,12 @@ mod tests {
             ("C:\\app\\src\\App.vue", None, "c:/app/src/App.vue", 3),
             ("\\\\?\\C:\\app\\App.vue", None, "c:/app/App.vue", 2),
             (
+                "\\\\?\\UNC\\host\\share\\app\\App.vue",
+                None,
+                "//host/share/app/App.vue",
+                2,
+            ),
+            (
                 "\\\\host\\share\\app\\App.vue",
                 None,
                 "//host/share/app/App.vue",
@@ -249,6 +255,14 @@ mod tests {
             ("/src/App.vue", Some("src")),
             ("App.vue?raw", None),
             ("", None),
+            // Windows' own spelling hides nothing that would be left out, and
+            // is no relative path where nothing else spells the same place.
+            ("\\\\?\\C:\\app\\App.vue._VERTER_.script.ts", None),
+            ("\\\\?\\C:\\app\\App.vue?raw", None),
+            ("\\\\?\\C:\\app\\App.vue ", None),
+            ("\\\\?\\UNC\\host\\share\\App.vue._VERTER_.script.ts", None),
+            ("\\\\?\\Volume{0}\\App.vue", None),
+            ("//?/app/App.vue", None),
         ] {
             assert!(
                 matches!(

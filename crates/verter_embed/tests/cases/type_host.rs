@@ -4,16 +4,18 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::channel;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use verter_embed::{Compiler, CompilerKind, HostProcess, ProcessSpec, TypeHost, TypeHostError};
+use verter_embed::{
+    Compiler, CompilerKind, HostProcess, ProcessSpec, StartProcess, TypeHost, TypeHostError,
+};
 
 use super::processes::{files, Told, Watch, ROOT};
 use super::support::{node, options, spelled};
 
 /// A package at `base/name` that looks like a supported TypeScript.
-fn package(base: &Path, name: &str) -> PathBuf {
+fn package(base: &Path, name: impl AsRef<Path>) -> PathBuf {
     let package = base.join(name);
     std::fs::create_dir_all(package.join("lib")).expect("a directory");
     let manifest = r#"{ "name": "typescript", "version": "5.9.0" }"#;
@@ -176,6 +178,109 @@ fn a_compiler_is_judged_by_where_it_is_and_not_by_another_reading_of_its_path() 
         matches!(unspeakable, TypeHostError::InvalidPath { .. }),
         "{unspeakable:?}"
     );
+}
+
+/// Each of these names is another one after some reading of a path: of the
+/// engine's, of the system's or of the compiler's. What has that other name
+/// was never checked.
+#[test]
+fn a_compiler_whose_name_is_read_as_another_is_refused() {
+    let directory = tempfile::tempdir().expect("a directory");
+    // As the system spells it, which on Windows takes every name as it is.
+    let base = directory.path().canonicalize().expect("it exists");
+    package(&base, "typescript");
+    let mut names = vec![
+        PathBuf::from("typescript._VERTER_.checked"),
+        PathBuf::from("typescript "),
+    ];
+    if cfg!(windows) {
+        names.push("typescript.".into());
+    } else {
+        names.extend(["typescript?checked".into(), "x\\..\\typescript".into()]);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        names.push(std::ffi::OsString::from_vec(b"typescript\xff".to_vec()).into());
+    }
+    for name in names {
+        let package = package(&base, &name);
+        for compiler in [
+            Compiler::classic(&package, node()),
+            Compiler::native(package.join("lib/typescript.js")),
+        ] {
+            let watch = Watch::default();
+            let options = options(ROOT, compiler).start_process(watch.clone());
+            let refused = TypeHost::start(options, files()).expect_err("it cannot be used");
+            assert!(
+                matches!(refused, TypeHostError::InvalidPath { .. }),
+                "{name:?}: {refused:?}"
+            );
+            assert_eq!(watch.started(), [], "{name:?}");
+        }
+    }
+}
+
+/// Whoever can change a link after the check must not choose what runs.
+#[cfg(unix)]
+#[test]
+fn the_compiler_that_was_checked_is_the_one_that_is_loaded() {
+    use std::os::unix::fs::symlink;
+
+    let directory = tempfile::tempdir().expect("a directory");
+    let base = directory.path().canonicalize().expect("it exists");
+    // Says which of the two it is instead of being a compiler.
+    let store = |name: &str| {
+        let package = package(&base, name);
+        let text = format!("throw new Error('the {name} one')");
+        std::fs::write(package.join("lib/typescript.js"), text).expect("a file");
+        package
+    };
+    let (checked, other) = (store("checked"), store("other"));
+    // The link: the package, its library directory, or the library itself.
+    for linked in ["", "lib", "lib/typescript.js"] {
+        let at = base.join(format!("linked-{}", linked.len()));
+        let link = if linked.is_empty() {
+            at.clone()
+        } else {
+            package(&base, &at).join(linked)
+        };
+        if link.is_dir() {
+            std::fs::remove_dir_all(&link).expect("it is there");
+        } else if link.exists() {
+            std::fs::remove_file(&link).expect("it is there");
+        }
+        symlink(checked.join(linked), &link).expect("a link");
+        let watch = Watch::default();
+        let (link_now, others) = (link.clone(), other.join(linked));
+        let started = watch.clone();
+        let swap = move |spec: &ProcessSpec| {
+            std::fs::remove_file(&link_now)?;
+            symlink(&others, &link_now)?;
+            started.start(spec)
+        };
+        let options = options(ROOT, Compiler::classic(&at, node())).start_process(swap);
+        let error = TypeHost::start(options, files()).expect_err("it is no compiler");
+        assert!(
+            error.to_string().contains("the checked one"),
+            "{linked}: {error}"
+        );
+        std::fs::remove_file(&link).expect("it is there");
+    }
+
+    let link = base.join("tsc");
+    let binary = checked.join("lib/typescript.js");
+    symlink(&binary, &link).expect("a link");
+    let named = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&named);
+    let refuse = move |spec: &ProcessSpec| -> io::Result<Box<dyn HostProcess>> {
+        let mut seen = seen.lock().expect("no panic");
+        seen.push(spec.program.clone());
+        Err(io::Error::other("not in this sandbox"))
+    };
+    let options = options(ROOT, Compiler::native(&link)).start_process(refuse);
+    TypeHost::start(options, files()).expect_err("it is refused");
+    assert_eq!(*named.lock().expect("no panic"), [binary]);
 }
 
 #[test]

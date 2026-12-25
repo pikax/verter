@@ -448,6 +448,101 @@ fn type_references_are_found_in_the_configured_type_roots() {
     );
 }
 
+/// A program has one set of options, and TypeScript resolves everything in it
+/// with those. So which configuration lies nearest to a file, and which input
+/// leads to it, decide nothing: here each configuration in the way gives `@` a
+/// directory of its own.
+#[test]
+fn every_import_of_a_program_is_resolved_with_the_configuration_of_the_program() {
+    let maps_to = |directory: &str, more: &str| -> &'static str {
+        format!(
+            r#"{{ {more} "compilerOptions": {{ "paths": {{ "@/*": ["./{directory}/*"] }} }} }}"#
+        )
+        .leak()
+    };
+    let program = maps_to("right", r#""files": ["A.vue", "deep/B.vue"],"#);
+    let elsewhere = maps_to("wrong", r#""files": ["other.ts"],"#);
+    let covers_all = maps_to("wrong", "");
+    let helper = "/// <reference types=\"@/ambient\" />\nimport '@/leaf'\nexport * from './Part.vue'\nexport const helper = 1\n";
+    let part = "<script setup lang=\"ts\">\nimport '@/leaf'\n</script>\n<template><p/></template>";
+    let files = Files::new([
+        ("/w/app/tsconfig.json", program),
+        // Between the second input and its configuration.
+        ("/w/app/deep/tsconfig.json", elsewhere),
+        // Around the helper alone, which it covers.
+        ("/w/lib/tsconfig.json", covers_all),
+        ("/w/app/node_modules/dep/tsconfig.json", covers_all),
+        ("/w/tsconfig.json", covers_all),
+        ("/w/lib/helper.ts", helper),
+        ("/w/lib/Part.vue", part),
+        ("/w/app/deep/helper.ts", helper),
+        ("/w/app/deep/Part.vue", part),
+        (
+            "/w/app/node_modules/dep/index.d.ts",
+            "import '@/leaf'\nexport declare const dep: 1\n",
+        ),
+        ("/w/app/right/leaf.ts", "import '@/next'\nexport {}\n"),
+        ("/w/app/right/next.ts", "export {}\n"),
+        ("/w/app/right/ambient.d.ts", "declare const right: 1\n"),
+        ("/w/app/deep/wrong/leaf.ts", "export {}\n"),
+        ("/w/app/deep/wrong/ambient.d.ts", "declare const wrong: 1\n"),
+        ("/w/lib/wrong/leaf.ts", "export {}\n"),
+        ("/w/lib/wrong/ambient.d.ts", "declare const wrong: 1\n"),
+        ("/w/wrong/leaf.ts", "export {}\n"),
+        ("/w/app/node_modules/dep/wrong/leaf.ts", "export {}\n"),
+    ]);
+    let uses = |outer: &str, inner: &str| {
+        format!("<script setup lang=\"ts\">\nimport '{outer}'\nimport '{inner}'\nimport 'dep'\nimport '@/leaf'\n</script>\n<template><p/></template>")
+    };
+    let (a, b) = (
+        uses("../lib/helper", "./deep/helper"),
+        uses("../../lib/helper", "./helper"),
+    );
+    // The roots differ, and the outer one holds for the program.
+    let a = ComponentInput::new("/w/app/A.vue", &a).with_root("/w/app");
+    let b = ComponentInput::new("/w/app/deep/B.vue", &b).with_root("/w");
+    let in_order = |inputs: &[ComponentInput<'_>]| {
+        let mut project = virtual_project(inputs, files.clone()).expect("a project");
+        project.roots.sort();
+        project
+    };
+    let project = in_order(&[a, b]);
+    assert_eq!(project, in_order(&[b, a]));
+    assert_eq!(
+        project.configuration.as_deref(),
+        Some("/w/app/tsconfig.json")
+    );
+    let mapped: Vec<_> = project
+        .imports
+        .iter()
+        .filter(|import| import.specifier.starts_with('@'))
+        .map(|import| {
+            let target = import.target.as_ref().map(|target| &*target.file_name);
+            format!(
+                "{} {} -> {}",
+                import.importer,
+                import.specifier,
+                target.unwrap_or("-")
+            )
+        })
+        .collect();
+    assert_lines(
+        &mapped,
+        "
+        /w/app/A.vue.ts @/leaf -> /w/app/right/leaf.ts
+        /w/app/deep/B.vue.ts @/leaf -> /w/app/right/leaf.ts
+        /w/app/deep/Part.vue.ts @/leaf -> /w/app/right/leaf.ts
+        /w/app/deep/helper.ts @/ambient -> /w/app/right/ambient.d.ts
+        /w/app/deep/helper.ts @/leaf -> /w/app/right/leaf.ts
+        /w/app/node_modules/dep/index.d.ts @/leaf -> /w/app/right/leaf.ts
+        /w/app/right/leaf.ts @/next -> /w/app/right/next.ts
+        /w/lib/Part.vue.ts @/leaf -> /w/app/right/leaf.ts
+        /w/lib/helper.ts @/ambient -> /w/app/right/ambient.d.ts
+        /w/lib/helper.ts @/leaf -> /w/app/right/leaf.ts
+        ",
+    );
+}
+
 /// The globals of one configuration are not those of another, so files that
 /// follow different ones are never in one program.
 #[test]

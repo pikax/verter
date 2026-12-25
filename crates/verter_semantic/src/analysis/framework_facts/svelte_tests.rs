@@ -868,7 +868,7 @@ fn exported_declarations_keep_the_type_written_on_them() {
                   function focus(at?: number): void {}\n\
                   const late = (): Promise<void> => load();\n\
                   const local = 1;\n\
-                  export { focus as remote } from './other';";
+                  export { focus as remote, size as far } from './other';";
     let c = capture(source);
     let props: Vec<_> = c
         .legacy_props
@@ -890,6 +890,7 @@ fn exported_declarations_keep_the_type_written_on_them() {
             ("late", Some("() => Promise<void>")),
             ("local", None),
             ("remote", None),
+            ("far", None),
         ]
     );
 }
