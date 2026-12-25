@@ -16,6 +16,14 @@ thread_local! {
     static CODE_TRANSFORM_CONSTRUCTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CODE_TRANSFORM_BUILD_STRING_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CODE_TRANSFORM_CHUNK_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static GENERATED_CONTENT_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Contents registered and chunks looked up to place generated contents on
+/// this thread.
+#[cfg(test)]
+pub(crate) fn take_generated_content_lookups() -> usize {
+    GENERATED_CONTENT_LOOKUPS.with(|count| count.replace(0))
 }
 
 #[cfg(test)]
@@ -1813,8 +1821,15 @@ impl<'a, M: verter_audit::observe::ObserveExec> CodeTransform<'a, M> {
     /// `None` for a content that stands nowhere or more than once. Pointer
     /// identity joins a content to its chunk, as for a marker.
     pub(crate) fn generated_content_starts(&self, contents: &[&'a str]) -> Vec<Option<u32>> {
-        let mut starts = vec![None; contents.len()];
-        let mut repeated = vec![false; contents.len()];
+        // Where the content stands, and whether it stands somewhere else too.
+        let mut places: FxHashMap<(*const u8, usize), (Option<u32>, bool)> = contents
+            .iter()
+            .map(|content| {
+                #[cfg(test)]
+                GENERATED_CONTENT_LOOKUPS.with(|count| count.set(count.get() + 1));
+                ((content.as_ptr(), content.len()), (None, false))
+            })
+            .collect();
         let mut generated = self.intro_len as u32;
         for (chunk, _) in self.leaf_chunks() {
             let content = match chunk {
@@ -1829,19 +1844,20 @@ impl<'a, M: verter_audit::observe::ObserveExec> CodeTransform<'a, M> {
                 | Chunk::InsertedAnchored { content, .. } => *content,
                 Chunk::Relocated { .. } => unreachable!("leaf walk"),
             };
-            for (index, asked) in contents.iter().enumerate() {
-                if std::ptr::eq(content.as_ptr(), asked.as_ptr()) && content.len() == asked.len() {
-                    repeated[index] |= starts[index].replace(generated).is_some();
-                }
+            #[cfg(test)]
+            GENERATED_CONTENT_LOOKUPS.with(|count| count.set(count.get() + 1));
+            if let Some((start, repeated)) = places.get_mut(&(content.as_ptr(), content.len())) {
+                *repeated |= start.replace(generated).is_some();
             }
             generated += content.len() as u32;
         }
-        for (start, repeated) in starts.iter_mut().zip(repeated) {
-            if repeated {
-                *start = None;
-            }
-        }
-        starts
+        contents
+            .iter()
+            .map(|content| {
+                let (start, repeated) = places[&(content.as_ptr(), content.len())];
+                start.filter(|_| !repeated)
+            })
+            .collect()
     }
 
     /// Mint an additional marker over a local sub-range of `content` a
