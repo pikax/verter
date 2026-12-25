@@ -1010,6 +1010,15 @@ pub fn load_type_packages(ws: &dyn WorkspaceRead, tsconfig_path: &str) -> Vec<St
     type_packages_inner(ws, tsconfig_path, 0).unwrap_or_default()
 }
 
+/// The package that declares the types of the package `name` when that brings
+/// none itself. A type reference looks there first.
+pub fn declarations_package(name: &str) -> String {
+    match name.strip_prefix('@') {
+        Some(scoped) => format!("@types/{}", scoped.replacen('/', "__", 1)),
+        None => format!("@types/{name}"),
+    }
+}
+
 /// `None` when neither the configuration nor what it extends declares `types`.
 fn type_packages_inner(
     ws: &dyn WorkspaceRead,

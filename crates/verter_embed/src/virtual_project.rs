@@ -9,6 +9,7 @@ use verter_parser::utils::oxc::script::route_inventory::{modules_named_by, Named
 use verter_session_query::resolution::{
     join_paths, ResolutionContext, ResolvePhase, ResolveRequestKind,
 };
+use verter_workspace::config::declarations_package;
 use verter_workspace::{MemoryWorkspace, WorkspaceRead};
 
 use crate::input::{AnalyzeError, ComponentInput, FileAccess, RequestedFile};
@@ -264,7 +265,7 @@ impl Walk {
                     continue;
                 }
                 let target = self
-                    .resolve(workspace, &id, &specifier)
+                    .resolve(workspace, &id, kind, &specifier)
                     .map(|(target, id)| {
                         if brings_in {
                             pending.push_back(id);
@@ -292,7 +293,12 @@ impl Walk {
         let mut ids = ambient.declarations;
         let importer = self.paths.external(&ambient.config).map(str::to_owned);
         for specifier in ambient.packages {
-            let found = self.resolve(workspace, &ambient.config, &specifier);
+            let found = self.resolve(
+                workspace,
+                &ambient.config,
+                ImportKind::TypeReference,
+                &specifier,
+            );
             let (target, id) = found.unzip();
             ids.extend(id);
             self.imports
@@ -364,15 +370,19 @@ impl Walk {
         &mut self,
         workspace: &MemoryWorkspace,
         importer: &str,
+        kind: ImportKind,
         specifier: &str,
     ) -> Option<(ImportTarget, String)> {
         let context = ResolutionContext {
             phase: ResolvePhase::ProviderGraph,
             kind: ResolveRequestKind::TypeImport,
         };
-        let id = workspace
-            .resolve_import(importer, specifier, context)?
-            .source_id;
+        let find = |name: &str| workspace.resolve_import(importer, name, context);
+        let declared = match kind {
+            ImportKind::TypeReference => find(&declarations_package(specifier)),
+            ImportKind::Module => None,
+        };
+        let id = declared.or_else(|| find(specifier))?.source_id;
         let path = self.paths.external(&id)?.to_owned();
         let file_name = if self.generator.accepts(&id) {
             self.document(workspace, &id)?.file_name.clone()

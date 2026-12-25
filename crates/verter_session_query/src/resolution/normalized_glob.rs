@@ -44,11 +44,16 @@ impl NormalizedGlob {
     /// Create from a root directory and a relative pattern.
     ///
     /// Joins `root` and `pattern` with `/`, normalizing the root
-    /// via [`CanonicalPath`] and the pattern via slash normalization.
+    /// via [`CanonicalPath`] and the pattern via slash normalization. The root
+    /// of a file system ends in the separator itself.
     pub fn from_root_and_pattern(root: &CanonicalPath, pattern: &str) -> Self {
         let pattern = pattern.replace('\\', "/");
         let pattern = pattern.trim_start_matches('/');
-        Self(format!("{}/{}", root.as_str(), pattern))
+        Self(format!(
+            "{}/{}",
+            root.as_str().trim_end_matches('/'),
+            pattern
+        ))
     }
 
     /// Return the inner glob string.
