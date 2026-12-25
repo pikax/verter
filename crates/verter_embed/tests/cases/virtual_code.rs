@@ -264,7 +264,7 @@ fn imports(project: &VirtualProject) -> Vec<String> {
 
 #[test]
 fn a_project_holds_every_file_its_imports_reach_under_the_name_they_find() {
-    let card = "<script setup lang=\"ts\">\nimport Row from './Row.vue'\nimport { type Size } from './util'\nimport Lost from './Lost.vue'\ndefineProps<{ size: Size }>()\n</script>\n<template><Row :size /><Lost /></template>";
+    let card = "<script setup lang=\"ts\">\nimport Row from './Row.vue'\nimport { type Size } from './util'\nimport Lost from './Lost.vue'\ndefineProps<{ size: Size }>()\n</script>\n<template><Row :size :class /><Lost /></template>";
     let input = ComponentInput::new("/app/Card.vue", card);
     let project = virtual_project(&[input], Store::new()).expect("a project");
     let names: Vec<_> = project

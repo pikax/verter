@@ -790,7 +790,7 @@ fn process_v_bind<'alloc>(
                 let key_end = key_start + key.len() as u32;
                 let prop_end = get_prop_end(prop);
                 let core = kebab_to_camel_case(key);
-                let resolved = resolver.resolve_simple_expr(&core);
+                let resolved = resolver.resolve_shorthand(&core);
                 // Delete the leading `.` and any trailing span (whitespace /
                 // modifiers) so only the key `foo` survives in place; the value is
                 // inserted right after it.
@@ -1048,7 +1048,7 @@ fn process_v_bind<'alloc>(
         // substrate so its navigable core maps back to the arg source token —
         // never baked into a mapped overwrite.
         let core = kebab_to_camel_case(arg_name.trim());
-        let resolved = resolver.resolve_simple_expr(&core);
+        let resolved = resolver.resolve_shorthand(&core);
         // Delete the leading `:` and any trailing span (modifiers) so only the arg
         // `foo` survives in place as the JSX attribute name; the value is inserted
         // right after it.

@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 
 use oxc_span::GetSpan;
 use rustc_hash::FxHashMap;
-use verter_parser::utils::oxc::bindings::{BindingContext, BindingExtractionResult};
+use verter_parser::utils::oxc::bindings::BindingExtractionResult;
 use verter_parser::utils::vue::tag::{is_html_tag, is_mathml_tag, is_svg_tag};
 
 use verter_identity::canonical::Canonical;
@@ -23,6 +23,7 @@ use verter_identity::identity::{InputBasisId, ParseKey, SourceUnitId, SyntaxProf
 
 use crate::assembly::source_unit::{carrier_revision, carrier_source_id};
 use crate::ast::types::{AstNodeKind, ElementNode, ElementNodeConditionKind, InterpolationNode};
+use crate::framework::vue::semantic::stands_alone;
 use crate::ide::{event_to_jsx_name, get_directive_name};
 use crate::parser::types::ParsedSfc;
 use crate::template::oxc::parse_template_expressions;
@@ -1719,8 +1720,9 @@ impl<'a> PlanBuilder<'a> {
 
     /// Context references of a value-less shorthand (`:foo` reads `foo`):
     /// the one identifier it reads, at its argument token, unless a
-    /// template scope visible to the element's props binds it or binding
-    /// extraction ignores the name (a keyword, a global Vue allows, `$event`).
+    /// template scope visible to the element's props binds it or it
+    /// [`stands_alone`]. `:class` reads the context, since `class` is not an
+    /// expression.
     fn shorthand_references(
         &self,
         id: NodeId,
@@ -1730,9 +1732,7 @@ impl<'a> PlanBuilder<'a> {
         end: u32,
     ) -> Vec<ContextReference> {
         let scope = oxc_el.map_or_else(|| self.oxc.scope_of(id, self.ast), |el| el.props_scope);
-        if self.oxc.scopes.declares(scope, spelling)
-            || BindingContext::default().should_ignore(spelling)
-        {
+        if self.oxc.scopes.declares(scope, spelling) || stands_alone(spelling, false) {
             return Vec::new();
         }
         vec![ContextReference {

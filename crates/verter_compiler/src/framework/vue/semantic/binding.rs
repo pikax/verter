@@ -482,10 +482,10 @@ fn concat3(a: &str, b: &str, c: &str) -> String {
 /// form, given how each identifier is accessed.
 ///
 /// An expression that is not a simple identifier (no dots, brackets or
-/// operators) is returned trimmed and unchanged. A keyword that is not a
-/// binding (`true`), a global and `$event` are unchanged too. A keyword that
-/// is a binding (a prop named `class`) uses bracket access, since
-/// `$props.class` is a syntax error: `$props["class"]`.
+/// operators) is returned trimmed and unchanged. So is a name
+/// [`stands_alone`] accepts. A keyword that is a binding (a prop named
+/// `class`) uses bracket access, `$props["class"]`; any other keyword is read
+/// from the instance as Vue reads it, `_ctx.class`.
 pub(crate) fn resolve_simple_expr_with(
     expr: &str,
     is_binding: impl Fn(&str) -> bool,
@@ -496,13 +496,13 @@ pub(crate) fn resolve_simple_expr_with(
         return trimmed.to_string();
     }
 
-    let is_kw = is_keyword(trimmed.as_bytes());
-    if (is_kw && !is_binding(trimmed)) || is_global(trimmed.as_bytes()) || trimmed == "$event" {
+    let is_bound = is_binding(trimmed);
+    if stands_alone(trimmed, is_bound) {
         return trimmed.to_string();
     }
 
     let (prefix, suffix) = access(trimmed);
-    if is_kw && !prefix.is_empty() {
+    if is_bound && is_keyword(trimmed.as_bytes()) && !prefix.is_empty() {
         // `$props.` becomes `$props["`.
         let base = prefix.trim_end_matches('.');
         let mut result = String::with_capacity(base.len() + 2 + trimmed.len() + 2 + suffix.len());
@@ -515,6 +515,16 @@ pub(crate) fn resolve_simple_expr_with(
     } else {
         concat3(prefix, trimmed, suffix)
     }
+}
+
+/// Whether a simple identifier is emitted as it is written: a global,
+/// `$event`, or an unbound word that is an expression by itself (`true`).
+///
+/// Every other reserved word needs a prefix, because `class` alone is not an
+/// expression. A template reads one through the same-name shorthand `:class`.
+pub(crate) fn stands_alone(ident: &str, is_bound: bool) -> bool {
+    let is_value = matches!(ident, "true" | "false" | "null" | "undefined" | "this");
+    (is_value && !is_bound) || is_global(ident.as_bytes()) || ident == "$event"
 }
 
 /// Whether a string is a simple JavaScript identifier: `foo`, `_bar`,

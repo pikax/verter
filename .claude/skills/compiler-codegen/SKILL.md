@@ -205,7 +205,10 @@ a default slot moved after named slots retains its marker and authored maps.
 JavaScript runtime producers remove TypeScript ranges while emitting each retained
 expression, including loop sources and server expression segments. The shared
 expression writer also expands a renamed loop-local shorthand into its authored
-property key and rewritten value. A server default slot carries control-flow
+property key and rewritten value. A value-less binding named by a reserved word
+(`:class`) reads that member of the instance in every target, since the bare word
+is not an expression; `stands_alone` lists the names that keep their spelling.
+A server default slot carries control-flow
 closers at its exclusive source boundary in its relocation suffix.
 The carrier parser classifies text with HTML's ASCII whitespace predicate;
 non-breaking spaces, literal or entity-encoded, remain significant children.
