@@ -128,10 +128,7 @@ fn a_start_that_fails_leaves_no_process() {
     let directory = tempfile::tempdir().expect("a directory");
     let compiler = Compiler::classic(package(directory.path(), "typescript"), node());
     let start = |instead, timeout| {
-        let watch = Watch {
-            instead: Some(instead),
-            ..Watch::default()
-        };
+        let watch = Watch::giving(instead);
         let mut options = options(ROOT, compiler.clone()).start_process(watch.clone());
         if let Some(timeout) = timeout {
             options = options.start_timeout(timeout);

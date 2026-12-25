@@ -20,7 +20,7 @@ pub(crate) const ROOT: &str = if cfg!(windows) {
 #[derive(Clone, Default)]
 pub(crate) struct Watch {
     /// Given to every process instead of its own arguments.
-    pub(crate) instead: Option<&'static [&'static str]>,
+    instead: Option<&'static [&'static str]>,
     specs: Arc<Mutex<Vec<ProcessSpec>>>,
     children: Arc<Mutex<Vec<Arc<Mutex<Child>>>>>,
     left: Arc<AtomicUsize>,
@@ -32,6 +32,14 @@ pub(crate) struct Watched {
 }
 
 impl Watch {
+    /// Gives every process `args` instead of its own arguments.
+    pub(crate) fn giving(args: &'static [&'static str]) -> Self {
+        Self {
+            instead: Some(args),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn started(&self) -> Vec<ProcessSpec> {
         self.specs.lock().expect("no panic").clone()
     }
