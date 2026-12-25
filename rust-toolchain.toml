@@ -33,7 +33,9 @@
 # run right after a toolchain bump is this, not a regression to investigate.
 [toolchain]
 channel = "1.97.1"
-components = ["rustfmt", "clippy"]
+# `rust-src` because some of those fixtures quote the standard library: rustc
+# prints the quoted lines only when their source is installed.
+components = ["rustfmt", "clippy", "rust-src"]
 # Targets are PER-TOOLCHAIN, and rustup treats `stable` and `1.97.1` as two
 # different toolchain identities even while they are the same compiler. Anyone
 # who had `wasm32-unknown-unknown` on `stable` does NOT have it on the pin, and
