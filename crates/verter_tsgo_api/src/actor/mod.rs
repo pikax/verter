@@ -49,7 +49,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::error::{TsgoApiError, TsgoApiResult};
 use crate::lane::Lane;
 use crate::proto::frame::{decode_frame, encode_frame, MessageType};
-use crate::snapshot::{norm_path, OverlaySnapshot, ReadFileResult};
+use crate::snapshot::{norm_path, EngineFiles, OverlaySnapshot, ReadFileResult};
 
 /// The host paths the engine was told to read itself (`useOS`), recorded as
 /// its callbacks are answered. They are the files, failed-lookup probes and
@@ -686,20 +686,37 @@ pub(crate) fn service_fs_callback(
     name: &str,
     arg_payload: &[u8],
 ) -> Result<String, String> {
-    let path: String = serde_json::from_slice(arg_payload)
-        .map_err(|e| format!("callback `{name}`: bad argument JSON: {e}"))?;
+    let result = answer_fs_callback(snapshot, name, arg_payload)?;
+    if matches!(result, CallbackResult::UseOs) {
+        reads.record(&callback_path(name, arg_payload)?);
+    }
+    Ok(result.encode())
+}
 
-    let result = match name {
-        "readFile" => match snapshot.read_file(&path) {
+/// The path a file callback is about, its only argument.
+fn callback_path(name: &str, arg_payload: &[u8]) -> Result<String, String> {
+    serde_json::from_slice(arg_payload)
+        .map_err(|e| format!("callback `{name}`: bad argument JSON: {e}"))
+}
+
+/// What `files` answer the file callback `name`.
+pub(crate) fn answer_fs_callback(
+    files: &dyn EngineFiles,
+    name: &str,
+    arg_payload: &[u8],
+) -> Result<CallbackResult, String> {
+    let path = callback_path(name, arg_payload)?;
+    Ok(match name {
+        "readFile" => match files.read_file(&path) {
             ReadFileResult::FallThrough => CallbackResult::UseOs,
             ReadFileResult::NotFound => CallbackResult::Missing,
             ReadFileResult::Found(content) => CallbackResult::Value(content.into()),
         },
-        "fileExists" => CallbackResult::from_option(snapshot.file_exists(&path)),
-        "directoryExists" => CallbackResult::from_option(snapshot.directory_exists(&path)),
-        "realpath" => CallbackResult::from_option(snapshot.realpath(&path)),
+        "fileExists" => CallbackResult::from_option(files.file_exists(&path)),
+        "directoryExists" => CallbackResult::from_option(files.directory_exists(&path)),
+        "realpath" => CallbackResult::from_option(files.realpath(&path)),
         "getAccessibleEntries" => {
-            CallbackResult::from_option(snapshot.get_accessible_entries(&path).map(|entries| {
+            CallbackResult::from_option(files.get_accessible_entries(&path).map(|entries| {
                 serde_json::json!({
                     "files": entries.files,
                     "directories": entries.directories,
@@ -707,15 +724,11 @@ pub(crate) fn service_fs_callback(
             }))
         }
         other => return Err(format!("unknown callback `{other}`")),
-    };
-    if matches!(result, CallbackResult::UseOs) {
-        reads.record(&path);
-    }
-    Ok(result.encode())
+    })
 }
 
 /// One encoded callback result (`fsCallbacks.js:47-98`).
-enum CallbackResult {
+pub(crate) enum CallbackResult {
     /// The overlay's own answer.
     Value(serde_json::Value),
     /// A definitively-absent file (`readFile` only).
@@ -732,7 +745,7 @@ impl CallbackResult {
         }
     }
 
-    fn encode(self) -> String {
+    pub(crate) fn encode(self) -> String {
         match self {
             Self::Value(value) => serde_json::json!({ "kind": "value", "value": value }),
             Self::Missing => serde_json::json!({ "kind": "missing" }),

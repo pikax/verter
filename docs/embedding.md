@@ -4,9 +4,11 @@
 it returns the component's blocks, its public surface, what every identifier in
 its template refers to, and the components it uses, each with the range it was
 written at. It can also generate the TypeScript module that stands for a
-component in type analysis, with a mapping between the two.
+component in type analysis, with a mapping between the two. With a TypeScript
+compiler you name, it answers what TypeScript resolves at a position.
 
-It does not need the language server, Node.js or a project on disk.
+It does not need the language server or a project on disk. Only the type host,
+which runs that compiler, starts a process.
 
 ## Add the crate
 
@@ -62,11 +64,12 @@ cargo run --manifest-path examples/embedding/Cargo.toml
 ## Files
 
 The library never reads the file system, the environment or the network, and
-never runs project code. It asks the `FileAccess` you pass for each file it
-needs: imported modules, `tsconfig.json`, `package.json` and type declarations.
+never runs project code; the [type host](#type-host) says where it differs. It
+asks the `FileAccess` you pass for each file it needs: imported modules, `tsconfig.json`, `package.json` and type declarations.
 
 - Paths look like the component's own path, with forward slashes. If you name
   the component `src/App.vue`, you are asked for paths such as `src/types.ts`.
+  A drive letter is always in lower case: `c:/app/src/types.ts`.
 - Each path is asked for at most once per call.
 - `None` means there is no such file and is an ordinary answer. Resolving one
   import tries many candidate names, several hundred when the module is missing,
@@ -157,10 +160,18 @@ Look ranges up in either direction:
   an original one. There can be several, because generated code repeats some of
   what is written once, or none.
 
-Neither ever answers with the nearest position instead. The type parameters in a
-`generic="…"` attribute are checked, but the code generated for them is
-synthetic: they have no mapping. No code is generated for a `v-bind()` in a
-style, so it is neither checked nor mapped.
+Neither ever answers with the nearest position instead.
+
+The part of the document that declares the component for its importers repeats
+the arguments of `defineProps`, `defineEmits` and the other macros. It is
+synthetic, because an error there is not one the author made. But it is where
+TypeScript finds the declaration of a prop. `document.to_declaration(range)`
+answers as `to_original` does and also follows those repetitions, so use it for
+declarations and `to_original` for diagnostics.
+
+The type parameters in a `generic="…"` attribute are checked, but the code
+generated for them is synthetic: they have no mapping. No code is generated for
+a `v-bind()` in a style, so it is neither checked nor mapped.
 
 All ranges are UTF-8 byte ranges. TypeScript counts in UTF-16 code units:
 `document.offsets()` converts for the document, and `Utf16Offsets::new(text)`
@@ -219,6 +230,133 @@ to set `impliedNodeFormat` on each file itself, as for any other file.
 
 `SUPPORTED_TYPESCRIPT` is the range of versions the documents are written for,
 `>=5.4.5 <7.2.0`.
+
+## Type host
+
+`TypeHost` runs a TypeScript compiler over your files and answers what it
+resolves at a position of a `.vue`, TypeScript or JavaScript file. Positions go
+in and come back in the files as they were written.
+
+```rust
+use std::time::{Duration, Instant};
+use verter_embed::{
+    Answer, Compiler, Place, Query, RequestOptions, TypeHost, TypeHostOptions,
+};
+
+let compiler = Compiler::classic("/opt/tools/node_modules/typescript", "/usr/bin/node");
+let host = TypeHost::start(TypeHostOptions::new("/app", compiler), Disk)?;
+
+// `offset` is where a character of the name asked about starts, in bytes.
+let queries = [Query::definition("src/App.vue", offset), Query::signature("src/App.vue", offset)];
+let limit = RequestOptions::new().deadline(Instant::now() + Duration::from_secs(5));
+for answer in host.query(&queries, &limit)? {
+    if let Answer::Definition(found) = answer {
+        for declaration in found {
+            if let Place::Original { path, range, .. } = declaration.name {
+                println!("{path}: {}..{}", range.start, range.end);
+            }
+        }
+    }
+}
+host.shutdown();
+```
+
+### The compiler
+
+You name the compiler, and it is the only one that is ever used. Verter does
+not search for one, download one or fall back to another. When the one you named
+is missing, is of an unsupported version or does not start, `start` fails with an
+error that names it, and no process is left.
+
+| Compiler                              | What to pass                                                                                                                     | Versions              |
+| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | --------------------- |
+| `Compiler::classic(package, runtime)` | The directory of the `typescript` package, and the Node.js binary (18 or later) that runs it                                     | `>=5.4.5 <7.0.0`      |
+| `Compiler::native(binary)`            | The `tsc` binary inside `@typescript/typescript-<platform>`, beside its `lib.*.d.ts`, and not the script a package manager links | `>=7.1.0-beta <7.2.0` |
+
+`host.capabilities()` lists the kind and version in use, the supported versions,
+the queries answered for each type of file, and which of the options below are
+on. A query for a type of file that is not listed is answered `Unsupported`.
+
+### Running project code
+
+A project can come from anyone, so nothing it supplies is run by default. Each
+of these runs project code and is turned on for one host by its own option:
+
+| Off by default                                                                             | Option                     |
+| ------------------------------------------------------------------------------------------ | -------------------------- |
+| A compiler or runtime inside the root, such as the project's own `node_modules`            | `allow_workspace_compiler` |
+| Language-service plugins named in `tsconfig.json`; classic compiler only                   | `allow_plugins`            |
+| Program transformers named in `tsconfig.json`; classic compiler only                       | `allow_transformers`       |
+| A script of the project's `package.json`, run before the compiler starts                   | `run_package_script`       |
+
+A compiler inside the root is refused before any process is started, also when a
+symbolic link leads there. The error names the option. An option the compiler
+has nothing for is refused too.
+
+### Processes
+
+The host's processes get the environment variables you add with `env` and no
+others. On Windows, Node.js needs `SystemRoot`. To start them yourself, for
+example in a sandbox, pass a function to `start_process`: every process is
+started with it, with the program, arguments, environment and directory it is
+given. The host ends a process through the `kill` of what your function returns,
+so that has to end whatever the process started.
+
+`shutdown`, or dropping the host, ends every process and waits until they are
+gone. If the compiler ends by itself, requests fail with `Crashed` and `restart`
+starts it again.
+
+### What is read
+
+The project's files come from your `FileAccess`: sources, `tsconfig.json`,
+`package.json` and type declarations, including those of directories above the
+root, where packages may be installed. The compiler itself reads these from disk:
+
+- its own program and its `lib.*.d.ts`;
+- plugins, transformers and package scripts, and what they read, when you have
+  allowed them.
+
+Each path is read once. A host therefore shows one state of the project; call
+`restart` after a change, or start a second host. A `FileAccess` call that is
+under way when the host is shut down may still finish.
+
+A directory cannot be listed, so the `include` patterns of a `tsconfig.json`
+bring in no file. A program holds the files asked about, what they import, and
+the configuration's `files`. Add others, such as a file of global declarations,
+with `program_files`. Name the packages with global types in the
+configuration's `types`.
+
+Compiler options come from the nearest `tsconfig.json` or `jsconfig.json` that
+covers a file, or from the one you pass to `tsconfig`.
+
+### Queries
+
+| Query        | Answer                                                                                                                             |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `definition` | Every declaration of the name at the position: all overloads of a function, for example                                            |
+| `type_at`    | The type of the name or literal, as TypeScript prints it                                                                           |
+| `signature`  | For the name that is called at the position: the overload selected, and its declaration. For a component's tag, the component      |
+
+- `query` answers any number of queries in order, and gives the same answers as
+  asking one at a time.
+- The `name` of a declaration is a `Place`. `Original` has a file and a byte
+  range, and `exact` says whether the range is just what TypeScript was given.
+  `Generated` is code Verter generated: it has no position, and is never given
+  one.
+- A component is declared by its whole file. Its name is the empty range at the
+  start, and is not `exact`.
+- The definition of an event listener's name, as in `@save`, is empty:
+  TypeScript cannot follow it to the event.
+- A type that involves generated code may name helpers of that code.
+- `Unavailable` says why a position could not be asked about. One reason is
+  `HiddenBy`: the project has a file of its own, such as `App.vue.ts`, that
+  TypeScript takes in the component's place.
+- The native compiler resolves a project with `module: nodenext` or `node16` as
+  it does one with `bundler`.
+
+A request fails with `Timeout` when its deadline passes and with `Cancelled` when
+its `CancelToken` is cancelled. A host works on one request at a time. Several
+hosts share nothing and can run side by side.
 
 ## Limits
 

@@ -28,6 +28,9 @@
 //! - `egress` (crate-private) — the deny-by-default server→editor carrier
 //!   egress policy the relay's server→editor pump enforces.
 //! - [`gate`] — the runtime fail-closed wire gate (refuses a diverged tsgo).
+//! - [`blocking`] — a client over the pipes of an engine process its caller
+//!   started, one request at a time, without an async runtime.
+//! - [`node_table`] — the binary syntax tree some operations answer with.
 //! - [`error`] — typed crate errors.
 
 #[macro_use]
@@ -36,6 +39,7 @@ extern crate verter_debug_assert;
 pub mod actor;
 pub mod api_attach;
 pub mod attach;
+pub mod blocking;
 pub mod client;
 pub mod control;
 mod egress;
@@ -45,6 +49,7 @@ pub mod fake_engine;
 pub mod gate;
 pub mod jsonrpc;
 pub mod lane;
+pub mod node_table;
 pub mod offset;
 pub mod process;
 pub mod proto;
@@ -68,5 +73,6 @@ pub use lane::Lane;
 pub use offset::{api_offset_to_byte, api_offset_to_line_col, diagnostic_byte_span};
 pub use relay::{CarrierInjectionChannel, InitializedWitness, LspRelay};
 pub use snapshot::{
-    AccessibleEntries, OverlaySnapshot, OverlaySnapshotBuilder, ReadFileResult, RealDirSource,
+    AccessibleEntries, EngineFiles, OverlaySnapshot, OverlaySnapshotBuilder, ReadFileResult,
+    RealDirSource,
 };

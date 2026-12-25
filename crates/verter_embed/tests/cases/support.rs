@@ -1,6 +1,7 @@
 //! Helpers shared by the cases.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use verter_embed::{
@@ -330,4 +331,45 @@ pub(crate) fn assert_lines(actual: &[String], expected: &str) {
         expected.join("\n"),
         actual.join("\n")
     );
+}
+
+/// The files on disk.
+pub(crate) struct Disk;
+
+impl FileAccess for Disk {
+    fn read_file(&self, path: &str) -> Option<Vec<u8>> {
+        std::fs::read(path).ok()
+    }
+
+    fn real_path(&self, path: &str) -> Option<String> {
+        Some(spelled(&std::fs::canonicalize(path).ok()?))
+    }
+}
+
+/// As the library spells it: with forward slashes and a drive letter in lower
+/// case, and without the prefix Windows puts on real paths.
+pub(crate) fn spelled(path: &Path) -> String {
+    let path = path.to_str().expect("a UTF-8 path").replace('\\', "/");
+    let mut path = path.strip_prefix("//?/").unwrap_or(&path).to_owned();
+    if path.as_bytes().get(1) == Some(&b':') {
+        path[..1].make_ascii_lowercase();
+    }
+    path
+}
+
+pub(crate) fn required() -> bool {
+    ["CI", "VERTER_REQUIRE_TYPECHECKER"].iter().any(|name| {
+        std::env::var(name).is_ok_and(|value| !matches!(value.trim(), "" | "0" | "false"))
+    })
+}
+
+/// The workspace package that declares both Vue and a TypeScript with a
+/// JavaScript interface.
+pub(crate) fn installed() -> Option<PathBuf> {
+    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/example");
+    let modules = package.join("node_modules");
+    let found = modules.join("typescript/lib/typescript.js").is_file()
+        && modules.join("vue/package.json").is_file();
+    assert!(found || !required(), "run `pnpm install` for this case");
+    found.then(|| package.canonicalize().expect("the package exists"))
 }

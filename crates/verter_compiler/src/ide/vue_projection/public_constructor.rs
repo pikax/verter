@@ -85,6 +85,7 @@ use verter_parser::oxc_parse::Parser;
 use verter_span::{SourceByteOffset, SourceByteRange};
 
 use super::generic_interop::ForeignComponentContractAdapter;
+use super::restatements::Restatements;
 use super::script_setup::{
     binder_product_from, grammar_of, macro_positions, project_script_pair, range, value_bindings,
     vue_runtime_macro_imports, MacroContext, ScriptBlockInput, SetupProjectionRefusal, SourceRange,
@@ -206,10 +207,15 @@ pub const MODEL_REQUIRED: &str = "__VerterModelRequired";
 pub const MODEL_OPTIONS: &str = "__VerterModelOptions";
 /// Props with defaulted keys made omissible for the external argument.
 pub const PROPS_WITH_DEFAULTS: &str = "__VerterPropsWithDefaults";
-/// The emits options of a `defineEmits` type argument.
-pub const TYPE_EMITS_TO_OPTIONS: &str = "__VerterTypeEmitsToOptions";
+/// What the authored type argument of `defineEmits` follows where it is made
+/// into emits options.
+const TYPE_EMITS_LEAD: &str = "__VerterTypeEmitsToOptions<(";
+/// What the authored type argument of `defineSlots` follows.
+const SLOTS_LEAD: &str = "Readonly<";
+/// What a prop declared by its runtime name alone follows.
+const RUNTIME_NAME_LEAD: &str = "readonly ";
 
-/// The declarations behind [`TYPE_EMITS_TO_OPTIONS`]: Vue's own conversion of
+/// The declarations behind [`TYPE_EMITS_LEAD`]: Vue's own conversion of
 /// a type argument (call signatures or named tuples) into emits options, the
 /// one `defineComponent` applies to `__typeEmits`. Vue 3.5 declares that
 /// conversion without exporting it, so the declaration carries its own copy
@@ -480,9 +486,17 @@ pub struct VuePublicConstructorContract {
     normal_default: Option<NormalDefaultProjection>,
     /// Runtime values from the normal script's existing scoping pass, sorted.
     normal_values: Vec<String>,
+    /// The macro arguments the rendered declaration repeats.
+    restatements: Restatements,
 }
 
 impl VuePublicConstructorContract {
+    /// The authored texts the rendered declaration repeats.
+    #[must_use]
+    pub fn restatements(&self) -> &Restatements {
+        &self.restatements
+    }
+
     /// The compatibility receipt for the rendered constructor.
     #[must_use]
     pub fn receipt(&self) -> ConstructorCompatibilityReceipt {
@@ -543,7 +557,7 @@ impl VuePublicConstructorContract {
             DeclaredSurface::RuntimeNames { names } => {
                 let members: Vec<String> = names
                     .iter()
-                    .map(|name| format!("readonly {}?: any", quote(name)))
+                    .map(|name| format!("{RUNTIME_NAME_LEAD}{}?: any", quote(name)))
                     .collect();
                 props.push(format!("{{ {} }}", members.join("; ")));
             }
@@ -669,7 +683,7 @@ impl VuePublicConstructorContract {
             emit.push("import(\"vue\").EmitFn<{}>".to_string());
         }
         let mut slots = match &self.slots {
-            Some(text) => format!("Readonly<{text}>"),
+            Some(text) => format!("{SLOTS_LEAD}{text}>"),
             None => "import(\"vue\").Slots".to_string(),
         };
         if self.normal_default.is_some() && self.slots.is_none() {
@@ -846,7 +860,7 @@ impl VuePublicConstructorContract {
         match &self.emits {
             DeclaredSurface::None => None,
             DeclaredSurface::TypeArgument { text, .. } => {
-                Some(format!("{TYPE_EMITS_TO_OPTIONS}<({text})>"))
+                Some(format!("{TYPE_EMITS_LEAD}{text})>"))
             }
             DeclaredSurface::RuntimeNames { names } => {
                 let names: Vec<String> = names.iter().map(|name| quote(name)).collect();
@@ -1260,6 +1274,7 @@ pub(crate) fn project_public_constructor_in<'a>(
         expose_callee: None,
         normal_default,
         normal_values,
+        restatements: Restatements::default(),
     };
     let (Some(program), Some(block)) = (setup_program, setup) else {
         return Ok(ParsedPublicConstructor {
@@ -2147,10 +2162,17 @@ impl PublicCollector<'_, '_> {
                 self.requirement = self.requirement.join(requirement);
                 self.contract.props_defaults = defaults;
             }
-            return DeclaredSurface::TypeArgument {
-                expression: range(ty.span(), self.base),
-                text: self.text(ty.span()),
+            let expression = range(ty.span(), self.base);
+            let text = self.text(ty.span());
+            let lead = if surface == PublicSurface::Events {
+                TYPE_EMITS_LEAD
+            } else {
+                "("
             };
+            self.contract
+                .restatements
+                .push(lead, text.clone(), expression);
+            return DeclaredSurface::TypeArgument { expression, text };
         }
         let Some(argument) = call.arguments.first().and_then(|a| a.as_expression()) else {
             return DeclaredSurface::None;
@@ -2167,6 +2189,15 @@ impl PublicCollector<'_, '_> {
                 })
                 .collect();
             if let Some(names) = names {
+                // Named events become one union, which declares none of them.
+                if surface == PublicSurface::Props {
+                    for (name, element) in names.iter().zip(&array.elements) {
+                        let source = range(element.span(), self.base);
+                        self.contract
+                            .restatements
+                            .push(RUNTIME_NAME_LEAD, quote(name), source);
+                    }
+                }
                 return DeclaredSurface::RuntimeNames { names };
             }
         }
@@ -2184,10 +2215,12 @@ impl PublicCollector<'_, '_> {
             (RUNTIME_EMITS, None)
         };
         self.hoist(hoisted.to_string(), argument, surface, contextual);
-        DeclaredSurface::RuntimeOptions {
-            expression: range(argument.span(), self.base),
-            text: self.text(argument.span()),
-        }
+        let expression = range(argument.span(), self.base);
+        let text = self.text(argument.span());
+        self.contract
+            .restatements
+            .push("(", text.clone(), expression);
+        DeclaredSurface::RuntimeOptions { expression, text }
     }
 
     /// `withDefaults(defineProps<T>(), defaults)`: record the defaults for
@@ -2217,6 +2250,9 @@ impl PublicCollector<'_, '_> {
             name = literal.value.to_string();
             options = arguments.next();
         }
+        self.contract
+            .restatements
+            .push("", quote(&name), range(call.span, self.base));
         let required = options.map_or(PropsRequirement::Optional, |options| {
             self.model_required(ordinal, options)
         });
@@ -2231,6 +2267,10 @@ impl PublicCollector<'_, '_> {
         };
         let value_type = authored_type(0);
         let modifiers_type = model_modifiers_record(authored_type(1).as_deref());
+        if let (Some(text), Some(ty)) = (&value_type, type_arguments.and_then(|a| a.first())) {
+            let source = range(ty.span(), self.base);
+            self.contract.restatements.push(": ", text.clone(), source);
+        }
         self.requirement = self.requirement.join(required);
         self.contract.models.push(PublicModel {
             name,
@@ -2345,7 +2385,13 @@ impl PublicCollector<'_, '_> {
             "defineSlots" => {
                 if let Some(ty) = call.type_arguments.as_ref().and_then(|a| a.params.first()) {
                     self.note_binder(PublicSurface::Slots, ty);
-                    self.contract.slots = Some(self.text(ty.span()));
+                    let text = self.text(ty.span());
+                    self.contract.restatements.push(
+                        SLOTS_LEAD,
+                        text.clone(),
+                        range(ty.span(), self.base),
+                    );
+                    self.contract.slots = Some(text);
                 }
             }
             "defineModel" => self.model(call),

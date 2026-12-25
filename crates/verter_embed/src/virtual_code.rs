@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use verter_compiler::code_transform::{MappingSpan, ProjectedClass};
 use verter_compiler::framework_common::vue_projection_backend::{
-    AuthoredRole, AuthoredRoles, CheckingDialect,
+    AuthoredRole, AuthoredRoles, CheckingDialect, Restatements, PUBLIC_COMPONENT,
 };
 use verter_session::content_mapper::{CarrierAnswer, ContentMapper};
 use verter_session::sfc_projection_mapper::{
@@ -77,6 +77,7 @@ pub struct VirtualDocument {
     source: Arc<str>,
     map: Option<Arc<ContentMapper>>,
     roles: AuthoredRoles,
+    restatements: Restatements,
 }
 
 /// The language a virtual document is written in, as TypeScript's
@@ -177,6 +178,30 @@ impl VirtualDocument {
             CarrierAnswer::Refused(_) => return None,
         };
         Some(self.mapped(range, generated, range))
+    }
+
+    /// Where a declaration TypeScript finds in the generated text is written.
+    ///
+    /// The part of the document that declares the component for its importers
+    /// repeats the arguments of `defineProps` and the like. That part is
+    /// synthetic, so [`to_original`](Self::to_original) answers `None` in it:
+    /// an error there is not one the author made. A declaration there is the
+    /// author's, and this answers where it was written. Everywhere else the
+    /// two answer alike.
+    pub fn to_declaration(&self, generated: ByteRange) -> Option<MappedRange> {
+        self.to_original(generated).or_else(|| {
+            let asked = mapping_span(generated)?;
+            let written = self
+                .restatements
+                .authored(&self.text, &self.source, asked)?;
+            let range = byte_range(written);
+            Some(self.mapped(range, generated, range))
+        })
+    }
+
+    /// Whether `generated` is the name the document gives the component.
+    pub(crate) fn names_component(&self, generated: ByteRange) -> bool {
+        self.text.get(generated.start..generated.end) == Some(PUBLIC_COMPONENT)
     }
 
     /// Every range of the generated text that stands for an original range, in
@@ -313,6 +338,15 @@ impl Generator {
         self.adapter.carrier_of_checking_module(canonical_id)
     }
 
+    /// Every name the document of the component at `canonical_id` can have,
+    /// one for each script language, in the order TypeScript tries them.
+    pub(crate) fn document_names<'a>(
+        &'a self,
+        canonical_id: &'a str,
+    ) -> impl Iterator<Item = String> + 'a {
+        self.adapter.checking_modules(canonical_id)
+    }
+
     /// The document of the component at `canonical_id`, spelled for `paths`.
     pub(crate) fn document(
         &self,
@@ -323,6 +357,8 @@ impl Generator {
         let StandaloneTransform { result, roles } =
             self.adapter.transform_standalone(canonical_id, source, &[]);
         let external = |id: &str| paths.external(id).unwrap_or(id).to_owned();
+        let module = result.module.as_ref();
+        let restatements = module.map(|module| module.restatements.clone());
         VirtualDocument {
             path: external(canonical_id),
             file_name: external(&result.virtual_file),
@@ -337,6 +373,7 @@ impl Generator {
             diagnostics: diagnostics(&result.diagnostics),
             complete: result.complete,
             source: Arc::clone(source),
+            restatements: restatements.unwrap_or_default(),
             map: result.plane,
             roles,
         }

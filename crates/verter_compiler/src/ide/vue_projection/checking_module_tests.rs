@@ -413,7 +413,7 @@ fn compose_with(source: &str, declarations: bool) -> Result<CheckingModule, Chec
     })
 }
 
-fn composed(source: &str) -> CheckingModule {
+pub(super) fn composed(source: &str) -> CheckingModule {
     compose(source).expect("the carrier composes")
 }
 

@@ -72,6 +72,9 @@ pub use crate::ide::vue_projection::authored_roles::{AuthoredRole, AuthoredRoles
 pub use crate::ide::vue_projection::props::{
     CallerAndSetupPropsContract, PropCheckObligation, PropsProjection, SpreadCertaintyPolicy,
 };
+/// What a component's public declaration repeats of the author's text; see
+/// `VuePublicConstructorContract::restatements`.
+pub use crate::ide::vue_projection::restatements::Restatements;
 
 /// Component resolution and dynamic correlation products consumed by the
 /// qualified Vue projection before atomic activation.

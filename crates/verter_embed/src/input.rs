@@ -56,8 +56,8 @@ impl<'a> ComponentInput<'a> {
 /// Read-only access to the files around a component.
 ///
 /// Paths are spelled like the component's own path, with forward slashes:
-/// absolute if it is absolute, otherwise relative to the same directory. Each
-/// path is asked for at most once per call.
+/// absolute if it is absolute, otherwise relative to the same directory. A
+/// drive letter is in lower case. Each path is asked for at most once per call.
 pub trait FileAccess: Send + Sync {
     /// The file's bytes, or `None` when there is no such file.
     ///

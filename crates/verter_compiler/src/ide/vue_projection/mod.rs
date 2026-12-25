@@ -13,6 +13,7 @@ pub mod generic_interop;
 pub mod options_api;
 pub mod props;
 pub mod public_constructor;
+pub mod restatements;
 pub mod script_setup;
 
 // The checking module and the template context it reads.
@@ -69,6 +70,8 @@ mod options_api_tests;
 mod props_tests;
 #[cfg(test)]
 mod public_constructor_tests;
+#[cfg(test)]
+mod restatements_tests;
 #[cfg(test)]
 mod script_setup_tests;
 

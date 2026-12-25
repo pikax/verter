@@ -523,8 +523,6 @@ fn verter_scheduler_closure_excludes_verter_session() {
     );
 }
 
-/// Pin the exception edges' target cfgs so a wasm32-only resolve cannot
-/// silently shrink the recorded reach.
 /// A program that embeds Verter links none of its servers, language bindings
 /// or command-line tools.
 #[test]
@@ -547,6 +545,8 @@ fn the_embedding_library_reaches_no_other_adapter() {
     }
 }
 
+/// Pin the exception edges' target cfgs so a wasm32-only resolve cannot
+/// silently shrink the recorded reach.
 #[test]
 fn the_ratified_exception_records_its_target_condition_precisely() {
     let metadata = workspace_metadata();

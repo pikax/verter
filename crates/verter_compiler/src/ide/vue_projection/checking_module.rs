@@ -69,6 +69,7 @@ use crate::ide::vue_projection::public_constructor::{
     render_binder_list, BinderSite, PublicDeclarationExtras, VuePublicConstructorContract,
 };
 use crate::ide::vue_projection::public_instance::project_public_instance;
+use crate::ide::vue_projection::restatements::Restatements;
 use crate::ide::vue_projection::script_setup::{
     FilePragma, ScriptProjectionFacts, SetupProjectionRefusal, SetupStatementKind, SourceRange,
     TsSetupProjection,
@@ -204,6 +205,8 @@ pub struct CheckingModule {
     /// composition holds no public contract to publish: a recovered script,
     /// or a carrier whose instance is its external script's module.
     pub declarations: Option<DeclarationProjectionProduct>,
+    /// The authored texts the module repeats in its public declaration.
+    pub restatements: Restatements,
 }
 
 impl CheckingModule {
@@ -472,6 +475,7 @@ pub fn compose_checking_module(
         recovery,
         withheld,
         declarations,
+        restatements: public.restatements().clone(),
     })
 }
 
@@ -670,6 +674,7 @@ fn compose_recovered_script(
         withheld,
         // A carrier with syntax errors publishes nothing.
         declarations: None,
+        restatements: Restatements::default(),
     })
 }
 

@@ -188,8 +188,28 @@ impl ProjectFiles {
         })
         .with_supplied_files(Arc::clone(&self.files));
         workspace.inject_file(paths.file.clone(), Arc::clone(source));
-        workspace.configure_resolver(projects(&workspace, paths));
+        workspace.configure_resolver(projects(&workspace, paths).0);
         workspace
+    }
+
+    /// The configuration that decides the options of the file `paths` names.
+    pub(crate) fn configuration(&self, paths: &ProjectPaths) -> Option<String> {
+        let workspace = MemoryWorkspace::new(MemoryOptions {
+            roots: vec![paths.root.clone()],
+            ..MemoryOptions::default()
+        })
+        .with_supplied_files(Arc::clone(&self.files));
+        projects(&workspace, paths).1
+    }
+
+    /// The text of the file at `canonical_id`.
+    pub(crate) fn read(&self, canonical_id: &str) -> Option<Arc<str>> {
+        self.files.read(canonical_id)
+    }
+
+    /// Where the file at `canonical_id` is really stored.
+    pub(crate) fn real_path(&self, canonical_id: &str) -> Option<String> {
+        self.files.real_path(canonical_id)
     }
 
     /// Every path asked of the caller so far, in path order.
@@ -251,8 +271,12 @@ impl SuppliedFileSource for CallerFiles {
 
 /// The projects imports are resolved with: the nearest configuration that
 /// covers the component together with the projects it references, and a
-/// project without configuration for the files none of them covers.
-fn projects(workspace: &MemoryWorkspace, paths: &ProjectPaths) -> Vec<IdeProjectConfig> {
+/// project without configuration for the files none of them covers. With them,
+/// the path of the configuration whose options the component follows.
+fn projects(
+    workspace: &MemoryWorkspace,
+    paths: &ProjectPaths,
+) -> (Vec<IdeProjectConfig>, Option<String>) {
     let file = CanonicalPath::new(&paths.file);
     let mut uncovered = ide_project_config(paths.root.clone(), paths.root.clone(), None);
     let mut nearest = None;
@@ -265,21 +289,22 @@ fn projects(workspace: &MemoryWorkspace, paths: &ProjectPaths) -> Vec<IdeProject
             continue;
         };
         let mut projects = with_references(workspace, &config, &paths.root);
-        if projects
+        let covering = projects
             .iter()
-            .any(|project| project.membership.contains(&file))
-        {
+            .find(|project| project.membership.contains(&file));
+        if let Some(covering) = covering {
+            let chosen = covering.tsconfig_path.clone();
             projects.push(uncovered);
-            return projects;
+            return (projects, chosen);
         }
         nearest.get_or_insert(config);
     }
     // A component no configuration covers still follows the options beside it,
     // as an editor shows it.
-    if let Some(config) = nearest {
-        uncovered.compiler_options = load_compiler_options(workspace, &config);
+    if let Some(config) = &nearest {
+        uncovered.compiler_options = load_compiler_options(workspace, config);
     }
-    vec![uncovered]
+    (vec![uncovered], nearest)
 }
 
 fn with_references(workspace: &MemoryWorkspace, config: &str, root: &str) -> Vec<IdeProjectConfig> {

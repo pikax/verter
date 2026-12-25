@@ -20,6 +20,9 @@
 //! component in type analysis, with a mapping between the two.
 //! [`virtual_project`] adds every other file such a TypeScript program needs.
 //!
+//! [`TypeHost`] answers what TypeScript resolves at a position of a component
+//! or a module, with a compiler the caller supplies.
+//!
 //! # Ranges
 //!
 //! Every range is a half-open pair of zero-based **UTF-8 byte offsets** into
@@ -35,6 +38,10 @@
 //! `tsconfig.json`, package manifests) are asked for through [`FileAccess`],
 //! and each result's `requested_files` lists every path asked for, including those
 //! that were not found.
+//!
+//! [`TypeHost`] is the one exception: it starts the compiler it is given as a
+//! process, which reads its own library from disk. It runs code of the project
+//! only when an option of [`TypeHostOptions`] says so.
 //!
 //! # Concurrency
 //!
@@ -58,6 +65,7 @@ mod paths;
 mod references;
 mod session;
 mod surface;
+mod type_host;
 mod usages;
 mod virtual_code;
 mod virtual_project;
@@ -66,5 +74,10 @@ pub use analyze::analyze;
 pub use input::{AnalyzeError, ComponentInput, FileAccess, NoFiles, RequestOutcome, RequestedFile};
 pub use model::*;
 pub use offsets::Utf16Offsets;
+pub use type_host::{
+    AllowedOptions, Answer, CancelToken, Capabilities, Compiler, CompilerKind, Declaration,
+    FileSupport, HostProcess, Place, ProcessSpec, Query, QueryKind, RequestOptions,
+    SelectedSignature, StartProcess, TypeHost, TypeHostError, TypeHostOptions, Unavailable,
+};
 pub use virtual_code::*;
 pub use virtual_project::*;

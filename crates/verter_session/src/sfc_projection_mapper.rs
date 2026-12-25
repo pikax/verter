@@ -607,6 +607,13 @@ impl ContentMapperProjectionAdapter {
             .as_ref()?
             .carrier_source_for_companion(&path, self.descriptor.carrier_extension().as_deref())?
             .source;
+        let found = self.checking_modules(&carrier).any(|module| module == path);
+        found.then_some(carrier)
+    }
+
+    /// Every name the checking module of the carrier at `canonical` can have,
+    /// one for each script language, in the order TypeScript tries them.
+    pub fn checking_modules<'a>(&'a self, canonical: &'a str) -> impl Iterator<Item = String> + 'a {
         [
             CheckingDialect::Ts,
             CheckingDialect::Tsx,
@@ -614,8 +621,7 @@ impl ContentMapperProjectionAdapter {
             CheckingDialect::Jsx,
         ]
         .into_iter()
-        .any(|dialect| self.virtual_file(&carrier, dialect).as_deref() == Some(path.as_str()))
-        .then_some(carrier)
+        .filter_map(|dialect| self.virtual_file(canonical, dialect))
     }
 
     #[must_use]

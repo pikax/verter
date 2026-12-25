@@ -5,14 +5,15 @@
 //! is skipped, unless `CI` or `VERTER_REQUIRE_TYPECHECKER` asks for it.
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 use serde_json::{json, Value};
 use verter_embed::{
-    virtual_project, ComponentInput, FileAccess, OptionValue, VirtualProject,
-    REQUIRED_COMPILER_OPTIONS,
+    virtual_project, ComponentInput, OptionValue, VirtualProject, REQUIRED_COMPILER_OPTIONS,
 };
+
+use super::support::{installed, spelled, Disk};
 
 const APP: &str = r#"<script setup lang="ts" generic="T extends string">
 import { ref, computed } from 'vue'
@@ -73,41 +74,6 @@ const wrong: number = 'text'
 "#;
 
 const MATH: &str = "export const double = (n: number): number => n * 2\n";
-
-struct Disk;
-
-impl FileAccess for Disk {
-    fn read_file(&self, path: &str) -> Option<Vec<u8>> {
-        std::fs::read(path).ok()
-    }
-
-    fn real_path(&self, path: &str) -> Option<String> {
-        Some(spelled(&std::fs::canonicalize(path).ok()?))
-    }
-}
-
-/// With forward slashes, and without the prefix Windows puts on real paths.
-fn spelled(path: &Path) -> String {
-    let path = path.to_str().expect("a UTF-8 path").replace('\\', "/");
-    path.strip_prefix("//?/").unwrap_or(&path).to_owned()
-}
-
-fn required() -> bool {
-    ["CI", "VERTER_REQUIRE_TYPECHECKER"].iter().any(|name| {
-        std::env::var(name).is_ok_and(|value| !matches!(value.trim(), "" | "0" | "false"))
-    })
-}
-
-/// The workspace package that declares both Vue and a TypeScript with a
-/// JavaScript interface.
-fn installed() -> Option<PathBuf> {
-    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/example");
-    let modules = package.join("node_modules");
-    let found = modules.join("typescript/lib/typescript.js").is_file()
-        && modules.join("vue/package.json").is_file();
-    assert!(found || !required(), "run `pnpm install` for this case");
-    found.then(|| package.canonicalize().expect("the package exists"))
-}
 
 fn check(typescript: &Path, project: &VirtualProject) -> Value {
     let mut options = json!({ "strict": true, "module": "esnext", "checkJs": true });
@@ -177,7 +143,7 @@ fn a_plain_typescript_program_checks_components_and_its_errors_map_back() {
     assert!(project.documents.iter().all(|document| document.complete));
 
     let answer = check(
-        &package.join("node_modules/typescript/lib/typescript.js"),
+        Path::new(&format!("{root}/node_modules/typescript/lib/typescript.js")),
         &project,
     );
     assert_eq!(answer["unknown"], json!([]), "imports nobody resolved");

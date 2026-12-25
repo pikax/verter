@@ -47,6 +47,30 @@ impl ProjectPaths {
         Ok(project)
     }
 
+    /// The project at the absolute directory `root`, with no component chosen.
+    pub(crate) fn at_root(root: &str) -> Result<Self, AnalyzeError> {
+        let root = &*without_verbatim_prefix(root);
+        if !is_absolute(root) {
+            return Err(invalid(root, "the root must be absolute"));
+        }
+        let root = canonical(root, "")?;
+        Ok(Self {
+            file: root.clone(),
+            root,
+            relative: false,
+        })
+    }
+
+    /// The same project around another of its files.
+    pub(crate) fn around(&self, path: &str) -> Result<Self, AnalyzeError> {
+        Self::new(path, self.external(&self.root))
+    }
+
+    /// Whether the file or directory at `canonical_id` is in the project.
+    pub(crate) fn holds(&self, canonical_id: &str) -> bool {
+        is_inside(canonical_id, &self.root)
+    }
+
     /// `canonical_id` as the caller spells it, or `None` when it lies outside
     /// the directory relative paths start from.
     pub(crate) fn external<'a>(&self, canonical_id: &'a str) -> Option<&'a str> {
