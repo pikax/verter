@@ -188,7 +188,8 @@ fn a_compiler_whose_name_is_read_as_another_is_refused() {
     let directory = tempfile::tempdir().expect("a directory");
     // As the system spells it, which on Windows takes every name as it is.
     let base = directory.path().canonicalize().expect("it exists");
-    package(&base, "typescript");
+    let library = package(&base, "typescript").join("lib");
+    std::fs::write(library.join("typescript"), "").expect("a file");
     let mut names = vec![
         PathBuf::from("typescript._VERTER_.checked"),
         PathBuf::from("typescript "),
@@ -204,10 +205,11 @@ fn a_compiler_whose_name_is_read_as_another_is_refused() {
         names.push(std::ffi::OsString::from_vec(b"typescript\xff".to_vec()).into());
     }
     for name in names {
-        let package = package(&base, &name);
+        let binary = library.join(&name);
+        std::fs::write(&binary, "").expect("a file");
         for compiler in [
-            Compiler::classic(&package, node()),
-            Compiler::native(package.join("lib/typescript.js")),
+            Compiler::classic(package(&base, &name), node()),
+            Compiler::native(binary),
         ] {
             let watch = Watch::default();
             let options = options(ROOT, compiler).start_process(watch.clone());

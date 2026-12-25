@@ -545,7 +545,7 @@ fn a_project_holds_the_components_its_imports_reach() {
 
 #[test]
 fn a_synthesized_declaration_says_what_it_stands_for() {
-    let source = "<script lang=\"ts\">\n  let { depth }: { depth: number } = $props()\n</script>\n{#if depth > 0}<svelte:self depth={depth - 1} />{/if}\n";
+    let source = "<script lang=\"ts\">\n  let { depth }: { depth: number } = $props()\n</script>\n{#if depth > 0}<svelte:self depth={depth - 1} />{/if}\n<input {title} />\n";
     let tree = document(source);
     let told = |name: &str| {
         let start = tree.text.find(name).expect("the declaration");
@@ -557,6 +557,7 @@ fn a_synthesized_declaration_says_what_it_stands_for() {
             ConstructKind::Props,
             "{ depth: number }",
         ),
+        ("title={", ConstructKind::TemplateExpression, "title"),
         ("__verter_self", ConstructKind::Component, source),
         ("__VerterPublicComponent", ConstructKind::Component, source),
     ] {
