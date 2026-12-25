@@ -59,6 +59,9 @@ use report::Report;
 /// - `telemetry-midrun`: the third telemetry observation fails.
 /// - `die-after-spawn`: the supervisor dies, as a crash would, right after
 ///   the child exists and before it is released (it prints the child's pid).
+/// - `end-before-release`: the watchdog (Unix) looks at the release request
+///   only once the child has ended. A child that is suspended until its
+///   release (macOS) cannot end by itself, so there it is killed.
 pub const FAULT_ENV: &str = "VERTER_SUPERVISE_FAULT";
 
 /// An injected fault (see [`FAULT_ENV`]).
@@ -68,6 +71,7 @@ pub(crate) enum Fault {
     Telemetry,
     TelemetryMidrun,
     DieAfterSpawn,
+    EndBeforeRelease,
 }
 
 impl Fault {
@@ -77,6 +81,7 @@ impl Fault {
             "telemetry" => Some(Fault::Telemetry),
             "telemetry-midrun" => Some(Fault::TelemetryMidrun),
             "die-after-spawn" => Some(Fault::DieAfterSpawn),
+            "end-before-release" => Some(Fault::EndBeforeRelease),
             _ => None,
         }
     }

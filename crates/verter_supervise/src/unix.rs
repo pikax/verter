@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::cli::RunSpec;
-use crate::FAULT_ENV;
+use crate::{Fault, FAULT_ENV};
 
 /// Set by SIGINT, SIGTERM or SIGHUP.
 static CANCELLED: AtomicBool = AtomicBool::new(false);
@@ -195,10 +195,16 @@ pub(crate) struct SpawnRequest {
     pub stderr: Vec<u8>,
     /// The workload's cgroup directory (Linux).
     pub cgroup: Option<Vec<u8>>,
+    /// [`Fault::EndBeforeRelease`] is injected.
+    pub end_before_release: bool,
 }
 
 impl SpawnRequest {
-    pub(crate) fn new(spec: &RunSpec, cgroup: Option<&std::path::Path>) -> SpawnRequest {
+    pub(crate) fn new(
+        spec: &RunSpec,
+        cgroup: Option<&std::path::Path>,
+        fault: Option<Fault>,
+    ) -> SpawnRequest {
         let bytes = |text: &OsStr| text.as_bytes().to_vec();
         SpawnRequest {
             program: bytes(&spec.program),
@@ -211,6 +217,7 @@ impl SpawnRequest {
             stdout: bytes(spec.stdout_path().as_os_str()),
             stderr: bytes(spec.stderr_path().as_os_str()),
             cgroup: cgroup.map(|dir| bytes(dir.as_os_str())),
+            end_before_release: fault == Some(Fault::EndBeforeRelease),
         }
     }
 }
@@ -235,7 +242,7 @@ pub(crate) const HEARTBEAT_EXPIRY: Duration = Duration::from_secs(2);
 /// How often the supervisor sends a heartbeat.
 pub(crate) const HEARTBEAT_EVERY: Duration = Duration::from_millis(250);
 /// How long a handshake step with the watchdog may take.
-const HANDSHAKE_LIMIT: Duration = Duration::from_secs(5);
+pub(crate) const HANDSHAKE_LIMIT: Duration = Duration::from_secs(5);
 
 /// The watchdog's report that the workload exited and its tree is gone.
 pub(crate) struct Exited {

@@ -15,7 +15,8 @@
 //! <- H                 heartbeat
 //! -> X <code|-> <signal|-> <exit_ns> <descendants> <survivors>
 //!                      the workload exited (observed at exit_ns), its tree
-//!                      was torn down and it was reaped
+//!                      was torn down and it was reaped; never before G,
+//!                      also when it exited before its release
 //! <- D                 done; exit
 //! ```
 //!
@@ -34,8 +35,8 @@ use crate::linux::Workload;
 #[cfg(target_os = "macos")]
 use crate::macos::Workload;
 use crate::unix::{
-    decode_status, format_exit, monotonic_ns, set_nonblocking, Exited, SpawnRequest, Wakeups,
-    HEARTBEAT_EXPIRY,
+    decode_status, format_exit, monotonic_ns, poll_readable, set_nonblocking, Exited, SpawnRequest,
+    Wakeups, HANDSHAKE_LIMIT, HEARTBEAT_EXPIRY,
 };
 
 /// The first argument that selects watchdog mode.
@@ -156,6 +157,19 @@ fn finish_workload(workload: &Workload, exit_ns: u64) -> Exited {
     }
 }
 
+/// Wait until the child has ended (see [`crate::Fault::EndBeforeRelease`]).
+/// The limit only keeps a watchdog from outliving a supervisor that gave up.
+fn hold_until_ended(workload: &Workload, wakeups: &Wakeups) {
+    if !Workload::RUNS_BEFORE_RELEASE {
+        workload.kill();
+    }
+    let held = Instant::now();
+    while !exited(workload.pid()) && held.elapsed() < HANDSHAKE_LIMIT * 2 {
+        poll_readable(wakeups.fd(), HANDSHAKE_LIMIT);
+        wakeups.drain();
+    }
+}
+
 pub(crate) fn run() -> i32 {
     // SAFETY: ignoring terminal and termination signals has no
     // preconditions; only end of input or a missed heartbeat ends the watch.
@@ -213,12 +227,20 @@ pub(crate) fn run() -> i32 {
         }
     };
     reply(&format!("S {}", workload.pid()));
+    if request.end_before_release {
+        hold_until_ended(&workload, &wakeups);
+    }
 
+    let mut released = false;
+    let mut exit_ns = None;
     let mut reported = false;
     let mut last_heard = Instant::now();
     loop {
-        if !reported && exited(workload.pid()) {
-            let exit_ns = monotonic_ns();
+        if exit_ns.is_none() && exited(workload.pid()) {
+            exit_ns = Some(monotonic_ns());
+        }
+        // The supervisor expects the answer to its release first.
+        if let Some(exit_ns) = exit_ns.filter(|_| released && !reported) {
             reply(&format_exit(&finish_workload(&workload, exit_ns)));
             reported = true;
         }
@@ -234,8 +256,14 @@ pub(crate) fn run() -> i32 {
         }
         while let Some(line) = input.line() {
             match line.as_str() {
+                "GO" if exit_ns.is_some() && !Workload::RUNS_BEFORE_RELEASE => {
+                    reply("E the child ended before its release");
+                }
                 "GO" => match workload.release() {
-                    Ok(start_ns) => reply(&format!("G {start_ns}")),
+                    Ok(start_ns) => {
+                        reply(&format!("G {start_ns}"));
+                        released = true;
+                    }
                     Err(error) => {
                         reply(&format!("E {error}"));
                         workload.kill();

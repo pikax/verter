@@ -268,6 +268,9 @@ pub(crate) struct Workload {
 }
 
 impl Workload {
+    /// The program runs from `exec`: it can end before it is released.
+    pub(crate) const RUNS_BEFORE_RELEASE: bool = true;
+
     pub(crate) fn spawn(request: &SpawnRequest) -> Result<Workload, String> {
         let dir = PathBuf::from(os(request
             .cgroup
@@ -437,7 +440,7 @@ pub(crate) fn supervise(launch: Launch<'_>, report: &mut Report) {
             return;
         }
     };
-    let pid = match link.spawn(&SpawnRequest::new(spec, Some(&cgroup.dir))) {
+    let pid = match link.spawn(&SpawnRequest::new(spec, Some(&cgroup.dir), launch.fault)) {
         Ok(pid) => pid,
         Err(error) => {
             report.errors.push(error);
