@@ -331,6 +331,11 @@ the configuration's `files`. Add others, such as a file of global declarations,
 with `program_files`. Name the packages with global types in the
 configuration's `types`.
 
+What a file sees does not depend on what else you ask about. A file that is
+neither in `files` or `program_files` nor imported by one of those is answered
+in a program of its own, which TypeScript has to make first. To ask about many
+files, name them in `program_files`, and one program holds them all.
+
 Compiler options come from the nearest `tsconfig.json` or `jsconfig.json` that
 covers a file, or from the one you pass to `tsconfig`.
 
@@ -350,8 +355,8 @@ covers a file, or from the one you pass to `tsconfig`.
   one.
 - A component is declared by its whole file. Its name is the empty range at the
   start, and is not `exact`.
-- The definition of an event listener's name, as in `@save`, is empty:
-  TypeScript cannot follow it to the event.
+- The definition of the name of an event a component is listened to for, as in
+  `@save`, is `Unsupported`: TypeScript cannot follow it to the event.
 - A type that involves generated code may name helpers of that code.
 - `Unavailable` says why a position could not be asked about. One reason is
   `HiddenBy`: the project has a file of its own, such as `App.vue.ts`, that

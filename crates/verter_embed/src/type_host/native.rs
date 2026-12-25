@@ -6,6 +6,7 @@
 //! and all of that is one exchange with the compiler.
 
 use std::cell::RefCell;
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap};
 use std::future::{poll_fn, Future};
 use std::io::{Read, Write};
@@ -42,24 +43,33 @@ const MODULE_NODE: std::ops::Range<u64> = 100..200;
 /// `ModuleResolutionKind.Bundler`
 const RESOLUTION_BUNDLER: u64 = 100;
 
+/// How many programs with a file of their own are kept of a configuration.
+const KEPT: usize = 4;
+
 type Client = BlockingClient<Box<dyn Read + Send>, Box<dyn Write + Send>>;
 
 pub(super) struct Native {
     client: Client,
     /// The files in every program.
     roots: Vec<String>,
-    programs: HashMap<Option<String>, Program>,
+    configurations: HashMap<Option<String>, Configuration>,
 }
 
-/// A program of one configuration.
-struct Program {
+struct Configuration {
     options: Value,
+    /// The files in all of its programs.
     roots: BTreeSet<String>,
-    /// The engine's names for the program, once it is made.
-    made: Option<Made>,
+    /// By the file each has besides them; the one used last is the last.
+    programs: Vec<(Option<String>, Program)>,
+}
+
+/// A program the engine has made.
+struct Program {
+    made: Made,
     trees: Trees,
 }
 
+/// The engine's names for a program.
 #[derive(Clone)]
 struct Made {
     snapshot: Value,
@@ -96,60 +106,57 @@ impl Native {
         let native = Self {
             client,
             roots: start.roots.clone(),
-            programs: HashMap::new(),
+            configurations: HashMap::new(),
         };
         Ok((native, version))
     }
 
-    /// The program of `configuration`, holding the files `roots` as far as
-    /// the engine takes them.
-    fn program(
+    fn configuration(
         &mut self,
-        configuration: Option<&str>,
-        roots: &[String],
+        name: Option<&str>,
         sources: &Sources,
-    ) -> Result<&mut Program, Failure> {
-        let key = configuration.map(str::to_owned);
-        if !self.programs.contains_key(&key) {
-            let program = Program::new(&mut self.client, configuration, &self.roots, sources)?;
-            self.programs.insert(key.clone(), program);
-        }
-        let client = &mut self.client;
-        let Some(program) = self.programs.get_mut(&key) else {
-            return Err(Failure::Request("the program is gone".to_owned()));
+    ) -> Result<(&mut Client, &mut Configuration), Failure> {
+        let configuration = match self.configurations.entry(name.map(str::to_owned)) {
+            Entry::Occupied(known) => known.into_mut(),
+            Entry::Vacant(new) => {
+                let made = Configuration::new(&mut self.client, name, &self.roots, sources)?;
+                new.insert(made)
+            }
         };
-        if program.made.is_some() {
-            program.load(client, roots, sources)?;
-        }
-        let missing = |file: &&String| {
-            !program.roots.contains(*file) && !matches!(program.trees.get(*file), Some(Some(_)))
-        };
-        let added: Vec<String> = roots.iter().filter(missing).cloned().collect();
-        if program.made.is_none() || !added.is_empty() {
-            program.roots.extend(added);
-            program.make(client, sources)?;
-            program.load(client, roots, sources)?;
-        }
-        Ok(program)
+        Ok((&mut self.client, configuration))
     }
 }
 
 impl Engine for Native {
+    fn holds(
+        &mut self,
+        configuration: Option<&str>,
+        files: &[String],
+        sources: &Sources,
+    ) -> Result<Vec<bool>, Failure> {
+        let (client, configuration) = self.configuration(configuration, sources)?;
+        if configuration.roots.is_empty() {
+            return Ok(vec![false; files.len()]);
+        }
+        let program = configuration.program(client, None, sources)?;
+        program.load(client, files, sources)?;
+        let held = |file| matches!(program.trees.get(file), Some(Some(_)));
+        Ok(files.iter().map(held).collect())
+    }
+
     fn answer(
         &mut self,
         configuration: Option<&str>,
-        roots: &[String],
+        extra: Option<&str>,
         asks: &[Ask],
         sources: &Sources,
     ) -> Result<Vec<Option<Vec<Said>>>, Failure> {
-        self.program(configuration, roots, sources)?;
-        let key = configuration.map(str::to_owned);
-        let (client, Some(program)) = (&mut self.client, self.programs.get_mut(&key)) else {
-            return Err(Failure::Request("the program is gone".to_owned()));
-        };
-        let Some(made) = program.made.clone() else {
-            return Err(Failure::Request("there is no program".to_owned()));
-        };
+        let (client, configuration) = self.configuration(configuration, sources)?;
+        let program = configuration.program(client, extra, sources)?;
+        let files: BTreeSet<&String> = asks.iter().map(|ask| &ask.file).collect();
+        let files: Vec<String> = files.into_iter().cloned().collect();
+        program.load(client, &files, sources)?;
+        let made = program.made.clone();
         let questions = Questions {
             made,
             rounds: Rounds::default(),
@@ -189,7 +196,7 @@ impl Engine for Native {
     }
 }
 
-impl Program {
+impl Configuration {
     fn new(
         client: &mut Client,
         configuration: Option<&str>,
@@ -220,13 +227,43 @@ impl Program {
         Ok(Self {
             options: Value::Object(prepare(options)),
             roots: named.chain(roots.iter().cloned()).collect(),
-            made: None,
-            trees: Trees::new(),
+            programs: Vec::new(),
         })
     }
 
-    /// Make the program with its present roots, in place of the one before.
-    fn make(&mut self, client: &mut Client, sources: &Sources) -> Result<(), Failure> {
+    /// The program with the file `extra`, if there is one, added.
+    fn program(
+        &mut self,
+        client: &mut Client,
+        extra: Option<&str>,
+        sources: &Sources,
+    ) -> Result<&mut Program, Failure> {
+        let known = |(added, _): &(Option<String>, Program)| added.as_deref() == extra;
+        let found = match self.programs.iter().position(known) {
+            Some(place) => self.programs.remove(place),
+            None => (extra.map(str::to_owned), self.make(client, extra, sources)?),
+        };
+        self.programs.push(found);
+        let own = |(added, _): &(Option<String>, Program)| added.is_some();
+        // Only now that the new one is made: what both hold is parsed once.
+        while self.programs.iter().filter(|program| own(program)).count() > KEPT {
+            let Some(oldest) = self.programs.iter().position(own) else {
+                break;
+            };
+            let (_, oldest) = self.programs.remove(oldest);
+            let released = json!({ "snapshot": oldest.made.snapshot });
+            client.request(sources, "release", &released)?;
+        }
+        let last = self.programs.last_mut().map(|(_, program)| program);
+        last.ok_or_else(|| Failure::Request("the program is gone".to_owned()))
+    }
+
+    fn make(
+        &self,
+        client: &mut Client,
+        extra: Option<&str>,
+        sources: &Sources,
+    ) -> Result<Program, Failure> {
         #[derive(Deserialize)]
         struct Created {
             snapshot: Value,
@@ -236,23 +273,25 @@ impl Program {
         struct Project {
             id: Value,
         }
-        self.trees.clear();
-        if let Some(before) = self.made.take() {
-            client.request(sources, "release", &json!({ "snapshot": before.snapshot }))?;
-        }
+        let mut files: BTreeSet<&str> = self.roots.iter().map(String::as_str).collect();
+        files.extend(extra);
         let wanted = json!({
-            "createPrograms": [{ "rootFiles": self.roots, "compilerOptions": self.options }],
+            "createPrograms": [{ "rootFiles": files, "compilerOptions": self.options }],
         });
         let created = client.request(sources, "createSnapshot", &wanted)?;
         let created: Created = serde_json::from_slice(&created).map_err(ended)?;
         let project = created.projects.into_iter().next();
-        self.made = Some(Made {
-            snapshot: created.snapshot,
-            project: project.ok_or_else(|| ended("it made no program"))?.id,
-        });
-        Ok(())
+        Ok(Program {
+            made: Made {
+                snapshot: created.snapshot,
+                project: project.ok_or_else(|| ended("it made no program"))?.id,
+            },
+            trees: Trees::new(),
+        })
     }
+}
 
+impl Program {
     /// Have the trees of `files`.
     fn load(
         &mut self,
@@ -260,9 +299,6 @@ impl Program {
         files: &[String],
         sources: &Sources,
     ) -> Result<(), Failure> {
-        let Some(made) = &self.made else {
-            return Ok(());
-        };
         let files: Vec<&String> = files
             .iter()
             .filter(|file| !self.trees.contains_key(*file))
@@ -272,7 +308,7 @@ impl Program {
         }
         let asked: Vec<(&'static str, Value)> = files
             .iter()
-            .map(|file| ("getSourceFile", made.asked(json!({ "file": file }))))
+            .map(|file| ("getSourceFile", self.made.asked(json!({ "file": file }))))
             .collect();
         let answers = exchange(client, &asked, sources)?;
         for (file, answer) in files.into_iter().zip(answers) {

@@ -294,7 +294,7 @@ const EXPECTED: &str = r#"
         Definition <|Child -> Child.vue:1  (not exact) in <script setup lang="ts">
         Signature <|Child -> - @ Child.vue:1  (not exact) in <script setup lang="ts">
         Definition :|label -> Child.vue:2 label in label: string
-        Definition @|picked -> 
+        Definition @|picked -> Unsupported
         Type (|n) => -> number
         Definition {{ |count -> App.vue:7 count in count = ref(1)
         Type {{ |count -> number
@@ -377,6 +377,44 @@ fn a_classic_compiler_answers_in_the_files_as_written() {
 #[test]
 fn a_native_compiler_answers_in_the_files_as_written() {
     answers_are_in_the_files_as_written(CompilerKind::Native, "esnext");
+}
+
+/// A script that declares a name for every file of its program is seen from the
+/// files whose program holds it, and never because it was asked about too.
+#[test]
+fn what_a_file_sees_does_not_depend_on_what_else_is_asked() {
+    let root = if cfg!(windows) { "c:/none" } else { "/none" };
+    let files = Overlay::new(
+        root,
+        [
+            ("globals.d.ts", "declare const everywhere: number\n"),
+            ("uses.ts", "export const seen = everywhere\n"),
+        ],
+    );
+    let globals = Query::type_at("globals.d.ts", 14);
+    let uses = Query::type_at("uses.ts", 13);
+    let text = |answer: &str| Answer::Type(Some(answer.to_owned()));
+    for kind in [CompilerKind::Classic, CompilerKind::Native] {
+        let Some(compiler) = compiler(kind) else {
+            eprintln!("skipped: a {kind:?} TypeScript is not installed");
+            continue;
+        };
+        let options = options(root, compiler);
+        let none = RequestOptions::new();
+
+        let host = TypeHost::start(options.clone(), files.clone()).expect("the host starts");
+        let queries = [uses.clone(), globals.clone(), uses.clone()];
+        let together = host.query(&queries, &none);
+        let expected = vec![text("any"), text("number"), text("any")];
+        assert_eq!(together, Ok(expected), "{kind:?}: together");
+        let alone = host.query_one(&uses, &none);
+        assert_eq!(alone, Ok(text("any")), "{kind:?}: afterwards");
+
+        let options = options.program_files(["globals.d.ts"]);
+        let host = TypeHost::start(options, files.clone()).expect("the host starts");
+        let alone = host.query_one(&uses, &none);
+        assert_eq!(alone, Ok(text("number")), "{kind:?}: in its program");
+    }
 }
 
 /// Where imports are found the way Node.js does, which needs the extensions

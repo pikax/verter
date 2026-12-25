@@ -85,6 +85,10 @@ impl TypeHostOptions {
     ///
     /// The host cannot list a directory, so the patterns in a configuration's
     /// `include` bring in no file. Its `files` do.
+    ///
+    /// Files that are asked about and that no program would hold otherwise are
+    /// each answered in a program of their own. Naming them here puts them in
+    /// one, which is much faster when there are many.
     #[must_use]
     pub fn program_files<P: Into<String>>(mut self, paths: impl IntoIterator<Item = P>) -> Self {
         self.program_files.extend(paths.into_iter().map(Into::into));
@@ -320,8 +324,7 @@ impl TypeHost {
             compiler,
             version: self.version.clone(),
             supported_versions: compiler.supported_versions(),
-            files: query::FILE_SUPPORT
-                .iter()
+            files: query::file_support()
                 .map(|(extension, queries)| FileSupport { extension, queries })
                 .collect(),
             allowed: self.options.allowed.clone(),

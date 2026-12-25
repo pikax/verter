@@ -7,6 +7,7 @@ use serde::Deserialize;
 use super::sources::{Source, Sources};
 use super::TypeHostError;
 use crate::model::ByteRange;
+use crate::support::ComponentLanguage;
 use crate::virtual_code::{MappedRange, Origin, VirtualDocument};
 
 /// A question about one position.
@@ -76,8 +77,9 @@ pub enum Answer {
     /// To [`QueryKind::Signature`]: `None` when nothing is called by the name
     /// at the position.
     Signature(Option<SelectedSignature>),
-    /// The host does not answer this kind of query for this type of file; see
-    /// [`Capabilities::files`](super::Capabilities::files).
+    /// The host does not answer this kind of query for this type of file, see
+    /// [`Capabilities::files`](super::Capabilities::files), or for what is at
+    /// the position: the definition of an event a component is listened to for.
     Unsupported,
     /// The position could not be asked about.
     Unavailable(Unavailable),
@@ -149,19 +151,32 @@ pub struct SelectedSignature {
 
 const EVERY_QUERY: &[QueryKind] = &[QueryKind::Definition, QueryKind::Type, QueryKind::Signature];
 
-/// The queries answered per file extension.
-pub(super) const FILE_SUPPORT: &[(&str, &[QueryKind])] = &[
-    (".vue", EVERY_QUERY),
-    (".ts", EVERY_QUERY),
-    (".tsx", EVERY_QUERY),
-    (".mts", EVERY_QUERY),
-    (".cts", EVERY_QUERY),
-    (".js", EVERY_QUERY),
-    (".jsx", EVERY_QUERY),
-    (".mjs", EVERY_QUERY),
-    (".cjs", EVERY_QUERY),
-    (".svelte", &[]),
-];
+/// The files that are not components and are asked about.
+const SCRIPTS: &[&str] = &[".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
+
+/// The queries answered inside components written in `language`.
+pub(crate) const fn queries_of(language: ComponentLanguage) -> &'static [QueryKind] {
+    match language {
+        ComponentLanguage::Vue => EVERY_QUERY,
+        ComponentLanguage::Svelte => &[],
+    }
+}
+
+/// The queries answered per file extension, which begins with a dot.
+pub(super) fn file_support() -> impl Iterator<Item = (&'static str, &'static [QueryKind])> {
+    ComponentLanguage::ALL
+        .iter()
+        .map(|language| (language.extension(), queries_of(*language)))
+        .chain(SCRIPTS.iter().map(|extension| (*extension, EVERY_QUERY)))
+}
+
+/// The extensions of the components a program holds.
+pub(super) fn components() -> impl Iterator<Item = &'static str> {
+    ComponentLanguage::ALL
+        .iter()
+        .filter(|language| !queries_of(**language).is_empty())
+        .map(|language| language.extension())
+}
 
 /// A query in the terms of a program.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -215,19 +230,10 @@ pub(super) enum Planned {
     },
 }
 
-/// The queries answered inside files of `extension`, which begins with a dot.
-pub(crate) fn queries_of(extension: &str) -> &'static [QueryKind] {
-    FILE_SUPPORT
-        .iter()
-        .find(|(end, _)| *end == extension)
-        .map_or(&[], |(_, queries)| queries)
-}
-
 /// Bring `query` into the terms of a program.
 pub(super) fn plan(query: &Query, sources: &Sources) -> Planned {
     let unavailable = |why| Planned::Known(Answer::Unavailable(why));
-    let supported = FILE_SUPPORT
-        .iter()
+    let supported = file_support()
         .any(|(end, queries)| query.path.ends_with(end) && queries.contains(&query.kind));
     if !supported {
         return Planned::Known(Answer::Unsupported);
@@ -325,10 +331,17 @@ pub(super) fn answer(
         return Ok(Answer::Unavailable(Unavailable::NotInProgram));
     };
     let mut generated = None;
+    let mut listener = false;
     for said in said {
         let answer = match said {
             Said::Definition(mut raw) => {
-                raw.retain(|raw| !is_own_key(raw, ask, sources));
+                raw.retain(|raw| match own_key(raw, ask, sources) {
+                    Some(origin) => {
+                        listener |= origin == Origin::EventHandler;
+                        false
+                    }
+                    None => true,
+                });
                 let declarations = declarations(&raw, sources)?;
                 if declarations.is_empty() {
                     continue;
@@ -349,27 +362,37 @@ pub(super) fn answer(
         };
         return Ok(answer);
     }
-    Ok(generated.unwrap_or_else(|| nothing(ask.kind)))
+    Ok(match generated {
+        Some(answer) => answer,
+        // Whether the component declares the event is not known here.
+        None if listener => Answer::Unsupported,
+        None => nothing(ask.kind),
+    })
 }
 
-/// Whether `raw` is only the key that is generated for the attribute asked
-/// about, as `onPicked` is for `@picked`. TypeScript answers a key itself when
-/// it finds no declaration for it.
-fn is_own_key(raw: &RawDeclaration, ask: &Ask, sources: &Sources) -> bool {
+/// What the attribute asked about is, when `raw` is only the key generated for
+/// it, as `onPicked` is for `@picked`. TypeScript answers a key itself when it
+/// finds no declaration for it.
+fn own_key(raw: &RawDeclaration, ask: &Ask, sources: &Sources) -> Option<Origin> {
     let (start, end) = raw.name;
     if raw.file != ask.file || !ask.at.iter().any(|at| (start..end).contains(at)) {
-        return false;
+        return None;
     }
-    let Some(source) = sources.read(&raw.file) else {
-        return false;
-    };
-    source.document.as_ref().is_some_and(|document| {
-        source
-            .offsets
-            .range_to_bytes(start as usize..end as usize)
-            .and_then(|name| document.to_original(name))
-            .is_some_and(|written| !written.exact)
-    })
+    let source = sources.read(&raw.file)?;
+    let document = source.document.as_ref()?;
+    let key = source
+        .offsets
+        .range_to_bytes(start as usize..end as usize)?;
+    if document.to_original(key)?.exact {
+        return None;
+    }
+    let mut segments = document.segments.iter();
+    let segment = segments.find(|segment| {
+        segment.original.is_some()
+            && segment.generated.start < key.end
+            && key.start < segment.generated.end
+    })?;
+    segment.original.map(|original| original.origin)
 }
 
 impl Declaration {

@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use std::{io, thread};
@@ -25,6 +25,9 @@ const ROOT: &str = if cfg!(windows) {
 } else {
     "/no-such-project"
 };
+
+/// When a caller that should have been answered is taken to wait for ever.
+const FOR_EVER: Duration = Duration::from_secs(20);
 
 /// Starts processes as it is told to, and knows how many are left.
 #[derive(Clone, Default)]
@@ -271,6 +274,46 @@ fn a_compiler_that_cannot_be_used_is_not_replaced() {
     assert_eq!((watch.started().len(), watch.left()), (1, 0));
 }
 
+/// A backslash is a character like any other here, and a separator to
+/// TypeScript.
+#[cfg(unix)]
+#[test]
+fn a_compiler_is_judged_by_where_it_is_and_not_by_another_reading_of_its_path() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let base = directory.path().canonicalize().expect("it exists");
+    let package = |name: &str| {
+        let package = base.join(name);
+        std::fs::create_dir_all(package.join("lib")).expect("a directory");
+        let manifest = r#"{ "name": "typescript", "version": "5.9.0" }"#;
+        std::fs::write(package.join("package.json"), manifest).expect("a file");
+        std::fs::write(package.join("lib/typescript.js"), "").expect("a file");
+        package
+    };
+    let root = spelled(&base.join("root"));
+    let start = |package: &Path| {
+        let watch = Watch::default();
+        let runtime = package.join("package.json");
+        let options = options(&root, Compiler::classic(package, runtime));
+        let error = TypeHost::start(options.start_process(watch.clone()), files());
+        assert_eq!(watch.started(), [], "{}", package.display());
+        error.expect_err("it cannot be used")
+    };
+
+    // Read the other way, this is `outside/typescript` beside the root.
+    let inside = start(&package("root/..\\outside/typescript"));
+    assert!(
+        matches!(inside, TypeHostError::InsideWorkspace { .. }),
+        "{inside:?}"
+    );
+    // Outside the root, and the compiler could only be told of the other one.
+    package("other/typescript");
+    let unspeakable = start(&package("x\\..\\other/typescript"));
+    assert!(
+        matches!(unspeakable, TypeHostError::InvalidPath { .. }),
+        "{unspeakable:?}"
+    );
+}
+
 #[test]
 fn a_start_that_fails_leaves_no_process() {
     let Some(compiler) = compiler(CompilerKind::Classic) else {
@@ -360,34 +403,78 @@ fn a_request_can_be_given_up_on() {
     });
 }
 
+/// Ask `host` about `b.ts`, whose file is held until `release` is used or gone,
+/// and behind it about `a.ts` with a token that is not cancelled. The answers
+/// both have after `end`, while the file is held as `end` left it.
+fn answers_after(
+    host: &TypeHost,
+    reached: &Receiver<()>,
+    release: Sender<()>,
+    end: impl FnOnce(&Sender<()>),
+) -> Vec<Result<Answer, TypeHostError>> {
+    let token = CancelToken::new();
+    let (answered, answers) = channel();
+    thread::scope(|scope| {
+        let release = release;
+        let (first, second) = (answered.clone(), answered);
+        scope.spawn(move || {
+            let _ = first.send(type_of(host, "b.ts", &RequestOptions::new()));
+        });
+        reached.recv().expect("the file was asked for");
+        let (asks, asking) = channel();
+        let behind = RequestOptions::new().cancel(&token);
+        scope.spawn(move || {
+            let _ = asks.send(());
+            let _ = second.send(type_of(host, "a.ts", &behind));
+        });
+        asking.recv().expect("no panic");
+        end(&release);
+        let given = (0..2).map_while(|_| answers.recv_timeout(FOR_EVER).ok());
+        let given = given.collect();
+        // Lets go of a caller nobody answered.
+        token.cancel();
+        given
+    })
+}
+
 #[test]
-fn a_request_under_way_ends_with_the_compiler() {
+fn requests_end_with_the_compiler() {
     for_each_kind(|kind, options, watch| {
-        let armed = Arc::new(AtomicBool::new(true));
-        let (first, victims) = (Arc::clone(&armed), watch.clone());
+        let (reached, wait) = channel();
+        let (release, held) = channel::<()>();
+        let (held, victims) = (Mutex::new(held), watch.clone());
         let read = move || {
-            if first.swap(false, Ordering::SeqCst) {
+            let _ = reached.send(());
+            if held.lock().expect("no panic").recv().is_ok() {
                 victims.kill_all();
             }
         };
         let files = Told(files(), "/b.ts", read);
         let mut host = TypeHost::start(options, files).expect("it starts");
-        let none = RequestOptions::new();
-        for _ in 0..2 {
-            let answer = type_of(&host, "b.ts", &none);
-            assert!(
-                matches!(answer, Err(TypeHostError::Crashed { .. })),
-                "{kind:?}: {answer:?}"
-            );
-        }
+        let mut answers = answers_after(&host, &wait, release, |release| {
+            release.send(()).expect("the file is held");
+        });
         assert_eq!(watch.left(), 0, "what crashed is cleared away");
+        answers.push(type_of(&host, "b.ts", &RequestOptions::new()));
+        assert!(
+            matches!(
+                &answers[..],
+                [
+                    Err(TypeHostError::Crashed { .. }),
+                    Err(TypeHostError::Crashed { .. }),
+                    Err(TypeHostError::Crashed { .. })
+                ]
+            ),
+            "{kind:?}: under way, behind it and later: {answers:?}"
+        );
         host.restart().expect("it starts again");
-        assert_eq!(type_of(&host, "b.ts", &none), text("string"));
+        let answer = type_of(&host, "b.ts", &RequestOptions::new());
+        assert_eq!(answer, text("string"));
     });
 }
 
 #[test]
-fn shutting_down_ends_a_request_under_way() {
+fn shutting_down_ends_requests_while_a_file_is_held() {
     for_each_kind(|kind, options, watch| {
         let (reached, wait) = channel();
         let (release, held) = channel::<()>();
@@ -397,15 +484,10 @@ fn shutting_down_ends_a_request_under_way() {
             let _ = held.lock().expect("no panic").recv();
         };
         let host = TypeHost::start(options, Told(files(), "/b.ts", read)).expect("it starts");
-        thread::scope(|scope| {
-            let request = scope.spawn(|| type_of(&host, "b.ts", &RequestOptions::new()));
-            wait.recv().expect("the file was asked for");
-            host.shutdown();
-            assert_eq!(watch.left(), 0, "{kind:?}");
-            drop(release);
-            let answer = request.join().expect("no panic");
-            assert_eq!(answer, Err(TypeHostError::Stopped), "{kind:?}");
-        });
+        let answers = answers_after(&host, &wait, release, |_| host.shutdown());
+        assert_eq!(watch.left(), 0, "{kind:?}");
+        let stopped = Err(TypeHostError::Stopped);
+        assert_eq!(answers, [stopped.clone(), stopped], "{kind:?}");
     });
 }
 

@@ -1,14 +1,16 @@
 //! The compiler a caller names: what is checked before anything is started.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
 use verter_tsgo_api::toolchain::policy::{TsgoVersion, VersionPolicy, SUPPORTED_TSGO_RANGE_LABEL};
 
+use verter_workspace::native_fs::NativeFs;
+
 use super::process::{ProcessSpec, Processes};
-use super::TypeHostError;
-use crate::paths::ProjectPaths;
+use super::{TypeHostError, TypeHostOptions};
+use crate::paths::{join, parent, ProjectPaths};
 
 /// The versions of the classic `typescript` package a type host runs.
 const SUPPORTED_CLASSIC: &str = ">=5.4.5 <7.0.0";
@@ -104,45 +106,52 @@ pub(super) struct Installation {
     /// Where it is started. The compiler's own directory, so that neither the
     /// runtime nor the compiler finds anything of the project's by itself.
     pub(super) directory: PathBuf,
-    /// The directories holding the compiler's `lib.*.d.ts`: as named, and
-    /// with every link followed.
-    pub(super) libraries: Vec<PathBuf>,
+    /// The canonical id of `directory`.
+    pub(super) package: String,
+    /// The canonical ids of the directories holding the compiler's
+    /// `lib.*.d.ts`: as named, and with every link followed.
+    pub(super) libraries: Vec<String>,
 }
 
 impl Installation {
-    /// Find `compiler` where it is said to be. No process is started.
+    /// Find the compiler of `options` where it is said to be, for a host over
+    /// `root`. No process is started.
     pub(super) fn find(
-        compiler: &Compiler,
+        options: &TypeHostOptions,
         root: &ProjectPaths,
-        allow_workspace: bool,
     ) -> Result<Self, TypeHostError> {
-        let boundary = Boundary::new(root);
+        let boundary = Boundary::new(&options.root, root);
         let accept = |path: &Path, directory: bool| -> Result<Found, TypeHostError> {
             let found = Found::at(path, directory)?;
-            if !allow_workspace {
+            if !options.allowed.workspace_compiler {
                 boundary.refuse(&found)?;
             }
             Ok(found)
         };
-        match compiler {
+        match &options.compiler {
             Compiler::Classic { package, runtime } => {
                 let package = accept(package, true)?;
-                CompilerKind::Classic.supported(&package_version(&package.named)?)?;
+                let [id, _] = package.ids(root)?;
+                CompilerKind::Classic.supported(&package_version(&id)?)?;
                 let library = accept(&package.named.join("lib").join("typescript.js"), false)?;
                 let runtime = accept(runtime, false)?;
                 Ok(Self {
                     kind: CompilerKind::Classic,
                     program: runtime.named,
-                    libraries: library.directories(),
+                    libraries: directories(library.ids(root)?),
                     directory: package.named,
+                    package: id,
                 })
             }
             Compiler::Native { binary } => {
                 let binary = accept(binary, false)?;
+                let ids = binary.ids(root)?;
+                let directory = binary.named.parent().unwrap_or(&binary.named);
                 Ok(Self {
                     kind: CompilerKind::Native,
-                    libraries: binary.directories(),
-                    directory: directory_of(&binary.named),
+                    package: directory_of(&ids[0]),
+                    libraries: directories(ids),
+                    directory: directory.to_path_buf(),
                     program: binary.named,
                 })
             }
@@ -180,7 +189,8 @@ impl Installation {
 
 /// A file or directory that exists.
 struct Found {
-    /// Absolute, as the caller names it.
+    /// Absolute, as the caller names it. As `stored` when it has a `..`,
+    /// which leads elsewhere after a link than its spelling says.
     named: PathBuf,
     /// With every link followed.
     stored: PathBuf,
@@ -203,43 +213,68 @@ impl Found {
                 ),
             });
         }
-        Ok(Self { named, stored })
+        let climbs = named.components().any(|part| part == Component::ParentDir);
+        Ok(Self {
+            named: if climbs { stored.clone() } else { named },
+            stored,
+        })
     }
 
-    /// The directories the file is in.
-    fn directories(&self) -> Vec<PathBuf> {
-        let mut directories = vec![directory_of(&self.named), directory_of(&self.stored)];
-        directories.dedup();
-        directories
+    /// The canonical ids of the path as named and as stored, for a host over
+    /// `root`. The compiler is told of its own files by them, so a path that an
+    /// id would read as another one is refused.
+    fn ids(&self, root: &ProjectPaths) -> Result<[String; 2], TypeHostError> {
+        let id = |path: &Path| {
+            path.to_str()
+                .filter(|path| cfg!(windows) || !path.contains('\\'))
+                .and_then(|path| root.internal(path))
+                .ok_or_else(|| TypeHostError::InvalidPath {
+                    path: path.display().to_string(),
+                    reason:
+                        "a name in it is not UTF-8, or holds a backslash or a reserved sequence",
+                })
+        };
+        Ok([id(&self.named)?, id(&self.stored)?])
     }
 }
 
-fn directory_of(file: &Path) -> PathBuf {
-    file.parent().unwrap_or(file).to_path_buf()
+fn directory_of(id: &str) -> String {
+    parent(id).unwrap_or(id).to_owned()
+}
+
+/// The directories the files are in, each once.
+fn directories(files: [String; 2]) -> Vec<String> {
+    let mut directories = files.map(|file| directory_of(&file)).to_vec();
+    directories.dedup();
+    directories
 }
 
 /// The workspace, as named and as stored.
-struct Boundary {
-    roots: Vec<ProjectPaths>,
+struct Boundary<'a> {
+    root: &'a ProjectPaths,
+    directories: Vec<PathBuf>,
 }
 
-impl Boundary {
-    fn new(root: &ProjectPaths) -> Self {
+impl<'a> Boundary<'a> {
+    /// `named` is `root` as the caller spells it.
+    fn new(named: &str, root: &'a ProjectPaths) -> Self {
+        let mut directories = vec![PathBuf::from(named), PathBuf::from(&root.root)];
         // The root may exist only for the caller's file access.
-        let stored = Path::new(&root.root).canonicalize().ok();
-        let stored = stored.and_then(|path| ProjectPaths::at_root(&path.to_string_lossy()).ok());
-        Self {
-            roots: std::iter::once(root.clone()).chain(stored).collect(),
-        }
+        let stored = directories.iter().map(|path| path.canonicalize());
+        let stored: Vec<_> = stored.filter_map(Result::ok).collect();
+        // A spelling with a `..` says nothing of what lies below it.
+        directories.retain(|path| !path.components().any(|part| part == Component::ParentDir));
+        directories.extend(stored);
+        Self { root, directories }
     }
 
     fn refuse(&self, found: &Found) -> Result<(), TypeHostError> {
+        // By its components as the system reads them, and by its id, which
+        // does not depend on how a drive is spelled.
         let inside = |path: &Path| {
-            let path = path.to_string_lossy();
-            // A path that cannot be compared is not known to be outside.
-            self.roots
-                .iter()
-                .any(|root| root.internal(&path).is_none_or(|id| root.holds(&id)))
+            let id = path.to_str().and_then(|path| self.root.internal(path));
+            self.directories.iter().any(|root| path.starts_with(root))
+                || id.is_some_and(|id| self.root.holds(&id))
         };
         if !inside(&found.named) && !inside(&found.stored) {
             return Ok(());
@@ -251,20 +286,21 @@ impl Boundary {
     }
 }
 
-/// The version of the `typescript` package in `directory`.
-fn package_version(directory: &Path) -> Result<String, TypeHostError> {
+/// The version of the `typescript` package in the directory `package`.
+fn package_version(package: &str) -> Result<String, TypeHostError> {
     #[derive(Deserialize)]
     struct Manifest {
         name: String,
         version: String,
     }
     let refused = |reason: &str| TypeHostError::NotACompiler {
-        path: directory.display().to_string(),
+        path: package.to_owned(),
         reason: reason.to_owned(),
     };
-    let manifest = std::fs::read(directory.join("package.json"))
-        .map_err(|_| refused("it has no `package.json`"))?;
-    let manifest: Manifest = serde_json::from_slice(&manifest)
+    let manifest = NativeFs::new()
+        .read_file(&join(package, "package.json"))
+        .ok_or_else(|| refused("it has no `package.json`"))?;
+    let manifest: Manifest = serde_json::from_str(&manifest)
         .map_err(|_| refused("its `package.json` names no package and version"))?;
     if manifest.name != "typescript" {
         return Err(refused("it is not the `typescript` package"));

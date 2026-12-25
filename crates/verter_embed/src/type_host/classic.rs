@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 
 use super::compiler::CompilerKind;
 use super::process::Pipes;
-use super::query::{Ask, QueryKind, RawDeclaration, RawSignature, Said};
+use super::query::{components, Ask, QueryKind, RawDeclaration, RawSignature, Said};
 use super::sources::Sources;
 use super::worker::{Engine, Failure, Start};
 use super::TypeHostError;
@@ -24,8 +24,6 @@ const BOOTSTRAP: &str = concat!(
     r#"module.constructor.prototype._compile.call(module,"#,
     r#"JSON.parse(Buffer.from(p).toString()),"type-host.cjs")"#,
 );
-
-const COMPONENTS: &[&str] = &[".vue"];
 
 pub(super) struct Classic {
     wire: Wire,
@@ -43,11 +41,10 @@ impl Classic {
             .processes
             .start(&installation.spec(arguments, start.env))?;
         let mut wire = Wire::new(pipes);
-        let package = installation.directory.to_string_lossy();
         let options = json!({
-            "typescript": sources.root.internal(&package).unwrap_or(package.into_owned()),
+            "typescript": installation.package,
             "root": sources.root.root,
-            "components": COMPONENTS,
+            "components": components().collect::<Vec<_>>(),
             "roots": start.roots,
             "plugins": start.plugins,
             "transformers": start.transformers,
@@ -72,10 +69,20 @@ impl Classic {
 }
 
 impl Engine for Classic {
+    fn holds(
+        &mut self,
+        configuration: Option<&str>,
+        files: &[String],
+        sources: &Sources,
+    ) -> Result<Vec<bool>, Failure> {
+        let request = json!({ "config": configuration, "holds": files });
+        self.wire.exchange(&request, sources)
+    }
+
     fn answer(
         &mut self,
         configuration: Option<&str>,
-        roots: &[String],
+        extra: Option<&str>,
         asks: &[Ask],
         sources: &Sources,
     ) -> Result<Vec<Option<Vec<Said>>>, Failure> {
@@ -94,7 +101,7 @@ impl Engine for Classic {
                 })
             })
             .collect();
-        let request = json!({ "config": configuration, "roots": roots, "queries": queries });
+        let request = json!({ "config": configuration, "extra": extra, "queries": queries });
         let answers: Vec<Option<Value>> = self.wire.exchange(&request, sources)?;
         answers
             .into_iter()
