@@ -550,6 +550,7 @@ impl Drop for Registration<'_> {
 #[cfg(test)]
 mod tests {
     use std::io;
+    use std::time::Duration;
 
     use super::super::process::HostProcess;
     use super::*;
@@ -569,14 +570,16 @@ mod tests {
             requests: Arc::default(),
         };
         let token = CancelToken::new();
+        // The deadline decides nothing: it keeps a lost request from hanging.
+        let options = RequestOptions::new().deadline(Instant::now() + Duration::from_secs(5));
+        let cancellable = options.clone().cancel(&token);
         let waiting = || instance.requests.lock().requests.len();
         std::thread::scope(|scope| {
             // A job is taken from the queue only after its request waits, and
             // held so that nothing but an end answers it.
-            let first = scope.spawn(|| instance.query(&[], &RequestOptions::new()));
+            let first = scope.spawn(|| instance.query(&[], &options));
             let _first = queue.recv().expect("it is asked");
-            let options = RequestOptions::new().cancel(&token);
-            let second = scope.spawn(|| instance.query(&[], &options));
+            let second = scope.spawn(|| instance.query(&[], &cancellable));
             let _second = queue.recv().expect("it is asked");
             assert_eq!(waiting(), 2);
 
@@ -590,7 +593,7 @@ mod tests {
             assert_eq!(first.err(), Some(TypeHostError::Stopped));
         });
         assert_eq!(waiting(), 0);
-        let later = instance.query(&[], &RequestOptions::new());
+        let later = instance.query(&[], &options);
         assert_eq!(later.err(), Some(TypeHostError::Stopped));
         assert!(queue.try_recv().is_err(), "it was not asked");
     }
