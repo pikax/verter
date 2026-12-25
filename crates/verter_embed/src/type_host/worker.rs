@@ -546,3 +546,52 @@ impl Drop for Registration<'_> {
         self.among.lock().requests.remove(&self.id);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use super::super::process::HostProcess;
+    use super::*;
+
+    /// Two requests are in the queue of a worker that takes neither: the one
+    /// under way and the one behind it.
+    #[test]
+    fn requests_in_the_queue_end_with_their_token_and_with_the_run() {
+        let no_process = |_: &ProcessSpec| -> io::Result<Box<dyn HostProcess>> {
+            Err(io::ErrorKind::Unsupported.into())
+        };
+        let (jobs, queue) = channel();
+        let instance = Instance {
+            version: String::new(),
+            jobs,
+            processes: Arc::new(Processes::new(Arc::new(no_process))),
+            requests: Arc::default(),
+        };
+        let token = CancelToken::new();
+        let waiting = || instance.requests.lock().requests.len();
+        std::thread::scope(|scope| {
+            // A job is taken from the queue only after its request waits, and
+            // held so that nothing but an end answers it.
+            let first = scope.spawn(|| instance.query(&[], &RequestOptions::new()));
+            let _first = queue.recv().expect("it is asked");
+            let options = RequestOptions::new().cancel(&token);
+            let second = scope.spawn(|| instance.query(&[], &options));
+            let _second = queue.recv().expect("it is asked");
+            assert_eq!(waiting(), 2);
+
+            token.cancel();
+            let second = second.join().expect("no panic");
+            assert_eq!(second.err(), Some(TypeHostError::Cancelled));
+            assert_eq!(waiting(), 1, "the other request still waits");
+
+            instance.stop();
+            let first = first.join().expect("no panic");
+            assert_eq!(first.err(), Some(TypeHostError::Stopped));
+        });
+        assert_eq!(waiting(), 0);
+        let later = instance.query(&[], &RequestOptions::new());
+        assert_eq!(later.err(), Some(TypeHostError::Stopped));
+        assert!(queue.try_recv().is_err(), "it was not asked");
+    }
+}
