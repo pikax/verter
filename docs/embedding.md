@@ -244,6 +244,8 @@ let inputs = [ComponentInput::new("/app/src/App.vue", &source).with_root("/app")
 let project = virtual_project(&inputs, Disk)?;
 ```
 
+- `configuration` is the `tsconfig.json` the inputs belong to. Give the program
+  its options.
 - `roots` lists the files to start the program from: your inputs, and the global
   declarations their `tsconfig.json` brings in.
 - `documents` holds the virtual document of each component, given or imported.
@@ -263,13 +265,20 @@ beyond TypeScript's own `lib.*.d.ts`:
 | `resolveModuleNameLiterals`               | The entry of `imports` with this importer, `ImportKind::Module` and name |
 | `resolveTypeReferenceDirectiveReferences` | The same with `ImportKind::TypeReference`                                |
 
+Files that belong to different `tsconfig.json` files are not one program: each has
+its own options and global declarations. `virtual_project` refuses them with
+`AnalyzeError::MixedConfigurations`. `virtual_projects` takes any inputs and
+returns a complete project for each configuration among them.
+
 An import without a `target` was not found; answer "not resolved" and TypeScript
 reports it. A target that is a package's JavaScript file is not in `files`: the
 package has no types.
 
 The global declarations are the declaration files a `tsconfig.json` names in
-`files`, or in `include` without a pattern, and the packages in its `types`. Leave
-`types` out of the program's own options, since `roots` has those packages. A
+`files`, or in `include` without a pattern, and the packages in its `types`. A
+package named there or in a `/// <reference types>` is looked up in the configured
+`typeRoots` first, as TypeScript does. Leave `types` out of the program's own
+options, since `roots` has those packages. A
 directory cannot be listed through `FileAccess`, so two kinds of file are not
 found: a declaration file that only a pattern such as `src/**/*` matches, which you
 pass as an input, and an `@types` package that no `types` names, which you add to

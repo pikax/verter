@@ -7,9 +7,9 @@ use verter_language::{LanguageRegistry, ScriptSourceType, StaticClassification};
 use verter_parser::oxc_parse::StackUnavailable;
 use verter_parser::utils::oxc::script::route_inventory::{modules_named_by, NamedModules};
 use verter_session_query::resolution::{
-    join_paths, ResolutionContext, ResolvePhase, ResolveRequestKind,
+    join_paths, IdeProjectConfig, ResolutionContext, ResolvePhase, ResolveRequestKind,
 };
-use verter_workspace::package_index::declarations_package;
+use verter_workspace::type_references::TypeReferences;
 use verter_workspace::{MemoryWorkspace, WorkspaceRead};
 
 use crate::input::{AnalyzeError, ComponentInput, FileAccess, RequestedFile};
@@ -73,6 +73,9 @@ pub const REQUIRED_COMPILER_OPTIONS: &[CompilerOption] = &[
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct VirtualProject {
+    /// The `tsconfig.json` or `jsconfig.json` whose options the program has to
+    /// be given, or `None` when no configuration covers the inputs.
+    pub configuration: Option<String>,
     /// The names of the files to start the program from: the inputs, in the order
     /// given, and then the declarations their configurations bring in.
     pub roots: Vec<String>,
@@ -87,7 +90,7 @@ pub struct VirtualProject {
     /// in the order the importer writes them. The packages in a configuration's
     /// `types` are listed too, with the configuration as the importer.
     pub imports: Vec<ResolvedImport>,
-    /// Every path asked of [`FileAccess`], in path order.
+    /// Every path the call asked of [`FileAccess`], in path order.
     pub requested_files: Vec<RequestedFile>,
 }
 
@@ -144,17 +147,21 @@ pub struct ImportTarget {
 /// An input is a component, or a TypeScript or JavaScript module that uses
 /// some. Imports are followed from the inputs, through components, modules and
 /// declaration files, and resolved the way TypeScript resolves them with the
-/// `tsconfig.json` each input belongs to.
+/// `tsconfig.json` the inputs belong to.
 ///
 /// That configuration's global declarations are followed too: the declaration
 /// files it names in `files` or, without a pattern, in `include`, and the
-/// packages in its `types`. A directory cannot be listed, so give a declaration
-/// file that only a pattern matches as an input.
+/// packages in its `types`, which are looked up in its `typeRoots` first. A
+/// directory cannot be listed, so give a declaration file that only a pattern
+/// matches as an input.
 ///
 /// Whatever is needed besides the inputs is read through `files`, each path at
 /// most once; an input is never asked for.
 ///
 /// # Errors
+///
+/// When the inputs belong to different configurations: one program has one set
+/// of options and of global declarations. [`virtual_projects`] takes those.
 ///
 /// When one of the inputs cannot be read at all, is given twice, or is spelled
 /// absolute while another is relative; see [`AnalyzeError`].
@@ -162,8 +169,64 @@ pub fn virtual_project(
     inputs: &[ComponentInput<'_>],
     files: impl FileAccess + 'static,
 ) -> Result<VirtualProject, AnalyzeError> {
+    let (supplied, mut groups) = by_configuration(inputs, files)?;
+    if let [first, second, ..] = &groups[..] {
+        return Err(AnalyzeError::MixedConfigurations {
+            path: second.first_input(),
+            configuration: second.configuration(),
+            expected: first.configuration(),
+        });
+    }
+    let Some(group) = groups.pop() else {
+        return Ok(VirtualProject::default());
+    };
+    let mut project = group.collect()?;
+    project.requested_files = supplied.map_or_else(Vec::new, |files| files.requested());
+    Ok(project)
+}
+
+/// Collect what external TypeScript programs over `inputs` need, one program
+/// for each configuration the inputs belong to.
+///
+/// Each project is complete in itself, as [`virtual_project`] makes it from the
+/// inputs that share its configuration. They are in the order of their first
+/// inputs. A file that several of them reach is in each, resolved with that
+/// project's options, and is still read once. Every project lists all the paths
+/// the call asked for.
+///
+/// # Errors
+///
+/// When one of the inputs cannot be read at all, is given twice, or is spelled
+/// absolute while another is relative; see [`AnalyzeError`].
+pub fn virtual_projects(
+    inputs: &[ComponentInput<'_>],
+    files: impl FileAccess + 'static,
+) -> Result<Vec<VirtualProject>, AnalyzeError> {
+    let (supplied, groups) = by_configuration(inputs, files)?;
+    let projects = groups.into_iter().map(Group::collect);
+    let mut projects = projects.collect::<Result<Vec<_>, _>>()?;
+    let requested = supplied.map_or_else(Vec::new, |files| files.requested());
+    for project in &mut projects {
+        project.requested_files.clone_from(&requested);
+    }
+    Ok(projects)
+}
+
+/// The inputs that follow one configuration.
+struct Group {
+    configuration: Option<IdeProjectConfig>,
+    /// Each with the workspace around it.
+    inputs: Vec<(ProjectPaths, MemoryWorkspace)>,
+}
+
+/// Read `inputs` and put together those that follow the same configuration. The
+/// files are `None` when there is no input.
+fn by_configuration(
+    inputs: &[ComponentInput<'_>],
+    files: impl FileAccess + 'static,
+) -> Result<(Option<ProjectFiles>, Vec<Group>), AnalyzeError> {
     let generator = Generator::new();
-    let mut roots = Vec::new();
+    let mut roots: Vec<ProjectPaths> = Vec::new();
     let mut given = BTreeMap::new();
     for input in inputs {
         let paths = ProjectPaths::new(input.path, input.root)?;
@@ -186,42 +249,87 @@ pub fn virtual_project(
         }
         roots.push(paths);
     }
-    let mut walk = Walk {
-        generator,
-        paths: match roots.first() {
-            Some(first) => first.clone(),
-            None => return Ok(VirtualProject::default()),
-        },
-        documents: BTreeMap::new(),
-        files: BTreeMap::new(),
-        imports: Vec::new(),
+    let Some(first) = roots.first() else {
+        return Ok((None, Vec::new()));
     };
-    let supplied = ProjectFiles::new(Arc::new(files), &walk.paths, given.clone());
-    let mut entries: Vec<String> = roots.iter().map(|root| root.file.clone()).collect();
-    let mut configured = BTreeSet::new();
-    for root in &roots {
-        let (workspace, configuration) = supplied.workspace(root, &given[&root.file]);
-        walk.follow(&workspace, &root.file)?;
-        let Some(configuration) = configuration else {
-            continue;
+    let supplied = ProjectFiles::new(Arc::new(files), first, given.clone());
+    let mut groups: Vec<Group> = Vec::new();
+    for root in roots {
+        let (workspace, configuration) = supplied.workspace(&root, &given[&root.file]);
+        let followed = |project: &Option<IdeProjectConfig>| {
+            let project = project.as_ref()?;
+            project.tsconfig_path.clone()
         };
-        let ambient = ProjectFiles::ambient(&workspace, &configuration);
-        if configured.insert(ambient.config.clone()) {
-            entries.extend(walk.ambient(&workspace, ambient)?);
+        let its_own = followed(&configuration);
+        let input = (root, workspace);
+        match groups
+            .iter_mut()
+            .find(|group| followed(&group.configuration) == its_own)
+        {
+            Some(group) => group.inputs.push(input),
+            None => groups.push(Group {
+                configuration,
+                inputs: vec![input],
+            }),
         }
     }
-    let mut listed = BTreeSet::new();
-    let entries = entries.iter().filter(|id| listed.insert(*id));
-    let mut project = VirtualProject {
-        roots: entries.filter_map(|id| walk.name(id)).collect(),
-        documents: walk.documents.into_values().map(|(d, _)| d).collect(),
-        files: walk.files.into_values().collect(),
-        imports: walk.imports,
-        requested_files: supplied.requested(),
-    };
-    // Stable, so each importer's names stay in the order it writes them.
-    project.imports.sort_by(|a, b| a.importer.cmp(&b.importer));
-    Ok(project)
+    Ok((Some(supplied), groups))
+}
+
+impl Group {
+    /// The path of the configuration, as the caller spells paths.
+    fn configuration(&self) -> Option<String> {
+        let config = self.configuration.as_ref()?.tsconfig_path.as_ref()?;
+        self.inputs[0].0.external(config).map(str::to_owned)
+    }
+
+    fn first_input(&self) -> String {
+        let (first, _) = &self.inputs[0];
+        first
+            .external(&first.file)
+            .unwrap_or(&first.file)
+            .to_owned()
+    }
+
+    /// Everything the program over the inputs needs, without the paths that
+    /// were asked for.
+    fn collect(self) -> Result<VirtualProject, AnalyzeError> {
+        let configuration = self.configuration();
+        let ambient = self
+            .configuration
+            .map(|config| ProjectFiles::ambient(&self.inputs[0].1, &config));
+        let mut walk = Walk {
+            generator: Generator::new(),
+            paths: self.inputs[0].0.clone(),
+            references: match &ambient {
+                Some(ambient) => ambient.references.clone(),
+                None => TypeReferences::default(),
+            },
+            documents: BTreeMap::new(),
+            files: BTreeMap::new(),
+            imports: Vec::new(),
+        };
+        for (input, workspace) in &self.inputs {
+            walk.follow(workspace, &input.file)?;
+        }
+        let mut entries: Vec<_> = self.inputs.iter().map(|(p, _)| p.file.clone()).collect();
+        if let Some(ambient) = ambient {
+            entries.extend(walk.ambient(&self.inputs[0].1, ambient)?);
+        }
+        let mut listed = BTreeSet::new();
+        let entries = entries.iter().filter(|id| listed.insert(*id));
+        let mut project = VirtualProject {
+            configuration,
+            roots: entries.filter_map(|id| walk.name(id)).collect(),
+            documents: walk.documents.into_values().map(|(d, _)| d).collect(),
+            files: walk.files.into_values().collect(),
+            imports: walk.imports,
+            requested_files: Vec::new(),
+        };
+        // Stable, so each importer's names stay in the order it writes them.
+        project.imports.sort_by(|a, b| a.importer.cmp(&b.importer));
+        Ok(project)
+    }
 }
 
 /// Follows imports from one input after another, visiting each file once.
@@ -229,6 +337,7 @@ struct Walk {
     generator: Generator,
     /// Spells every path of the project; the inputs agree on the spelling.
     paths: ProjectPaths,
+    references: TypeReferences,
     /// By canonical id, each with whether its own imports were followed: an
     /// import needs the name of a component's document before that is visited.
     documents: BTreeMap<String, (VirtualDocument, bool)>,
@@ -373,16 +482,17 @@ impl Walk {
         kind: ImportKind,
         specifier: &str,
     ) -> Option<(ImportTarget, String)> {
-        let context = ResolutionContext {
-            phase: ResolvePhase::ProviderGraph,
-            kind: ResolveRequestKind::TypeImport,
-        };
-        let find = |name: &str| workspace.resolve_import(importer, name, context);
-        let declared = match kind {
-            ImportKind::TypeReference => find(&declarations_package(specifier)),
-            ImportKind::Module => None,
-        };
-        let id = declared.or_else(|| find(specifier))?.source_id;
+        let id = match kind {
+            ImportKind::TypeReference => self.references.resolve(workspace, importer, specifier),
+            ImportKind::Module => {
+                let context = ResolutionContext {
+                    phase: ResolvePhase::ProviderGraph,
+                    kind: ResolveRequestKind::TypeImport,
+                };
+                let found = workspace.resolve_import(importer, specifier, context);
+                found.map(|found| found.source_id)
+            }
+        }?;
         let path = self.paths.external(&id)?.to_owned();
         let file_name = if self.generator.accepts(&id) {
             self.document(workspace, &id)?.file_name.clone()
