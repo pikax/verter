@@ -486,12 +486,18 @@ fn a_synthesized_declaration_says_what_it_stands_for() {
 
     let helper = find(text, "declare function ", "__VerterExposed");
     assert_eq!(form.stands_for(helper), Some(StandsFor::Helper));
-    // The author's own text stands for itself, and two parts for nothing known.
+    // Two declarations together stand for nothing known.
+    let props = find(text, "type ", "__VerterPublicProps");
+    let instance = find(text, "type ", "type __VerterPublicInstance");
+    let both = ByteRange::new(props.start, instance.end);
+    assert_eq!(form.to_original(both), None);
+    assert_eq!(form.stands_for(both), Some(StandsFor::Unknown));
+    // The author's own text stands for itself, also with synthetic text around.
     let authored = find(text, "", "const focus = ");
-    assert!(form.to_original(authored).is_some());
-    assert_eq!(form.stands_for(authored), None);
-    let whole = ByteRange::new(0, text.len());
-    assert_eq!(form.stands_for(whole), Some(StandsFor::Unknown));
+    for written in [authored, ByteRange::new(0, text.len())] {
+        assert!(form.to_original(written).is_some());
+        assert_eq!(form.stands_for(written), None);
+    }
     let outside = ByteRange::new(0, text.len() + 1);
     assert_eq!(form.stands_for(outside), None);
 }

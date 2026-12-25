@@ -226,7 +226,9 @@ fn every_declaration_the_examples_lead_to_is_accounted_for() {
                         "written".to_owned()
                     }
                     Some(StandsFor::Construct { kind, range, .. }) => {
-                        assert!(!range.slice(source).is_empty(), "{place:?}");
+                        // The whole of an empty component is empty.
+                        let written = !range.slice(source).is_empty();
+                        assert!(written || source.is_empty(), "{place:?}");
                         format!("{kind:?}")
                     }
                     Some(other) => format!("{other:?}"),
