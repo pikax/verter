@@ -1799,8 +1799,17 @@ impl<'a, M: verter_audit::observe::ObserveExec> CodeTransform<'a, M> {
         &self,
         marker: GeneratedContentMarker<'a>,
     ) -> Option<std::ops::Range<u32>> {
+        let start = self.generated_content_starts(&[marker.content])[0]?;
+        Some(start + marker.local_start..start + marker.local_end)
+    }
+
+    /// Where each of `contents` starts in the built output, in one walk;
+    /// `None` for a content that stands nowhere or more than once. Pointer
+    /// identity joins a content to its chunk, as for a marker.
+    pub(crate) fn generated_content_starts(&self, contents: &[&'a str]) -> Vec<Option<u32>> {
+        let mut starts = vec![None; contents.len()];
+        let mut repeated = vec![false; contents.len()];
         let mut generated = self.intro_len as u32;
-        let mut found = None;
         for (chunk, _) in self.leaf_chunks() {
             let content = match chunk {
                 Chunk::Original { start, end } => {
@@ -1814,17 +1823,19 @@ impl<'a, M: verter_audit::observe::ObserveExec> CodeTransform<'a, M> {
                 | Chunk::InsertedAnchored { content, .. } => *content,
                 Chunk::Relocated { .. } => unreachable!("leaf walk"),
             };
-            if std::ptr::eq(content.as_ptr(), marker.content.as_ptr())
-                && content.len() == marker.content.len()
-            {
-                let range = generated + marker.local_start..generated + marker.local_end;
-                if found.replace(range).is_some() {
-                    return None;
+            for (index, asked) in contents.iter().enumerate() {
+                if std::ptr::eq(content.as_ptr(), asked.as_ptr()) && content.len() == asked.len() {
+                    repeated[index] |= starts[index].replace(generated).is_some();
                 }
             }
             generated += content.len() as u32;
         }
-        found
+        for (start, repeated) in starts.iter_mut().zip(repeated) {
+            if repeated {
+                *start = None;
+            }
+        }
+        starts
     }
 
     /// Mint an additional marker over a local sub-range of `content` a

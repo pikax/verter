@@ -1,6 +1,10 @@
 use super::checking_fragment::{CheckingFragment, CheckingPiece};
-use super::js_dialect::{javascript_declarations, javascript_statements};
+use super::js_dialect::{self, javascript_statements, NoJavaScriptForm};
 use super::script_setup::SourceRange;
+
+fn javascript_declarations(text: &str) -> Result<String, NoJavaScriptForm> {
+    js_dialect::javascript_declarations(&text.into()).map(|javascript| javascript.into_string())
+}
 
 fn parses_as_javascript(text: &str) -> bool {
     let allocator = oxc_allocator::Allocator::default();

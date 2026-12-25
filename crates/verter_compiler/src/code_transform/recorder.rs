@@ -254,18 +254,25 @@ impl<'alloc> EditRecorder<'alloc> {
         content: &str,
         anchors: &[SegmentAnchor],
     ) {
-        let content_ref = self.alloc.alloc_str(content);
+        self.overwrite_segmented_allocated(start, end, self.alloc.alloc_str(content), anchors);
+    }
+
+    /// [`Self::overwrite_segmented`] over content that is already in the
+    /// arena, so the caller can find it in the output.
+    #[inline]
+    pub(crate) fn overwrite_segmented_allocated(
+        &mut self,
+        start: u32,
+        end: u32,
+        content: &'alloc str,
+        anchors: &[SegmentAnchor],
+    ) {
         let anchors_ref = if anchors.is_empty() || !self.captures_map() {
             &[]
         } else {
             self.alloc_segment_anchors(anchors)
         };
-        self.push_replacement(
-            start,
-            end,
-            content_ref,
-            ReplacementKind::Segmented(anchors_ref),
-        );
+        self.push_replacement(start, end, content, ReplacementKind::Segmented(anchors_ref));
     }
 
     /// Push a prepend-left (insert before position) with `&'static str` content.
@@ -399,9 +406,15 @@ impl<'alloc> EditRecorder<'alloc> {
         if content.is_empty() {
             return;
         }
-        let allocated = self.alloc.alloc_str(content);
-        let len = allocated.len() as u32;
-        self.mapped_prepends.push((pos, 0, len, allocated));
+        self.prepend_ordered_allocated(pos, self.alloc.alloc_str(content));
+    }
+
+    /// [`Self::prepend_ordered_unmapped`] over content that is already in
+    /// the arena, so the caller can find it in the output.
+    #[inline]
+    pub(crate) fn prepend_ordered_allocated(&mut self, pos: u32, content: &'alloc str) {
+        self.mapped_prepends
+            .push((pos, 0, content.len() as u32, content));
     }
 
     /// Reserve an UNMAPPED ordered prepend at `pos` whose text is decided later
@@ -442,6 +455,18 @@ impl<'alloc> EditRecorder<'alloc> {
     ) {
         let allocated = self.alloc.alloc_str(content);
         self.push_mapped(pos, source_pos, content_offset, allocated);
+    }
+
+    /// An insertion that stands for `source_pos`, over content that is
+    /// already in the arena.
+    #[inline]
+    pub(crate) fn prepend_mapped_allocated(
+        &mut self,
+        pos: u32,
+        source_pos: u32,
+        content: &'alloc str,
+    ) {
+        self.push_mapped(pos, source_pos, 0, content);
     }
 
     /// Write `args` into the reusable scratch buffer and bump-allocate the
@@ -717,7 +742,11 @@ impl<'alloc> EditRecorder<'alloc> {
                 }
                 ReplacementKind::Segmented(anchors) => {
                     let correspondence = ct.check_correspondence(replacement.content, anchors)?;
-                    ct.try_overwrite_segmented(replacement.start, replacement.end, correspondence)?;
+                    ct.try_overwrite_segmented_allocated(
+                        replacement.start,
+                        replacement.end,
+                        correspondence,
+                    )?;
                 }
             }
         }

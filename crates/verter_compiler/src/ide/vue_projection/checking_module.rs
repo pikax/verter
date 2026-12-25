@@ -56,6 +56,7 @@ use crate::ide::vue_projection::external_sources::{
     ExternalBlockKind, ExternalBlockProjectionBinding, ExternalLegality,
 };
 use crate::ide::vue_projection::fallthrough::project_fallthrough;
+use crate::ide::vue_projection::generated_text::{GeneratedText, Mark};
 use crate::ide::vue_projection::generic_interop::ForeignComponentContractAdapter;
 use crate::ide::vue_projection::iteration::project_iteration;
 use crate::ide::vue_projection::js_dialect::{
@@ -391,7 +392,7 @@ pub fn compose_checking_module(
             blocks
                 .gaps(source.len() as u32)
                 .into_iter()
-                .map(delete)
+                .map(|gap| delete(gap).into())
                 .collect(),
             None,
         )
@@ -423,13 +424,13 @@ pub fn compose_checking_module(
         project_vue_declarations(source, canonical_id, &public, &capture, &standalone_extras)
     });
     if let (Some(external), Some(normal)) = (external, blocks.normal) {
-        ops.extend(external_script_imports(
-            external,
-            normal.start,
-            blocks.setup.is_none(),
-        ));
+        ops.extend(
+            external_script_imports(external, normal.start, blocks.setup.is_none())
+                .into_iter()
+                .map(LayoutOp::from),
+        );
     }
-    let emission = emit_module(source, &ops, scope.as_ref(), &plan, canonical_id)?;
+    let (emission, restatements) = emit_module(source, &ops, scope.as_ref(), &plan, canonical_id)?;
 
     let mut recovery = IncompleteProjectionState::complete();
     if let Some(scope) = &template {
@@ -475,25 +476,58 @@ pub fn compose_checking_module(
         recovery,
         withheld,
         declarations,
-        restatements: public.restatements().clone(),
+        restatements,
     })
 }
 
-/// Apply the emit operations and the template scope to the carrier and bind
-/// the result to the plan.
+/// Generated text in the output's arena, with the marks its parts carry.
+struct PlacedText<'alloc> {
+    /// The inserted content that opens the text.
+    first: &'alloc str,
+    text: &'alloc str,
+    marks: &'alloc [Mark],
+}
+
+/// Apply the layout and the template scope to the carrier and bind the result
+/// to the plan. The repetitions the texts carry are located in the output by
+/// the inserted content itself, never by reading the output.
 fn emit_module(
     source: &str,
-    ops: &[EmitOp<'static>],
+    ops: &[LayoutOp],
     scope: Option<&ScopeReplacement>,
     plan: &ProjectionPlan,
     canonical_id: &str,
-) -> Result<ProjectionEmission, CheckingModuleRefusal> {
+) -> Result<(ProjectionEmission, Restatements), CheckingModuleRefusal> {
     let allocator = Allocator::default();
     let mut output = EditRecorder::new(&allocator);
+    let mut placed = Vec::new();
     for op in ops {
-        emit_op(&mut output, op);
+        match op {
+            LayoutOp::Edit(op) => emit_op(&mut output, op),
+            LayoutOp::Insert { at, text } => {
+                let content = output.alloc_str(text.as_str());
+                output.prepend_ordered_allocated(*at, content);
+                placed.push(PlacedText {
+                    first: content,
+                    text: content,
+                    marks: text.marks(),
+                });
+            }
+            LayoutOp::Replace { range, text } => {
+                let content = output.alloc_str(text.as_str());
+                output.overwrite(range.start, range.end, "");
+                output.prepend_allocated(range.start, content);
+                placed.push(PlacedText {
+                    first: content,
+                    text: content,
+                    marks: text.marks(),
+                });
+            }
+        }
     }
     if let Some(scope) = scope {
+        let text = output.alloc_str(&scope.text);
+        let mut first = text;
         if scope.range.start == scope.range.end {
             // Nothing is removed at the anchor: the pieces are ordered
             // insertions there, each anchored piece standing at its
@@ -504,40 +538,66 @@ fn emit_module(
                 let start = anchor.content_offset as usize;
                 let end = start + anchor.length as usize;
                 if cursor < start {
-                    emit_op(
-                        &mut output,
-                        &insert(at, scope.text[cursor..start].to_string()),
-                    );
+                    output.prepend_ordered_allocated(at, &text[cursor..start]);
                 }
-                emit_op(
-                    &mut output,
-                    &EmitOp::InsertMapped {
-                        at: SourceByteOffset(at),
-                        text: EmitText::Owned(scope.text[start..end].to_string()),
-                        source_start: SourceByteOffset(anchor.source_pos),
-                        content_offset: GeneratedByteLen(0),
-                    },
-                );
+                output.prepend_mapped_allocated(at, anchor.source_pos, &text[start..end]);
                 cursor = end;
             }
-            if cursor < scope.text.len() {
-                emit_op(&mut output, &insert(at, scope.text[cursor..].to_string()));
+            if cursor < text.len() {
+                output.prepend_ordered_allocated(at, &text[cursor..]);
+            }
+            if let Some(anchor) = scope.anchors.first() {
+                first = match anchor.content_offset {
+                    0 => &text[..anchor.length as usize],
+                    lead => &text[..lead as usize],
+                };
             }
         } else {
-            output.overwrite_segmented(
+            output.overwrite_segmented_allocated(
                 scope.range.start,
                 scope.range.end,
-                &scope.text,
+                text,
                 &scope.anchors,
             );
         }
+        placed.push(PlacedText {
+            first,
+            text,
+            marks: &scope.marks,
+        });
     }
     let mut transform = CodeTransform::new(source, &allocator);
     output
         .apply(&mut transform)
         .map_err(CheckingModuleRefusal::Transform)?;
-    ProjectionEmission::from_plan(&transform, plan, canonical_id, Vec::new())
-        .map_err(CheckingModuleRefusal::Emission)
+    let restatements = restatements_in(&transform, &placed, source)?;
+    let emission = ProjectionEmission::from_plan(&transform, plan, canonical_id, Vec::new())
+        .map_err(CheckingModuleRefusal::Emission)?;
+    Ok((emission, restatements))
+}
+
+/// The repetitions of the placed texts, by their range in the output.
+fn restatements_in<'alloc>(
+    transform: &CodeTransform<'alloc>,
+    placed: &[PlacedText<'alloc>],
+    source: &str,
+) -> Result<Restatements, CheckingModuleRefusal> {
+    let mut restatements = Restatements::default();
+    let firsts: Vec<&str> = placed.iter().map(|placed| placed.first).collect();
+    for (placed, start) in placed
+        .iter()
+        .zip(transform.generated_content_starts(&firsts))
+    {
+        for mark in placed.marks {
+            let start = start.ok_or_else(|| CheckingModuleRefusal::FragmentInvariant {
+                family: ObligationFamily::Scaffold,
+                detail: "a generated declaration does not stand once in the module".to_string(),
+            })?;
+            let text = &placed.text[mark.start as usize..mark.end as usize];
+            restatements.record(start + mark.start, text, mark.source, source);
+        }
+    }
+    Ok(restatements)
 }
 
 /// The syntax errors of a carrier's script blocks and `generic` attribute, in
@@ -656,7 +716,8 @@ fn compose_recovered_script(
             }),
     );
     ops.extend(layout.gaps(source.len() as u32).into_iter().map(delete));
-    let emission = emit_module(source, &ops, None, &plan, canonical_id)?;
+    let ops: Vec<LayoutOp> = ops.into_iter().map(LayoutOp::from).collect();
+    let (emission, restatements) = emit_module(source, &ops, None, &plan, canonical_id)?;
     let withheld = if parsed.template_ast().is_some() {
         vec![WithheldProduct {
             family: ObligationFamily::Scaffold,
@@ -674,7 +735,7 @@ fn compose_recovered_script(
         withheld,
         // A carrier with syntax errors publishes nothing.
         declarations: None,
-        restatements: Restatements::default(),
+        restatements,
     })
 }
 
@@ -1482,6 +1543,7 @@ struct ScopeReplacement {
     range: SourceRange,
     text: String,
     anchors: Vec<SegmentAnchor>,
+    marks: Vec<Mark>,
 }
 
 /// One statement's place in the lowered run.
@@ -1786,6 +1848,27 @@ fn insert(at: u32, text: String) -> EmitOp<'static> {
     }
 }
 
+/// One edit of the module layout.
+enum LayoutOp {
+    Edit(EmitOp<'static>),
+    /// Generated text inserted at a carrier offset.
+    Insert {
+        at: u32,
+        text: GeneratedText,
+    },
+    /// Generated text in the place of removed carrier bytes.
+    Replace {
+        range: SourceRange,
+        text: GeneratedText,
+    },
+}
+
+impl From<EmitOp<'static>> for LayoutOp {
+    fn from(op: EmitOp<'static>) -> Self {
+        Self::Edit(op)
+    }
+}
+
 fn delete(range: SourceRange) -> EmitOp<'static> {
     EmitOp::OverwriteSyntheticBoundary {
         source: byte_range(range),
@@ -1833,8 +1916,12 @@ fn module_layout(
     template: &LoweredScope,
     extras: &PublicDeclarationExtras,
     dialect: CheckingDialect,
-) -> Result<(Vec<EmitOp<'static>>, ScopeReplacement), CheckingModuleRefusal> {
-    let mut ops = public.normal_script_edits();
+) -> Result<(Vec<LayoutOp>, ScopeReplacement), CheckingModuleRefusal> {
+    let mut ops: Vec<LayoutOp> = public
+        .normal_script_edits()
+        .into_iter()
+        .map(LayoutOp::from)
+        .collect();
     let mut gaps = blocks.gaps(source.len() as u32);
     // A JavaScript module's helper declarations and where they go.
     let mut hoisted = None;
@@ -1844,7 +1931,7 @@ fn module_layout(
         .map(|block| block.start)
         .min();
     let pragma = script.module.file_pragma;
-    let declaration = public.declaration_over(SETUP_SCOPE, extras);
+    let declaration = public.checking_declaration(SETUP_SCOPE, extras);
     let scope = match (shape, blocks.setup, &script.setup, declaration) {
         (
             CarrierShape::ScriptSetup | CarrierShape::ScriptAndSetup,
@@ -1862,7 +1949,7 @@ fn module_layout(
                     SetupStatementKind::TypeDeclaration { name, export } => {
                         let hoisted = module_types.contains(name.as_str());
                         if let (false, Some(export)) = (hoisted, export) {
-                            ops.push(delete(*export));
+                            ops.push(delete(*export).into());
                         }
                         hoisted
                     }
@@ -1873,10 +1960,10 @@ fn module_layout(
                         .statements
                         .get(ordinal + 1)
                         .map_or(setup.end, |next| next.span.start);
-                    ops.push(EmitOp::MoveOriginal {
+                    ops.push(LayoutOp::Edit(EmitOp::MoveOriginal {
                         source: byte_range(with_line_end(source, statement.span, next)),
                         at: SourceByteOffset(setup.start),
-                    });
+                    }));
                 }
             }
             let exposed = public
@@ -1913,14 +2000,17 @@ fn module_layout(
                 "{asyncness}function {SETUP_SCOPE}{}() {{",
                 render_binder_list(&public.binder, BinderSite::Construct)
             ));
-            ops.push(insert(setup.start, module_scope));
+            ops.push(LayoutOp::Insert {
+                at: setup.start,
+                text: module_scope,
+            });
             let mut close = String::from("\n");
             if let Some(exposed) = &exposed {
                 if let Some(at) = exposed.bind_at {
-                    ops.push(insert(at, format!("const {EXPOSED_BINDING} = ")));
+                    ops.push(insert(at, format!("const {EXPOSED_BINDING} = ")).into());
                 }
-                ops.push(delete(exposed.callee));
-                ops.push(insert(exposed.callee.start, EXPOSED_VALUE.to_string()));
+                ops.push(delete(exposed.callee).into());
+                ops.push(insert(exposed.callee.start, EXPOSED_VALUE.to_string()).into());
                 close.push_str(&format!("return {};\n", exposed.returned));
             } else if extras.reads_setup_return {
                 close.push_str(ROOT_ARM_FALLBACK_RETURN);
@@ -1928,7 +2018,13 @@ fn module_layout(
             close.push_str(&format!("}}\nvoid {SETUP_SCOPE};\n"));
             // The template scope follows the setup statements, before the
             // exposed value is returned.
-            scope_at(&mut gaps, setup.end, template, "", &close)
+            scope_at(
+                &mut gaps,
+                setup.end,
+                template,
+                &GeneratedText::default(),
+                &close,
+            )
         }
         (_, _, _, declaration) => {
             let at = blocks
@@ -1947,7 +2043,7 @@ fn module_layout(
             helpers.push_str(fallbacks);
             let mut module_scope = module_scope_in(
                 helpers,
-                declaration.as_deref().unwrap_or_default(),
+                &declaration.unwrap_or_default(),
                 dialect,
                 helpers_at,
                 pragma,
@@ -1973,20 +2069,16 @@ fn module_layout(
     for gap in gaps {
         match hoisted.take() {
             Some((first, text)) if gap.end == first => {
-                ops.push(EmitOp::OverwriteSyntheticBoundary {
-                    source: byte_range(gap),
-                    text: EmitText::Owned(text),
-                    anchor: None,
-                });
+                ops.push(LayoutOp::Replace { range: gap, text });
             }
             other => {
                 hoisted = other;
-                ops.push(delete(gap));
+                ops.push(delete(gap).into());
             }
         }
     }
     if let Some((first, text)) = hoisted {
-        ops.insert(0, insert(first, text));
+        ops.insert(0, LayoutOp::Insert { at: first, text });
     }
     Ok((ops, scope))
 }
@@ -2002,10 +2094,10 @@ fn scope_at(
     gaps: &mut Vec<SourceRange>,
     at: u32,
     template: &LoweredScope,
-    before: &str,
+    before: &GeneratedText,
     after: &str,
 ) -> ScopeReplacement {
-    let (text, anchors) = template.segmented(before, after);
+    let (text, anchors) = template.segmented(before.as_str(), after);
     let index = gaps
         .iter()
         .position(|gap| gap.start == at)
@@ -2018,6 +2110,7 @@ fn scope_at(
         range,
         text,
         anchors,
+        marks: before.marks().to_vec(),
     }
 }
 
@@ -2029,36 +2122,36 @@ fn scope_at(
 /// place.
 fn module_scope_in(
     helpers: String,
-    declaration: &str,
+    declaration: &GeneratedText,
     dialect: CheckingDialect,
     helpers_at: Option<u32>,
     pragma: Option<FilePragma>,
-    hoisted: &mut Option<(u32, String)>,
-) -> Result<String, CheckingModuleRefusal> {
-    if !dialect.is_javascript() {
-        return Ok(helpers + declaration);
-    }
-    let Some(at) = helpers_at else {
-        return declarations_in(helpers + declaration, dialect);
+    hoisted: &mut Option<(u32, GeneratedText)>,
+) -> Result<GeneratedText, CheckingModuleRefusal> {
+    let mut text = GeneratedText::marked();
+    let Some(at) = helpers_at.filter(|_| dialect.is_javascript()) else {
+        text.push_str(&helpers);
+        text.push(declaration);
+        return declarations_in(text, dialect);
     };
     // The module opens with the scripts' file pragma, where TypeScript (and
     // vue-tsc) read it.
-    let mut helpers = format!(
-        "{}{}",
-        pragma.map_or("", FilePragma::line),
-        declarations_in(helpers, dialect)?
-    );
-    helpers.push('\n');
-    *hoisted = Some((at, helpers));
-    declarations_in(format!("\n{declaration}"), dialect)
+    let mut ahead = GeneratedText::marked();
+    ahead.push_str(pragma.map_or("", FilePragma::line));
+    ahead.push(&declarations_in(helpers.into(), dialect)?);
+    ahead.push_str("\n");
+    *hoisted = Some((at, ahead));
+    text.push_str("\n");
+    text.push(declaration);
+    declarations_in(text, dialect)
 }
 
 /// Module-scope declarations in the module's dialect: a JavaScript module
 /// carries their JavaScript form.
 fn declarations_in(
-    text: String,
+    text: GeneratedText,
     dialect: CheckingDialect,
-) -> Result<String, CheckingModuleRefusal> {
+) -> Result<GeneratedText, CheckingModuleRefusal> {
     if !dialect.is_javascript() {
         return Ok(text);
     }

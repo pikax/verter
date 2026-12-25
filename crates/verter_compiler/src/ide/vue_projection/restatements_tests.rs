@@ -14,7 +14,7 @@ fn authored(source: &str, generated: &str) -> Vec<(usize, String)> {
             start: at as u32,
             end: (at + generated.len()) as u32,
         };
-        let Some(span) = module.restatements.authored(text, source, asked) else {
+        let Some(span) = module.restatements.authored(asked) else {
             continue;
         };
         let (start, end) = (span.start as usize, span.end as usize);
@@ -145,7 +145,7 @@ fn authored_code_that_reads_like_a_repetition_repeats_nothing() {
         start: at as u32,
         end: (at + "same".len()) as u32,
     };
-    assert_eq!(module.restatements.authored(text, source, asked), None);
+    assert_eq!(module.restatements.authored(asked), None);
 }
 
 #[test]

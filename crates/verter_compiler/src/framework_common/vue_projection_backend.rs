@@ -73,7 +73,7 @@ pub use crate::ide::vue_projection::props::{
     CallerAndSetupPropsContract, PropCheckObligation, PropsProjection, SpreadCertaintyPolicy,
 };
 /// What a component's public declaration repeats of the author's text; see
-/// `VuePublicConstructorContract::restatements`.
+/// `CheckingModule::restatements`.
 pub use crate::ide::vue_projection::restatements::Restatements;
 
 /// Component resolution and dynamic correlation products consumed by the
