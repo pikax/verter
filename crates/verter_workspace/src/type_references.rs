@@ -75,10 +75,14 @@ fn declared_in(ws: &dyn WorkspaceRead, root: &str, name: &str) -> Option<String>
         let stem = [".js", ".jsx"]
             .iter()
             .find_map(|extension| target.strip_suffix(extension));
-        [stem.unwrap_or(&target), &join_paths(&target, "index")]
-            .into_iter()
-            .flat_map(|stem| [".ts", ".tsx", ".d.ts"].map(|extension| format!("{stem}{extension}")))
-            .find_map(file)
+        for stem in [stem.unwrap_or(&target), &join_paths(&target, "index")] {
+            for extension in [".ts", ".tsx", ".d.ts"] {
+                if let Some(found) = file(format!("{stem}{extension}")) {
+                    return Some(found);
+                }
+            }
+        }
+        None
     };
     let found = file(format!("{entry}.d.ts"))
         .or_else(packaged)
