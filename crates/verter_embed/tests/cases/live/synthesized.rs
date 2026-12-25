@@ -850,7 +850,20 @@ const size = 1
 </script>
 <template><component :is="size > 1 ? Child : Other" /></template>
 "#,
-        "",
+        "
+        $emit: Component, the whole file
+        $props: Component, the whole file
+        $slots: Component, the whole file
+        Child: ScriptBinding Child
+        Other: ScriptBinding Other
+        __VerterPublicComponent: Component, the whole file
+        __VerterPublicInstance: Component, the whole file
+        __VerterPublicProps: Component, the whole file
+        __VerterUse_3753d064df0e3056: ComponentUse size > 1 ? Child : Other
+        not complete
+        props: Component, the whole file
+        size: ScriptBinding size
+        ",
     ),
     (
         "Each.vue",
@@ -882,7 +895,19 @@ const name = 'title'
 </script>
 <template><p :[name]="1">x</p></template>
 "#,
-        "",
+        "
+        $attrs: Component, the whole file
+        $emit: Component, the whole file
+        $props: Component, the whole file
+        $slots: Component, the whole file
+        __VerterElement_e107ce40b196a3e253f098e726dc1dafe44c80064af43c72e1e9b9ee8a3bb20e: Element p
+        __VerterPublicComponent: Component, the whole file
+        __VerterPublicInstance: Component, the whole file
+        __VerterPublicProps: Component, the whole file
+        name: ScriptBinding name
+        not complete
+        props: Component, the whole file
+        ",
     ),
     (
         "Heard.vue",
