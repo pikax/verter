@@ -1,3 +1,4 @@
+mod companion;
 mod component;
 mod files;
 mod support;

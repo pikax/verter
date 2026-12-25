@@ -614,8 +614,15 @@ fn resolve_simple_expr_keyword_prop_inline_uses_bracket_notation() {
 }
 
 #[test]
-fn resolve_simple_expr_keyword_not_in_bindings_unchanged() {
-    assert_eq!(view(&[], false).resolve_simple_expr("class"), "class");
+fn resolve_simple_expr_unbound_keyword_is_read_from_the_instance() {
+    for inline in [false, true] {
+        let view = view(&[], inline);
+        assert_eq!(view.resolve_simple_expr("class"), "_ctx.class");
+        assert_eq!(view.resolve_simple_expr("for"), "_ctx.for");
+        for value in ["true", "false", "null", "undefined", "this"] {
+            assert_eq!(view.resolve_simple_expr(value), value);
+        }
+    }
 }
 
 #[test]

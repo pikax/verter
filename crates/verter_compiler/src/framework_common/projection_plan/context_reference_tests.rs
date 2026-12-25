@@ -133,11 +133,18 @@ fn valueless_shorthand_references_its_argument_unless_a_loop_binds_it() {
         "  <Comp v-for=\"title in titles\" :title />\n",
         "  <Comp :undefined />\n",
         "  <Comp :Math />\n",
+        "  <Comp :class />\n",
     ));
     let plan = complete_plan(&source);
     assert_eq!(
         references_of(&source, &plan, ExpressionKind::AttributeValue),
-        vec![vec![("user-name", false)], vec![], vec![], vec![]]
+        vec![
+            vec![("user-name", false)],
+            vec![],
+            vec![],
+            vec![],
+            vec![("class", false)],
+        ]
     );
 }
 

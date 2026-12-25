@@ -12,7 +12,9 @@ use serde_json::{json, Value};
 use verter_embed::{
     virtual_project, ComponentInput, OptionValue, VirtualProject, REQUIRED_COMPILER_OPTIONS,
 };
+use verter_session::CompileProfile;
 
+use super::companion::{companion, reserved_word_shorthands};
 use super::support::{installed, spelled, Disk};
 
 const APP: &str = r#"<script setup lang="ts" generic="T extends string">
@@ -43,11 +45,11 @@ section { width: v-bind(count) }
 "#;
 
 const CHILD: &str = r#"<script setup lang="ts">
-defineProps<{ label: string }>()
+defineProps<{ label: string; class?: string }>()
 const emit = defineEmits<{ picked: [n: number] }>()
 defineSlots<{ default(props: { text: string }): unknown }>()
 </script>
-<template><button @click="emit('picked', 1)"><slot :text="label" /></button></template>
+<template><button :class @click="emit('picked', 1)"><slot :text="label" /></button></template>
 "#;
 
 const LEGACY: &str = r#"<script>
@@ -75,7 +77,8 @@ const wrong: number = 'text'
 
 const MATH: &str = "export const double = (n: number): number => n * 2\n";
 
-fn check(typescript: &Path, project: &VirtualProject) -> Value {
+/// What `typescript_host.cjs` reads: `project`, and the options it needs.
+fn program(project: &VirtualProject) -> Value {
     let mut options = json!({ "strict": true, "module": "esnext", "checkJs": true });
     for option in REQUIRED_COMPILER_OPTIONS {
         options[option.name] = match option.value {
@@ -96,23 +99,25 @@ fn check(typescript: &Path, project: &VirtualProject) -> Value {
             target.is_some_and(|target| target.package),
         ])
     });
-    let payload = json!({
+    json!({
         "options": options,
         "documents": documents.collect::<Vec<_>>(),
         "files": files.collect::<Vec<_>>(),
         "imports": imports.collect::<Vec<_>>(),
-    });
+    })
+}
 
+fn check(package: &Path, program: &Value) -> Value {
     let mut node = Command::new("node")
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/typescript_host.cjs"))
-        .arg(typescript)
+        .arg(package.join("node_modules/typescript/lib/typescript.js"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .expect("node starts");
     let mut stdin = node.stdin.take().expect("piped");
     stdin
-        .write_all(payload.to_string().as_bytes())
+        .write_all(program.to_string().as_bytes())
         .expect("the host reads its input");
     drop(stdin);
     let output = node.wait_with_output().expect("the host ends");
@@ -142,10 +147,7 @@ fn a_plain_typescript_program_checks_components_and_its_errors_map_back() {
     let project = virtual_project(&inputs, Disk).expect("the project");
     assert!(project.documents.iter().all(|document| document.complete));
 
-    let answer = check(
-        Path::new(&format!("{root}/node_modules/typescript/lib/typescript.js")),
-        &project,
-    );
+    let answer = check(&package, &program(&project));
     assert_eq!(answer["unknown"], json!([]), "imports nobody resolved");
 
     let broken = at("Broken.vue");
@@ -186,4 +188,80 @@ fn a_plain_typescript_program_checks_components_and_its_errors_map_back() {
             (2339, "  <Child :label=\"user\" @picked=\"(n) => n.", "trim"),
         ]
     );
+}
+
+/// The IDE document of a component re-exports the component from its companion
+/// module. A module that uses the component sees its type only when that
+/// re-export leads somewhere; otherwise the component is `any` and is assigned
+/// to anything.
+#[test]
+fn the_re_export_of_an_ide_document_leads_to_the_companion_module() {
+    let Some(package) = installed() else {
+        eprintln!("skipped: TypeScript and Vue are not installed");
+        return;
+    };
+    let directory = format!("{}/virtual-companions", spelled(&package));
+    let uses = format!("{directory}/uses.ts");
+    let vue = [ComponentInput::new(&uses, "import 'vue'\n")];
+    let project = virtual_project(&vue, Disk).expect("the project");
+    let vue = project
+        .imports
+        .iter()
+        .find(|import| import.importer == uses && import.specifier == "vue")
+        .and_then(|import| import.target.as_ref())
+        .expect("Vue has types");
+
+    let mut program = program(&project);
+    program["options"]["jsx"] = json!("preserve");
+    let mut documents = Vec::new();
+    let mut imports = program["imports"].as_array().expect("a list").clone();
+    let mut text = String::new();
+    let mut expected = Vec::new();
+    let profile = CompileProfile::default();
+    let (host, ids) = reserved_word_shorthands();
+    for id in &ids {
+        assert!(
+            host.ensure_ide_compiled(id, &profile).expect("compiles"),
+            "{id} has no IDE document"
+        );
+        let ide = host.get_ide(id, &profile).expect("the IDE document");
+        let extension = if ide.is_jsx { "jsx" } else { "tsx" };
+        let document = format!("{directory}{id}.{extension}");
+        let module = format!("{directory}{id}.verter.ts");
+        let code = companion(&host, id, &profile).expect("the companion module");
+
+        for importer in [&document, &module] {
+            imports.push(json!([importer, "Module", "vue", vue.file_name, true]));
+        }
+        let re_exported = format!(".{id}.verter.js");
+        imports.push(json!([document, "Module", re_exported, module, false]));
+        imports.push(json!([uses, "Module", format!(".{id}"), document, false]));
+        documents.push(json!([document, ide.code.to_string()]));
+        documents.push(json!([module, code]));
+
+        let name = id.trim_start_matches('/').trim_end_matches(".vue");
+        text.push_str(&format!("import {name} from '.{id}'\n"));
+        text.push_str("export const ");
+        expected.push((2322, text.len() as u64));
+        text.push_str(&format!("wrong{name}: string = {name}\n"));
+    }
+    documents.push(json!([uses, text]));
+    program["documents"] = json!(documents);
+    program["imports"] = json!(imports);
+    // The module that names Vue above gives way to the one using components.
+    let files = program["files"].as_array_mut().expect("a list");
+    files.retain(|file| file[0] != uses.as_str());
+
+    let answer = check(&package, &program);
+    let reported: Vec<_> = answer["diagnostics"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .filter(|diagnostic| diagnostic["file"] == uses.as_str())
+        .map(|diagnostic| {
+            let number = |name: &str| diagnostic[name].as_u64().expect("a number");
+            (number("code"), number("start"))
+        })
+        .collect();
+    assert_eq!(reported, expected, "{answer:#}");
 }

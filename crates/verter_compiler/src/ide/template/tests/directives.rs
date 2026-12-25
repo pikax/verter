@@ -1343,6 +1343,21 @@ fn v_bind_shorthand_no_value_source_map_accuracy() {
     );
 }
 
+/// A bare `class` is not an expression, so a shorthand named by a reserved word
+/// reads the instance, as an attribute and as an input of slot inference.
+#[test]
+fn v_bind_shorthand_named_by_a_reserved_word_reads_the_instance() {
+    let output = gen_tsx_template(
+        r#"<template><Comp :class .default :true v-slot="{ item }">{{ item }}</Comp></template>"#,
+    );
+    for name in ["class", "default"] {
+        let read = format!("___VERTER___instance.{name}");
+        assert!(output.contains(&format!("{name}={{{read}}}")), "{output}");
+        assert!(output.contains(&format!("({read})")), "{output}");
+    }
+    assert!(output.contains("true={true}"), "{output}");
+}
+
 /// v-bind shorthand without value: `:foo` ≡ `:foo="foo"`. The generated VALUE
 /// identifier (inside `foo={…}`) must map back to the source `foo` arg token so
 /// go-to-definition on the binding-resolved value lands on the template `foo`
