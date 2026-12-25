@@ -180,7 +180,18 @@ impl FileAccess for Examples {
 }
 
 #[test]
-fn every_declaration_the_examples_lead_to_is_accounted_for() {
+fn every_declaration_the_first_half_of_the_examples_leads_to_is_accounted_for() {
+    accounted_for(|paths| &paths[..paths.len() / 2]);
+}
+
+#[test]
+fn every_declaration_the_second_half_of_the_examples_leads_to_is_accounted_for() {
+    accounted_for(|paths| &paths[paths.len() / 2..]);
+}
+
+/// Follows the names in the examples `half` chooses. Each half uses every
+/// macro, so each leads to every kind of declaration.
+fn accounted_for(half: fn(&[String]) -> &[String]) {
     let package = installed();
     let root = spelled(&package);
     let examples = Examples {
@@ -239,8 +250,9 @@ fn every_declaration_the_examples_lead_to_is_accounted_for() {
     };
     let part = &part;
     let found: BTreeMap<_, _> = std::thread::scope(|scope| {
+        let paths = half(&paths);
         let parts: Vec<_> = paths
-            .chunks(paths.len().div_ceil(4))
+            .chunks(paths.len().div_ceil(2))
             .map(|paths| scope.spawn(move || part(paths)))
             .collect();
         parts

@@ -42,7 +42,13 @@ const read = (name) =>
 const host = {
   getSourceFile(name, languageVersion) {
     const text = read(name);
-    return text === undefined ? undefined : ts.createSourceFile(name, text, languageVersion);
+    if (text === undefined) return undefined;
+    // As `tsc` does: the comments of a declaration file say nothing of its types.
+    const jsDocParsingMode = /\.d\.[cm]?ts$/.test(name)
+      ? ts.JSDocParsingMode.ParseForTypeErrors
+      : ts.JSDocParsingMode.ParseAll;
+    const version = typeof languageVersion === "object" ? languageVersion : { languageVersion };
+    return ts.createSourceFile(name, text, { ...version, jsDocParsingMode });
   },
   readFile: read,
   fileExists: (name) => read(name) !== undefined,
