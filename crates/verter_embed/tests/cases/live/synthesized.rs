@@ -1132,13 +1132,14 @@ impl FileAccess for Examples {
 /// all of them, and counts each declaration once.
 ///
 /// A number changes with the examples, and with which declarations a name in
-/// them leads to. No other platform would count differently, and on macOS the
-/// program takes more than ten seconds, so this runs on Linux only, in the lane
-/// of the installed providers.
+/// them leads to. This is the largest program of the suite. Beside the other
+/// tests it has taken more than ten seconds, so it is for the Linux lane of the
+/// installed providers, which runs one test at a time. The other platforms
+/// leave it out, and none of them would count differently.
 #[test]
 #[cfg_attr(
     not(target_os = "linux"),
-    ignore = "runs in the Linux provider lane only: over ten seconds elsewhere"
+    ignore = "runs in the Linux provider lane only: over ten seconds beside other tests"
 )]
 fn what_the_examples_lead_to_is_accounted_for() {
     let package = installed();
