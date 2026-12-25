@@ -854,9 +854,10 @@ impl<M: verter_audit::observe::ObserveExec> TemplateProjector<'_, '_, M> {
     /// The declarator is moved to BEFORE the `;function __verter_render()`
     /// header we prepended at `scope_anchor` — i.e. it relocates the mapped
     /// snippet body to the scope top while branding it through
-    /// `__verter_snippet`.
+    /// `__verter_snippet`. It starts a line of its own: the script before it
+    /// need not end with a line break or a semicolon.
     fn emit_snippet_declarator(&mut self, scope_anchor: u32, snip: &SnippetMove) {
-        self.emit_snippet_binding(scope_anchor, snip, "const ", "");
+        self.emit_snippet_binding(scope_anchor, snip, "\nconst ", "");
     }
 
     /// Emit one snippet binding while moving every unchanged authored chunk

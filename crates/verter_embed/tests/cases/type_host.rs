@@ -73,7 +73,7 @@ fn a_compiler_reached_over_a_link_inside_the_root_is_refused() {
         // A link of the caller's that leads to one of the project's.
         "typescript",
     ] {
-        let refused = start(package, node());
+        let refused = start(package, node().to_path_buf());
         assert!(
             matches!(&refused, TypeHostError::InsideWorkspace { path, .. }
                 if path == &spelled(&base.join(package))),
