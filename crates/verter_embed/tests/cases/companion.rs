@@ -161,7 +161,11 @@ fn every_component_of_the_examples_app_that_compiles_has_a_companion_module() {
 /blocks/MultipleBlocks.vue XCssParseError XCssParseError
 /css/ScopedCss.vue DuplicateScriptSetup
 /directives/CustomDirectives.vue XMissingDirectiveName
+/emits/EmitsPatterns.vue XDuplicateMacro XDuplicateMacro XDuplicateMacro XDuplicateMacro
 /options/DefineOptions.vue XInvalidMacroScopeReference
+/props/CompWithDefaults.object.no-var.vue XDuplicateMacro
+/props/DestructuringProps.vue XDuplicateMacro XDuplicateMacro XDuplicateMacro XDuplicateMacro
+/props/PropsPatterns.vue XDuplicateMacro XDuplicateMacro XDuplicateMacro XDuplicateMacro XDuplicateMacro XDuplicateMacro
 /v-for/VForPatterns.vue DuplicateScriptSetup
 ",
     );

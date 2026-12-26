@@ -4635,9 +4635,9 @@ mod tests {
     /// * every OTHER `CompilerErrorCode` (`{:?}`-spelled), i.e. the HTML parse
     ///   errors, the Vue template + directive validation errors, the
     ///   `<script>` block errors, `XInvalidExpression`, `XCssParseError`, and
-    ///   the two remaining fatal macro verdicts — `XInvalidMacroType` (a
-    ///   RESOLVED type of the wrong shape) and
-    ///   `XInvalidMacroScopeReference`;
+    ///   the four remaining fatal macro verdicts — `XInvalidMacroType` (a
+    ///   RESOLVED type of the wrong shape), `XInvalidMacroScopeReference`,
+    ///   `XInvalidPropsDestructure` and `XDuplicateMacro`;
     /// * the Svelte carrier's own codes (`svelte-runtime-*`, its CSS and
     ///   rejected-rule codes) — all unsupported/invalid constructs in the
     ///   bytes;
@@ -4714,6 +4714,8 @@ mod tests {
                 | XInvalidExpression
                 | XInvalidMacroType
                 | XInvalidMacroScopeReference
+                | XInvalidPropsDestructure
+                | XDuplicateMacro
                 | XUnresolvedImportedMacroType
                 | XCssParseError
                 | XCodegenEditRefused => false,
@@ -4766,6 +4768,8 @@ mod tests {
             CompilerErrorCode::XInvalidExpression,
             CompilerErrorCode::XInvalidMacroType,
             CompilerErrorCode::XInvalidMacroScopeReference,
+            CompilerErrorCode::XInvalidPropsDestructure,
+            CompilerErrorCode::XDuplicateMacro,
             CompilerErrorCode::XUnresolvedImportedMacroType,
             CompilerErrorCode::XMissingMacroSemanticBundle,
             CompilerErrorCode::XUnavailableMacroSemanticResult,

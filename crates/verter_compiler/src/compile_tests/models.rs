@@ -1356,3 +1356,58 @@ fn ts_wrapped_define_model_init_setup_local_default_is_error() {
         result.errors
     );
 }
+
+/// `get` and `set` belong to the ref `useModel` returns; as prop options they
+/// would never run.
+#[test]
+fn define_model_accessors_reach_use_model() {
+    let compiled = |options: &str| {
+        let result = compile_sfc(&format!(
+            "<script setup lang=\"ts\">\nimport {{ shared }} from './shared'\nconst m = defineModel('title', {options})\n</script>\n<template><i>{{{{ m }}}}</i></template>"
+        ));
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        let code = result.script.expect("script").code;
+        let alloc = Allocator::new();
+        let parsed =
+            verter_parser::oxc_parse::Parser::new(&alloc, &code, oxc_span::SourceType::mjs())
+                .parse();
+        assert!(
+            parsed.diagnostics.is_empty(),
+            "{:?}\n{code}",
+            parsed.diagnostics
+        );
+        let (props, setup) = code.split_once("setup(").expect("a setup function");
+        (props.to_owned(), setup.to_owned())
+    };
+
+    let (props, setup) = compiled(
+        "{ get(v) { return (v as string).trim() }, default: 'x' as string, set: (v: string) => v.trim(), required: false }",
+    );
+    assert!(
+        props.contains("default: 'x'") && props.contains("required: false"),
+        "{props}"
+    );
+    assert!(!props.contains("trim()"), "{props}");
+    let call = setup
+        .split_once("_useModel(__props, \"title\", ")
+        .expect("the options are passed")
+        .1;
+    assert!(
+        call.contains("get(v)") && call.contains("set: (v) =>"),
+        "{setup}"
+    );
+    assert!(!setup.contains("default:"), "{setup}");
+
+    // What cannot be told apart is given to both.
+    for options in ["shared", "{ ...shared, default: 'x' }"] {
+        let (props, setup) = compiled(options);
+        assert!(props.contains("shared"), "{props}");
+        assert!(
+            setup.contains("_useModel(__props, \"title\", ") && setup.contains("shared"),
+            "{setup}"
+        );
+    }
+
+    let (_, setup) = compiled("{ default: 'x' }");
+    assert!(setup.contains("_useModel(__props, \"title\")"), "{setup}");
+}

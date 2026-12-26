@@ -206,6 +206,7 @@ fn process_single_macro(
             name,
             name_span: _,
             options_span: _,
+            options_object: _,
         } => {
             process_define_model(
                 *span,

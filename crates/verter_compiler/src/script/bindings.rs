@@ -44,6 +44,8 @@ pub struct ScriptLaneBindings<'alloc> {
 ///   declarations are `SetupImport`, unless setup declares the same name.
 ///   Imports in the companion are reachable from the template at run time
 ///   because the component factory merges both blocks.
+///   A name `const { … } = defineProps()` declares in setup (a renamed prop
+///   or the rest) takes the class of what stands for it there.
 /// - With only a `<script>` (Options API): its data, props, computed,
 ///   methods and injections, so the template uses `$data.`, `$props.` or
 ///   `_ctx.`.
@@ -107,7 +109,11 @@ pub fn script_lane_bindings<'alloc>(
             continue;
         }
         let name = &content_str[span.start as usize..span.end as usize];
-        if lane.bindings.insert(name, *bt).is_none() {
+        let class = setup
+            .props_destructure()
+            .and_then(|destructure| destructure.local_class(name))
+            .unwrap_or(*bt);
+        if lane.bindings.insert(name, class).is_none() {
             lane.binding_order.push(name);
         }
     }

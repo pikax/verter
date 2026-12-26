@@ -119,6 +119,11 @@ pub enum CompilerErrorCode {
     /// variable. The argument is hoisted outside `setup()`, so the
     /// reference would break at runtime — the official compiler rejects it.
     XInvalidMacroScopeReference,
+    /// `const { … } = defineProps()` whose pattern, or a use of whose names,
+    /// cannot stand for the props.
+    XInvalidPropsDestructure,
+    /// A macro that may appear once in `<script setup>` appears again.
+    XDuplicateMacro,
     /// An IMPORTED macro type argument (`defineProps<T>()` where `T` is
     /// imported) that could not be RESOLVED. Distinct from
     /// [`Self::XInvalidMacroType`] (a resolved-but-wrong-shape type): the
@@ -225,6 +230,8 @@ impl CompilerErrorCode {
             Self::XInvalidExpression => "XInvalidExpression",
             Self::XInvalidMacroType => "XInvalidMacroType",
             Self::XInvalidMacroScopeReference => "XInvalidMacroScopeReference",
+            Self::XInvalidPropsDestructure => "XInvalidPropsDestructure",
+            Self::XDuplicateMacro => "XDuplicateMacro",
             Self::XUnresolvedImportedMacroType => "XUnresolvedImportedMacroType",
             Self::XMissingMacroSemanticBundle => X_MISSING_MACRO_SEMANTIC_BUNDLE,
             Self::XUnavailableMacroSemanticResult => X_UNAVAILABLE_MACRO_SEMANTIC_RESULT,
@@ -296,6 +303,8 @@ impl CompilerErrorCode {
             Self::XDuplicateDirective => "Duplicate built-in directive on the same element.",
             Self::XInvalidExpression => "Error parsing JavaScript expression.",
             Self::XInvalidMacroType => "Invalid macro type argument.",
+            Self::XInvalidPropsDestructure => "Invalid use of destructured props.",
+            Self::XDuplicateMacro => "Duplicate macro call.",
             Self::XInvalidMacroScopeReference => {
                 "Macro argument cannot reference locally declared variables."
             }
@@ -375,6 +384,8 @@ impl CompilerErrorCode {
             | Self::XInvalidExpression
             | Self::XInvalidMacroType
             | Self::XInvalidMacroScopeReference
+            | Self::XInvalidPropsDestructure
+            | Self::XDuplicateMacro
             | Self::XUnresolvedImportedMacroType
             | Self::XMissingMacroSemanticBundle
             | Self::XUnavailableMacroSemanticResult
@@ -690,6 +701,8 @@ mod tests {
             XInvalidExpression,
             XInvalidMacroType,
             XInvalidMacroScopeReference,
+            XInvalidPropsDestructure,
+            XDuplicateMacro,
             XUnresolvedImportedMacroType,
             XMissingMacroSemanticBundle,
             XUnavailableMacroSemanticResult,

@@ -1,0 +1,215 @@
+//! `const { label, step = 1 } = defineProps()`: the names stand for props.
+
+use super::*;
+use verter_macro_dto::{PropsDefaultsAssociation, RuntimeConstructor};
+
+fn compiled(script: &str, semantics: &VueMacroSemanticInput, is_production: bool) -> String {
+    let alloc = Allocator::new();
+    let result = compile(
+        &format!("<script setup lang=\"ts\">\n{script}\n</script>\n<template><i>x</i></template>"),
+        &CodegenOptions {
+            filename: Some("App.vue".to_string()),
+            is_production,
+            inline: Some(false),
+            ..Default::default()
+        },
+        &VerterCompileOptions {
+            force_js: true,
+            ..Default::default()
+        },
+        semantics,
+        &alloc,
+    );
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let code = result.script.expect("script").code;
+    let parsed =
+        verter_parser::oxc_parse::Parser::new(&alloc, &code, oxc_span::SourceType::mjs()).parse();
+    assert!(
+        parsed.diagnostics.is_empty(),
+        "{:?}\n{code}",
+        parsed.diagnostics
+    );
+    code
+}
+
+fn runtime(script: &str) -> String {
+    compiled(script, &VueMacroSemanticInput::Unavailable, false)
+}
+
+/// Reading the name once would freeze the value the parent passed first.
+#[test]
+fn every_read_goes_through_the_props_object() {
+    let code = runtime(
+        "const before = 1, { label, 'a-b': dashed, step: by } = defineProps(['label', 'a-b', 'step']);
+const read = () => label.length + dashed + by;
+const object = { label, by, other: label };
+const text = `${label}`;
+function own(label) { return label }
+type Label = typeof label;",
+    );
+    for expected in [
+        "const before = 1, ",
+        "dashed = _toRef(__props, \"a-b\")",
+        "by = _toRef(__props, \"step\")",
+        "__props.label.length + __props[\"a-b\"] + __props.step",
+        "{ label: __props.label, by: __props.step, other: __props.label }",
+        "`${__props.label}`",
+        "function own(label) { return label }",
+    ] {
+        assert!(code.contains(expected), "{expected}\n{code}");
+    }
+    assert!(
+        !code.contains("defineProps") && !code.contains("= __props"),
+        "{code}"
+    );
+}
+
+#[test]
+fn a_rest_name_is_a_proxy_over_the_other_props() {
+    let code = runtime("const { label, step: by, ...rest } = defineProps(['label', 'step', 'more']);\nconst more = () => rest.more + label;");
+    assert!(
+        code.contains("rest = _createPropsRestProxy(__props, [\"label\", \"step\"])"),
+        "{code}"
+    );
+    assert!(code.contains("rest.more + __props.label"), "{code}");
+}
+
+/// A pattern default applies when the parent passes nothing, so it is the
+/// prop's default. The runtime calls a function default unless told not to.
+#[test]
+fn pattern_defaults_become_prop_defaults() {
+    let script = "const { step = 1 as number, list = [1], make = () => 2 } = defineProps";
+    let declared = runtime(&format!(
+        "{script}({{ step: Number, list: Array, make: Function }});"
+    ));
+    let normalized: String = declared.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(normalized.contains("_mergeDefaults({ step: Number, list: Array, make: Function }, { step: 1, list: () => ([1]), make: () => 2, __skip_make: true })"), "{declared}");
+
+    let typed = VueMacroSemanticInput::Runtime(crate::test_helpers::runtime_bundle([
+        crate::test_helpers::runtime_props_entry(
+            0,
+            0,
+            PropsDefaultsAssociation::None,
+            [
+                crate::test_helpers::runtime_prop("step", true, [RuntimeConstructor::Number]),
+                crate::test_helpers::runtime_prop("list", true, [RuntimeConstructor::Array]),
+                crate::test_helpers::runtime_prop("make", true, [RuntimeConstructor::Function]),
+                crate::test_helpers::runtime_prop("done", true, [RuntimeConstructor::Function]),
+            ],
+        ),
+    ]));
+    let script = format!(
+        "{script}<{{ step?: number; list?: number[]; make?: () => number; done?: () => void }}>();"
+    );
+    for (is_production, rows) in [
+        (
+            false,
+            [
+                "step: { type: Number, required: false, default: 1 }",
+                "list: { type: Array, required: false, default: () => ([1]) }",
+                "make: { type: Function, required: false, default: () => 2 }",
+                "done: { type: Function, required: false }",
+            ],
+        ),
+        (
+            true,
+            [
+                "step: { default: 1 }",
+                "list: { default: () => ([1]) }",
+                "make: { type: Function, default: () => 2 }",
+                "done: { type: Function }",
+            ],
+        ),
+    ] {
+        let code = compiled(&script, &typed, is_production);
+        for row in rows {
+            assert!(code.contains(row), "{row}\n{code}");
+        }
+    }
+}
+
+/// What Vue refuses has no output that keeps the author's meaning.
+#[test]
+fn unsupported_uses_are_errors_at_their_position() {
+    for (script, at, message) in [
+        (
+            "const { [key]: a } = defineProps(['a']);",
+            "key",
+            "cannot use computed key",
+        ),
+        (
+            "const { a: { b } } = defineProps(['a']);",
+            "{ b }",
+            "does not support nested patterns",
+        ),
+        (
+            "const { a } = defineProps(['a']);\na = 2;",
+            "a = 2",
+            "Cannot assign to destructured props",
+        ),
+        (
+            "import { watch } from 'vue';\nconst { a } = defineProps(['a']);\nwatch(a, () => {});",
+            "a, () =>",
+            "should not be passed directly to watch()",
+        ),
+        (
+            "const { a } = defineProps(['a']);\ndefineOptions({ name: a });",
+            "a });",
+            "defineOptions",
+        ),
+    ] {
+        let source = format!("<script setup>\n{script}\n</script>\n<template><i>x</i></template>");
+        let result = compile_sfc(&source);
+        let [error] = result.errors.as_slice() else {
+            panic!("{script}: {:?}", result.errors);
+        };
+        assert_eq!(
+            error.severity,
+            crate::compile::CompileDiagnosticSeverity::Error,
+            "{script}"
+        );
+        assert!(
+            error.message.contains(message),
+            "{script}: {}",
+            error.message
+        );
+        let span = error.span.expect("a position");
+        assert!(
+            source[span.start as usize..].starts_with(at),
+            "{script}: {span:?}"
+        );
+    }
+
+    // A getter keeps the read inside a function, and a same-named import from
+    // elsewhere is not Vue's.
+    for script in [
+        "import { watch } from 'vue';\nconst { a } = defineProps(['a']);\nwatch(() => a, () => {});",
+        "import { watch } from './watch';\nconst { a } = defineProps(['a']);\nwatch(a);",
+    ] {
+        runtime(script);
+    }
+}
+
+#[test]
+fn a_destructure_of_with_defaults_stays_an_ordinary_one() {
+    let typed = VueMacroSemanticInput::Runtime(crate::test_helpers::runtime_bundle([
+        crate::test_helpers::runtime_props_entry(
+            0,
+            1,
+            PropsDefaultsAssociation::WithDefaults {
+                payload_macro_index: 0,
+                defaults_macro_index: 1,
+            },
+            [crate::test_helpers::runtime_prop(
+                "a",
+                true,
+                [RuntimeConstructor::String],
+            )],
+        ),
+    ]));
+    let code = compiled("const { a } = withDefaults(defineProps<{ a?: string }>(), { a: 'x' });\nconst read = () => a;", &typed, false);
+    assert!(
+        code.contains("const { a } = __props") && code.contains("() => a;"),
+        "{code}"
+    );
+}

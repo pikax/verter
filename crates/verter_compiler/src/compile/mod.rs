@@ -7,7 +7,7 @@
 //! [`CompileTarget::ANALYSIS`].
 
 mod helpers;
-mod macro_scope_check;
+pub(crate) mod macro_scope_check;
 mod macro_semantic_diagnostics;
 pub mod style_usage;
 pub mod template_data;

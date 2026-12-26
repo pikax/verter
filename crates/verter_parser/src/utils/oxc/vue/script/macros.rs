@@ -245,8 +245,11 @@ pub enum ScriptMacro<'a> {
         name: Option<&'a str>,
         /// Exact authored string-literal span, including quotes and escapes.
         name_span: Option<Span>,
-        /// Second object arg if present (options)
+        /// The options argument, whatever expression it is, without the
+        /// parentheses and type wrappers around it.
         options_span: Option<Span>,
+        /// The options argument when it is an object literal.
+        options_object: Option<MacroObjectArg<'a>>,
     },
 
     /// defineSlots<T>()

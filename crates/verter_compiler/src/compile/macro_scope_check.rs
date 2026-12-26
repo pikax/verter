@@ -21,7 +21,7 @@ use crate::utils::oxc::bindings::collect_expression_free_ref_spans;
 /// The official `@vue/compiler-sfc` rejection message template for a
 /// setup-scoped macro-argument reference (3.6.0-rc.5; the macro name is
 /// substituted in).
-fn scope_message(macro_name: &str) -> String {
+pub(crate) fn scope_message(macro_name: &str) -> String {
     format!(
         "`{macro_name}()` in <script setup> cannot reference locally declared variables because it will be hoisted outside of the setup() function. If your component options require initialization in the module scope, use a separate normal <script> to export the options instead."
     )
@@ -72,7 +72,19 @@ pub(super) fn collect_invalid_options_scope_diagnostics(
         binding_types.insert(name, *bt);
     }
 
-    let mut diagnostics = Vec::new();
+    let mut diagnostics: Vec<_> = setup
+        .props_destructure()
+        .into_iter()
+        .flat_map(|destructure| destructure.problems())
+        .map(|problem| {
+            Diagnostic::error_with_message(
+                "script",
+                problem.code,
+                problem.message.clone(),
+                problem.span,
+            )
+        })
+        .collect();
     // Macro calls at top level — bare statements (defineProps/defineEmits/
     // defineOptions, withDefaults) and assigned declarators (defineModel is
     // `const m = defineModel(...)`; withDefaults wraps defineProps into a
@@ -86,10 +98,12 @@ pub(super) fn collect_invalid_options_scope_diagnostics(
     // strips parens plus the 5 TS wrapper nodes. Without the peel a wrapped
     // `(defineProps({ … }))` / `defineProps({ … }) as T` is not recognised as a
     // macro call and the entire scope walk is skipped.
+    let mut called = FxHashSet::default();
     for stmt in &setup.program().body {
         match stmt {
             Statement::ExpressionStatement(es) => {
                 if let Expression::CallExpression(call) = unwrap_ts_node(&es.expression) {
+                    check_called_once(call, &mut called, &mut diagnostics);
                     check_macro_call(call, &binding_types, content_str, &mut diagnostics);
                 }
             }
@@ -101,6 +115,7 @@ pub(super) fn collect_invalid_options_scope_diagnostics(
                     let Expression::CallExpression(call) = init else {
                         continue;
                     };
+                    check_called_once(call, &mut called, &mut diagnostics);
                     check_macro_call(call, &binding_types, content_str, &mut diagnostics);
                     // A DIRECT `defineProps` reactive-destructure declaration over
                     // an OBJECT pattern (`const { x = <default> } = defineProps(...)`)
@@ -132,7 +147,38 @@ pub(super) fn collect_invalid_options_scope_diagnostics(
             _ => {}
         }
     }
+    // The walk reads the script's own text; a diagnostic points into the file.
+    let start = setup.content_start();
+    for diagnostic in &mut diagnostics {
+        diagnostic.span = Span::new(start + diagnostic.span.start, start + diagnostic.span.end);
+    }
     diagnostics
+}
+
+/// Reject the second call of a macro that declares the whole of one component
+/// option: only one of the calls could reach the output.
+fn check_called_once<'a>(
+    call: &'a oxc_ast::ast::CallExpression<'_>,
+    called: &mut FxHashSet<&'a str>,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let Expression::Identifier(callee) = &call.callee else {
+        return;
+    };
+    let name = match callee.name.as_str() {
+        "withDefaults" => "defineProps",
+        name @ ("defineProps" | "defineEmits" | "defineOptions" | "defineExpose"
+        | "defineSlots") => name,
+        _ => return,
+    };
+    if !called.insert(name) {
+        diagnostics.push(Diagnostic::error_with_message(
+            "script",
+            CompilerErrorCode::XDuplicateMacro,
+            format!("duplicate {name}() call"),
+            Span::new(call.span.start, call.span.end),
+        ));
+    }
 }
 
 /// Apply the official scope-reference rule to one top-level macro call.
@@ -214,9 +260,8 @@ fn check_macro_call(
 /// aliases (`walkDeclaration` does not register a props destructure's names in
 /// `setupBindings`). This mirrors that exactly: every default `right` expression
 /// is scope-checked under `defineProps`, while binding targets are only recursed
-/// through to reach further nested defaults. DIAGNOSTIC ONLY — the
-/// reactive-destructure `_mergeDefaults` / `__props` runtime transform is a
-/// separate concern and is intentionally NOT implemented here.
+/// through to reach further nested defaults. The runtime form is
+/// [`crate::script::props_destructure`]'s.
 fn check_destructure_pattern_defaults(
     pattern: &BindingPattern,
     binding_types: &FxHashMap<&str, BindingType>,
@@ -421,15 +466,11 @@ fn check_scope_references(
             bt.is_setup() && *bt != BindingType::LiteralConst && *bt != BindingType::SetupImport
         });
         if is_setup_local {
-            // Identifier spans are content-relative (the prepared parse
-            // runs over the content slice), already the content-local
-            // shape the public diagnostics use.
-            let local_span = Span::new(span.start, span.end);
             diagnostics.push(Diagnostic::error_with_message(
                 "script",
                 CompilerErrorCode::XInvalidMacroScopeReference,
                 scope_message(macro_name),
-                local_span,
+                Span::new(span.start, span.end),
             ));
         }
     }

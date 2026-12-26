@@ -1885,17 +1885,17 @@ fn destructured_define_props_resolves_to_props_prefix() {
     );
 }
 
-/// @ai-generated — Aliased destructured defineProps: `const { msg: m }` → $props.m
+/// A renamed prop is a ref over the prop, declared in setup under its own name
 #[test]
-fn aliased_destructured_define_props_resolves_to_props_prefix() {
+fn aliased_destructured_define_props_resolves_to_its_setup_ref() {
     let result = compile_sfc(
         r#"<template><div>{{ m }}</div></template>
 <script setup lang="ts">const { msg: m } = defineProps<{ msg: string }>()</script>"#,
     );
     let tpl = result.template.as_ref().expect("template block");
     assert!(
-        tpl.code.contains("$props.m"),
-        "aliased destructured prop should resolve to $props.m, got:\n{}",
+        tpl.code.contains("$setup.m") && !tpl.code.contains("$props.m"),
+        "the component has no prop named m, got:\n{}",
         tpl.code
     );
     assert!(
@@ -2864,7 +2864,7 @@ fn tsx_macros_v5_process_parity_matrix() {
     optional_tuple_element_in_define_emits();
 
     destructured_define_props_resolves_to_props_prefix();
-    aliased_destructured_define_props_resolves_to_props_prefix();
+    aliased_destructured_define_props_resolves_to_its_setup_ref();
     destructured_with_defaults_resolves_to_props_prefix();
     destructured_props_mixed_with_setup_bindings();
     destructured_prop_in_v_bind();

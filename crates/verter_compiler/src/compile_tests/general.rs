@@ -4183,3 +4183,67 @@ const a = ref(0)
          param, got:\n{vapor}"
     );
 }
+
+/// Only one of two such calls could reach the output, so the props or events
+/// of the other would be lost without a word.
+#[test]
+fn a_second_call_of_a_single_macro_is_an_error_at_its_position() {
+    for (first, second) in [
+        ("defineProps(['a']);", "defineProps(['b'])"),
+        (
+            "const p = withDefaults(defineProps(['a']), {});",
+            "defineProps(['b'])",
+        ),
+        ("const emit = defineEmits(['a']);", "defineEmits(['b'])"),
+        (
+            "defineOptions({ name: 'A' });",
+            "defineOptions({ inheritAttrs: false })",
+        ),
+        ("defineExpose({ a: 1 });", "defineExpose({ b: 2 })"),
+    ] {
+        let source =
+            format!("<script setup>\n{first}\n{second}\n</script>\n<template><i>x</i></template>");
+        let result = compile_sfc(&source);
+        let duplicate: Vec<_> = result
+            .errors
+            .iter()
+            .filter(|error| error.message.contains("duplicate define"))
+            .collect();
+        let [error] = duplicate.as_slice() else {
+            panic!("{first} {second}: {:?}", result.errors);
+        };
+        assert_eq!(
+            error.severity,
+            crate::compile::CompileDiagnosticSeverity::Error
+        );
+        let span = error.span.expect("a position");
+        assert_eq!(&source[span.start as usize..span.end as usize], second);
+    }
+
+    let models = compile_sfc(
+        "<script setup>\nconst a = defineModel('a');\nconst b = defineModel('b');\n</script>\n<template><i>x</i></template>",
+    );
+    assert!(models.errors.is_empty(), "{:?}", models.errors);
+}
+
+/// The options leave the TypeScript script for a JavaScript module.
+#[test]
+fn define_options_lose_their_types() {
+    let result = compile_sfc(
+        "<script setup lang=\"ts\">\ndefineOptions({ name: 'Row' as string, inheritAttrs: false satisfies boolean })\n</script>\n<template><i>x</i></template>",
+    );
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let code = result.script.expect("script").code;
+    let alloc = Allocator::new();
+    let parsed =
+        verter_parser::oxc_parse::Parser::new(&alloc, &code, oxc_span::SourceType::mjs()).parse();
+    assert!(
+        parsed.diagnostics.is_empty(),
+        "{:?}\n{code}",
+        parsed.diagnostics
+    );
+    assert!(
+        code.contains("name: 'Row'") && code.contains("inheritAttrs: false"),
+        "{code}"
+    );
+}

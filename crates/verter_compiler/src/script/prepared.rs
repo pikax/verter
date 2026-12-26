@@ -19,6 +19,7 @@ use oxc_ast::ast::Program;
 use verter_parser::oxc_parse::Parser;
 
 use super::process::source_type_from_lang;
+use super::props_destructure::PropsDestructure;
 
 /// One compile's parsed setup + companion script blocks.
 ///
@@ -40,6 +41,7 @@ pub struct PreparedSetup<'alloc> {
     content_str: &'alloc str,
     /// Syntax macro surfaces, bindings, async status, and diagnostics.
     parse_result: ScriptParseResult<'alloc>,
+    props_destructure: Option<PropsDestructure<'alloc>>,
 }
 
 /// The parsed companion `<script>` block (present when `<script setup>` exists).
@@ -132,12 +134,14 @@ impl<'alloc> PreparedSetup<'alloc> {
             content_str,
             companion_items,
         );
+        let props_destructure = PropsDestructure::read(program, &parse_result.items);
 
         Some(Self {
             program,
             content_start,
             content_str,
             parse_result,
+            props_destructure,
         })
     }
 
@@ -151,6 +155,11 @@ impl<'alloc> PreparedSetup<'alloc> {
 
     pub fn content_str(&self) -> &'alloc str {
         self.content_str
+    }
+
+    /// The `const { … } = defineProps()` of this block, if it has one.
+    pub(crate) fn props_destructure(&self) -> Option<&PropsDestructure<'alloc>> {
+        self.props_destructure.as_ref()
     }
 
     /// Authored setup content range in carrier coordinates.

@@ -8,6 +8,8 @@
 //! Also processes companion `<script>` blocks to extract `export default`
 //! options and type declarations for cross-block type resolution.
 
+use oxc_ast::ast::Expression;
+use oxc_span::GetSpan;
 use rustc_hash::FxHashMap;
 use verter_macro_dto::{
     MacroRuntimeBundle, MacroRuntimeOutcome, MacroRuntimeShape, ModelRuntimeShape,
@@ -15,6 +17,8 @@ use verter_macro_dto::{
 };
 
 use super::prepared::PreparedCompanion;
+use super::props_destructure::PropsDestructure;
+use crate::common::Span;
 use crate::template::code_gen::types::CodeGenOutput;
 use crate::template::code_gen::vdom::props::needs_quoted_key;
 use crate::template::vue_syntax::escape_js_string_into;
@@ -128,6 +132,9 @@ fn render_runtime_prop_options(
 #[derive(Default)]
 struct StaticPropDefaults {
     by_name: FxHashMap<String, String>,
+    /// `Function` stays in production on every prop, not only on those with a
+    /// default.
+    keeps_functions: bool,
 }
 
 fn render_runtime_props(
@@ -138,9 +145,10 @@ fn render_runtime_props(
     let mut out = String::from("{\n");
     for prop in &shape.props {
         let static_default = static_defaults.and_then(|defaults| defaults.by_name.get(&prop.name));
-        // Official Vue retains Function in production when defaults are
-        // dynamic, or when this exact statically-defaulted row has a default.
-        let retain_function = static_defaults.is_none() || static_default.is_some();
+        // Official Vue drops Function in production only for a row without a
+        // default beside a static `withDefaults` object.
+        let retain_function = static_defaults.is_none_or(|defaults| defaults.keeps_functions)
+            || static_default.is_some();
         out.push_str("    ");
         push_runtime_prop_key(&mut out, &prop.name);
         out.push_str(": ");
@@ -217,6 +225,78 @@ fn render_static_defaults(
     Some(rendered)
 }
 
+/// The `get` and `set` of a `defineModel` options object. `useModel` runs
+/// them in `setup()`; the other options describe the prop.
+struct ModelAccessors<'m, 'a> {
+    kept: Vec<Span>,
+    others: Vec<&'m MacroProperty<'a>>,
+}
+
+impl<'m, 'a> ModelAccessors<'m, 'a> {
+    /// Nothing without an accessor, or when a spread or a computed key hides
+    /// which options there are.
+    fn of(options: &'m MacroObjectArg<'a>) -> Option<Self> {
+        if !options.static_eligibility.is_eligible() {
+            return None;
+        }
+        let (accessors, others): (Vec<_>, Vec<_>) = options
+            .properties
+            .iter()
+            .partition(|property| matches!(property.name, "get" | "set"));
+        (!accessors.is_empty()).then(|| Self {
+            kept: accessors
+                .iter()
+                .map(|property| property.property_span)
+                .collect(),
+            others,
+        })
+    }
+
+    fn other_options(
+        &self,
+        content_str: &str,
+        stripped: Option<&StrippedSections>,
+    ) -> Option<String> {
+        let texts: Vec<_> = self
+            .others
+            .iter()
+            .map(|property| {
+                let whole = property.property_span;
+                match property.value_span {
+                    Some(value) => format!(
+                        "{}{}",
+                        &content_str[whole.start as usize..value.start as usize],
+                        section_text(value.start, value.end, content_str, stripped)
+                    ),
+                    None => content_str[whole.start as usize..whole.end as usize].to_string(),
+                }
+            })
+            .collect();
+        (!texts.is_empty()).then(|| format!("{{ {} }}", texts.join(", ")))
+    }
+}
+
+/// The `default` of every declared prop whose destructured name has one.
+fn destructured_prop_defaults(
+    shape: &PropsRuntimeShape,
+    destructure: &PropsDestructure<'_>,
+    text: SectionText<'_>,
+) -> StaticPropDefaults {
+    let by_name = shape
+        .props
+        .iter()
+        .filter_map(|prop| {
+            let (types, _) = runtime_type_expression(prop);
+            let default = destructure.typed_default(&prop.name, &types, text)?;
+            Some((prop.name.clone(), default))
+        })
+        .collect();
+    StaticPropDefaults {
+        by_name,
+        keeps_functions: true,
+    }
+}
+
 fn render_static_default(
     property: &MacroProperty<'_>,
     content_str: &str,
@@ -274,6 +354,20 @@ fn section_text<'a>(
         .and_then(|m| m.get(&(start, end)))
         .map(String::as_str)
         .unwrap_or(&content_str[start as usize..end as usize])
+}
+
+/// [`section_text`] of one component's setup script, by expression.
+#[derive(Clone, Copy)]
+pub(super) struct SectionText<'t> {
+    content_str: &'t str,
+    stripped: Option<&'t StrippedSections>,
+}
+
+impl<'t> SectionText<'t> {
+    pub(super) fn of(self, expression: &Expression<'_>) -> &'t str {
+        let span = expression.span();
+        section_text(span.start, span.end, self.content_str, self.stripped)
+    }
 }
 
 // ======================== Helpers ========================
@@ -411,6 +505,7 @@ pub(super) fn process_macro_item<'a>(
     runtime_bundle: Option<&MacroRuntimeBundle>,
     is_production: bool,
     custom_element: bool,
+    props_destructure: Option<&PropsDestructure<'a>>,
 ) {
     let runtime_profile = RuntimePropProfile {
         is_production,
@@ -446,6 +541,11 @@ pub(super) fn process_macro_item<'a>(
         } => {
             let abs_start = content_start + span.start;
             let abs_end = content_start + span.end;
+            let destructure = props_destructure.filter(|found| found.call == *span);
+            let text = SectionText {
+                content_str,
+                stripped,
+            };
 
             // Extract props section from runtime argument and prop names for
             // bindings. Prop names come from the macro AST surfaced by the single
@@ -458,18 +558,33 @@ pub(super) fn process_macro_item<'a>(
                 let arr_text = section_text(arr.span.start, arr.span.end, content_str, stripped);
                 state.props_section = Some(arr_text.to_string());
             }
+            if let (Some(section), Some(defaults)) = (
+                &mut state.props_section,
+                destructure.and_then(|found| found.runtime_defaults(text)),
+            ) {
+                ctx.imports.push("_mergeDefaults");
+                *section = format!("/*@__PURE__*/_mergeDefaults({section}, {defaults})");
+            }
 
             if type_params.is_some() {
                 state.props_section = match runtime_shape(runtime_bundle, syntax_index) {
                     Some(MacroRuntimeShape::Props(shape)) => {
-                        Some(render_runtime_props(shape, runtime_profile, None))
+                        let defaults =
+                            destructure.map(|found| destructured_prop_defaults(shape, found, text));
+                        Some(render_runtime_props(
+                            shape,
+                            runtime_profile,
+                            defaults.as_ref(),
+                        ))
                     }
                     _ => None,
                 };
             }
 
             // Replace macro call
-            if declarator.is_some() {
+            if destructure.is_some() {
+                // The whole declaration goes with `PropsDestructure::rewrite`.
+            } else if declarator.is_some() {
                 // const props = defineProps({...}) → const props = __props
                 ctx.out.overwrite(abs_start, abs_end, "__props");
             } else {
@@ -523,7 +638,9 @@ pub(super) fn process_macro_item<'a>(
             }
         }
 
-        ScriptMacro::DefineOptions { span, .. } => {
+        ScriptMacro::DefineOptions {
+            span, object_arg, ..
+        } => {
             let abs_start = content_start + span.start;
             let abs_end = content_start + span.end;
 
@@ -534,7 +651,10 @@ pub(super) fn process_macro_item<'a>(
             // never dropped. The call text is `defineOptions(<arg>)`, so the
             // argument is between the first `(` and the last `)`.
             let call_text = &content_str[span.start as usize..span.end as usize];
-            if let Some(arg_text) = slice_call_argument(call_text, "defineOptions") {
+            if let Some(object) = object_arg {
+                let text = section_text(object.span.start, object.span.end, content_str, stripped);
+                state.options_expr = Some(text.to_string());
+            } else if let Some(arg_text) = slice_call_argument(call_text, "defineOptions") {
                 if !arg_text.is_empty() {
                     state.options_expr = Some(arg_text.to_string());
                 }
@@ -549,6 +669,7 @@ pub(super) fn process_macro_item<'a>(
             type_params,
             name,
             options_span,
+            options_object,
             ..
         } => {
             let abs_start = content_start + span.start;
@@ -558,8 +679,15 @@ pub(super) fn process_macro_item<'a>(
             // span is retained independently for diagnostics and source maps.
             let model_name = name.unwrap_or("modelValue");
 
-            let options_src =
-                options_span.map(|span| section_text(span.start, span.end, content_str, stripped));
+            let accessors = options_object.as_ref().and_then(ModelAccessors::of);
+            let prop_options = match (&accessors, options_span) {
+                (Some(accessors), _) => accessors.other_options(content_str, stripped),
+                (None, Some(span)) => {
+                    Some(section_text(span.start, span.end, content_str, stripped).to_string())
+                }
+                (None, None) => None,
+            };
+            let options_src = prop_options.as_deref();
 
             if type_params.is_some() {
                 if let Some(MacroRuntimeShape::Model(model)) =
@@ -581,8 +709,36 @@ pub(super) fn process_macro_item<'a>(
                 });
             }
 
-            let replacement = format!("_useModel(__props, {})", js_string_literal(model_name));
-            ctx.out.overwrite(abs_start, abs_end, &replacement);
+            // The parts `useModel` reads stay where they are written, so they keep
+            // their positions and every other edit of the setup script.
+            let kept: Vec<Span> = match (&accessors, options_object, options_span) {
+                (Some(accessors), ..) => accessors.kept.clone(),
+                // Options read only at run time may hold accessors.
+                (None, None, Some(span)) => vec![*span],
+                (None, Some(object), _) if !object.static_eligibility.is_eligible() => {
+                    vec![object.span]
+                }
+                _ => Vec::new(),
+            };
+            let call = format!("_useModel(__props, {}", js_string_literal(model_name));
+            let (open, close) = match (kept.is_empty(), accessors.is_some()) {
+                (true, _) => ("", ")"),
+                (false, true) => (", { ", " })"),
+                (false, false) => (", ", ")"),
+            };
+            let mut from = abs_start;
+            let mut before = format!("{call}{open}");
+            for span in &kept {
+                ctx.out.overwrite(from, content_start + span.start, &before);
+                from = content_start + span.end;
+                before = ", ".to_string();
+            }
+            if kept.is_empty() {
+                ctx.out
+                    .overwrite(from, abs_end, &format!("{before}{close}"));
+            } else {
+                ctx.out.overwrite(from, abs_end, close);
+            }
 
             ctx.imports.push("_useModel");
         }

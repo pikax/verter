@@ -1209,6 +1209,8 @@ mod events;
 mod general;
 #[path = "compile_tests/models.rs"]
 mod models;
+#[path = "compile_tests/props_destructure.rs"]
+mod props_destructure;
 #[path = "compile_tests/scripts.rs"]
 mod scripts;
 #[path = "compile_tests/slots.rs"]

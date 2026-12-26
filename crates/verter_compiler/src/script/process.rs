@@ -14,7 +14,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::code_transform::CodeTransform;
 use crate::cursor::ScriptLanguage;
 use crate::parser::types::RootNodeScript;
-use crate::script::prepared::{PreparedCompanion, PreparedScript};
+use crate::script::prepared::{PreparedCompanion, PreparedScript, PreparedSetup};
 use crate::template::binding::BindingType;
 use crate::utils::oxc::vue::{AsyncKind, ImportSpecifierKind, ScriptImport, ScriptItem};
 
@@ -169,7 +169,7 @@ pub fn process_script_setup<'alloc>(
     // macro call range is overwritten before the whole-program force-js pass, so
     // that pass can never reach inside the emitted sections.
     let stripped_sections = (!options.keep_ts_types)
-        .then(|| collect_stripped_macro_sections(prepared_setup.program(), content_str));
+        .then(|| collect_stripped_macro_sections(prepared_setup, content_str));
 
     // Process items. The source-order top-level macro index is the stable DTO
     // join key; nested analyzer rows (notably withDefaults/defineProps) never
@@ -236,6 +236,7 @@ pub fn process_script_setup<'alloc>(
                     options.macro_runtime,
                     options.is_production,
                     options.custom_element,
+                    prepared_setup.props_destructure(),
                 );
                 macro_syntax_index = macro_syntax_index.saturating_add(1);
             }
@@ -272,6 +273,10 @@ pub fn process_script_setup<'alloc>(
             }
             _ => {}
         }
+    }
+
+    if let Some(destructure) = prepared_setup.props_destructure() {
+        destructure.rewrite(content_start, ctx);
     }
 
     // Register each script binding declaration's identifier (its classes are
@@ -1253,13 +1258,18 @@ fn is_specifier_runtime_used(
 /// declarator) keys the strip to the actual macro section, so it is robust to
 /// `withDefaults`, multi-declarator statements, and object/array shapes alike.
 /// A shallow scan over the existing parse — never a re-parse.
-fn collect_stripped_macro_sections<'a>(
-    program: &Program<'a>,
+fn collect_stripped_macro_sections(
+    prepared: &PreparedSetup<'_>,
     content_str: &str,
 ) -> StrippedSections {
     let alloc = Allocator::new();
     let mut sections = StrippedSections::default();
-    for stmt in &program.body {
+    if let Some(destructure) = prepared.props_destructure() {
+        for default in destructure.defaults() {
+            strip_section(default, content_str, &alloc, &mut sections);
+        }
+    }
+    for stmt in &prepared.program().body {
         match stmt {
             Statement::ExpressionStatement(es) => {
                 collect_call_section(&es.expression, content_str, &alloc, &mut sections);
@@ -1279,7 +1289,8 @@ fn collect_stripped_macro_sections<'a>(
 
 /// Strip the force-js-eligible argument expressions of a single top-level macro
 /// call into `sections`. `defineProps` / `defineEmits` copy their first runtime
-/// argument (object or array literal) verbatim; `withDefaults` copies its
+/// argument (object or array literal) verbatim; `defineOptions` its argument;
+/// `defineModel` its options, whole or by property; `withDefaults` copies its
 /// defaults — each object-literal value individually, or any other defaults
 /// expression whole.
 fn collect_call_section<'a>(
@@ -1288,13 +1299,33 @@ fn collect_call_section<'a>(
     alloc: &Allocator,
     sections: &mut StrippedSections,
 ) {
-    let Expression::CallExpression(call) = expr else {
+    let Expression::CallExpression(call) = expr.get_inner_expression() else {
         return;
     };
     let Expression::Identifier(callee) = &call.callee else {
         return;
     };
     match callee.name.as_str() {
+        "defineOptions" => {
+            if let Some(arg) = call.arguments.first().and_then(|a| a.as_expression()) {
+                strip_section(arg, content_str, alloc, sections);
+            }
+        }
+        "defineModel" => {
+            for arg in call.arguments.iter().filter_map(|a| a.as_expression()) {
+                let arg = arg.get_inner_expression();
+                strip_section(arg, content_str, alloc, sections);
+                // `get` and `set` stay in setup, so the rest is moved out one
+                // property at a time.
+                if let Expression::ObjectExpression(object) = arg {
+                    for property in &object.properties {
+                        if let ObjectPropertyKind::ObjectProperty(property) = property {
+                            strip_section(&property.value, content_str, alloc, sections);
+                        }
+                    }
+                }
+            }
+        }
         "defineProps" | "defineEmits" => {
             if let Some(arg) = call.arguments.first().and_then(|a| a.as_expression()) {
                 if matches!(

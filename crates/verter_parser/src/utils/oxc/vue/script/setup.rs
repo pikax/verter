@@ -740,13 +740,19 @@ pub fn parse_macro_call<'a>(
 
             // Options is second arg if first is string, or first arg if no string
             let options_idx = if name.is_some() { 1 } else { 0 };
-            let options_span = call.arguments.get(options_idx).and_then(|arg| {
-                if let Some(Expression::ObjectExpression(obj)) = arg.as_expression() {
-                    Some(Span::new(obj.span.start, obj.span.end))
-                } else {
-                    None
-                }
+            let options = call
+                .arguments
+                .get(options_idx)
+                .and_then(|arg| arg.as_expression())
+                .map(Expression::get_inner_expression);
+            let options_span = options.map(|options| {
+                let span = options.span();
+                Span::new(span.start, span.end)
             });
+            let options_object = match options {
+                Some(Expression::ObjectExpression(obj)) => Some(extract_object_arg(obj, ctx)),
+                _ => None,
+            };
 
             Some(ScriptMacro::DefineModel {
                 span,
@@ -755,6 +761,7 @@ pub fn parse_macro_call<'a>(
                 name,
                 name_span,
                 options_span,
+                options_object,
             })
         }
         VueMacroKind::DefineSlots => Some(ScriptMacro::DefineSlots {
