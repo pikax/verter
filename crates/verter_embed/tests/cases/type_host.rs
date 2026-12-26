@@ -330,7 +330,9 @@ fn the_program_that_was_checked_is_the_one_that_is_started() {
                 _ => (other.clone(), checked.clone()),
             };
             symlink(&other, case.join("new")).expect("a link");
-            // Swaps just before the last start, and answers `--version` alone.
+            // Swaps just before the last start, and answers `--version` alone. It
+            // stays until its input is closed: that one process ends would be
+            // another reason why there is no compiler.
             let swap = move |spec: &ProcessSpec| -> io::Result<Box<dyn HostProcess>> {
                 let mut seen = seen.lock().expect("no panic");
                 if seen.len() + 1 == starts {
@@ -338,7 +340,10 @@ fn the_program_that_was_checked_is_the_one_that_is_started() {
                 }
                 seen.push(spec.program.canonicalize()?);
                 let child = Command::new(node())
-                    .args(["-e", "console.log('Version 7.1.0-beta')"])
+                    .args([
+                        "-e",
+                        "console.log('Version 7.1.0-beta'); process.stdin.resume()",
+                    ])
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())
                     .spawn()?;
