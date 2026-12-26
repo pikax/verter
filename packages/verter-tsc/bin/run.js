@@ -109,22 +109,10 @@ function fail(message) {
  * 2. Local debug/release build (for development, from a source checkout)
  * 3. PATH fallback
  */
-function findBinary() {
-  const platform = process.platform;
-  const arch = process.arch;
-
-  const suffix = resolveSuffix(platform, arch, isMusl());
-  if (!suffix) {
-    fail(
-      `verter-tsc: unsupported platform '${platform}/${arch}'.\n` +
-        `Supported targets: ${SUPPORTED_TARGETS}`,
-    );
-  }
-
-  const binName = platform === "win32" ? "verter-tsc.exe" : "verter-tsc";
+function findBinary(pkg) {
+  const binName = process.platform === "win32" ? "verter-tsc.exe" : "verter-tsc";
 
   try {
-    const pkg = `@verter/tsc-${suffix}`;
     // The binary lives at the root of the platform package.
     const pkgDir = path.dirname(require.resolve(`${pkg}/package.json`));
     const candidate = path.join(pkgDir, binName);
@@ -134,11 +122,12 @@ function findBinary() {
   }
 
   // Development: use local debug build from Cargo workspace.
-  const devBuild = path.join(__dirname, "..", "..", "..", "target", "debug", binName);
+  const target = path.resolve(__dirname, "../../..", process.env.CARGO_TARGET_DIR || "target");
+  const devBuild = path.join(target, "debug", binName);
   if (fs.existsSync(devBuild)) return devBuild;
 
   // Release build fallback.
-  const releaseBuild = path.join(__dirname, "..", "..", "..", "target", "release", binName);
+  const releaseBuild = path.join(target, "release", binName);
   if (fs.existsSync(releaseBuild)) return releaseBuild;
 
   // Last resort: look on PATH.
@@ -165,12 +154,32 @@ function ensureExecutable(binary) {
   }
 }
 
+/** Set for a binary found on PATH, where a package manager puts this launcher too. */
+const FROM_PATH = "VERTER_TSC_FROM_PATH";
+
 function main() {
-  const binary = findBinary();
+  const { platform, arch } = process;
+  const suffix = resolveSuffix(platform, arch, isMusl());
+  if (!suffix) {
+    fail(
+      `verter-tsc: unsupported platform '${platform}/${arch}'.\n` +
+        `Supported targets: ${SUPPORTED_TARGETS}`,
+    );
+  }
+
+  const pkg = `@verter/tsc-${suffix}`;
+  const binary = findBinary(pkg);
+  const fromPath = !path.isAbsolute(binary);
+  const missing = `verter-tsc: no binary for this platform: the package '${pkg}' is not installed.`;
+  // The name on PATH was this launcher: looking there again would never end.
+  if (fromPath && process.env[FROM_PATH]) fail(missing);
+
   ensureExecutable(binary);
-  const result = spawnSync(binary, process.argv.slice(2), { stdio: "inherit" });
+  const env = fromPath ? { ...process.env, [FROM_PATH]: "1" } : process.env;
+  const result = spawnSync(binary, process.argv.slice(2), { stdio: "inherit", env });
 
   if (result.error) {
+    if (fromPath && result.error.code === "ENOENT") fail(missing);
     process.stderr.write(
       `verter-tsc: failed to start binary '${binary}': ${result.error.message}\n`,
     );
