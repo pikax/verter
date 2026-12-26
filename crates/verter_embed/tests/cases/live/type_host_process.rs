@@ -2,7 +2,7 @@
 //! that none is left.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -133,7 +133,7 @@ fn a_request_can_be_given_up_on() {
             type_of(&host, "b.ts", &none.clone().cancel(&late)),
             Err(TypeHostError::Cancelled)
         );
-        wait.recv().expect("the file was asked for");
+        wait.recv_timeout(FOR_EVER).expect("the file was asked for");
         let soon = none
             .clone()
             .deadline(Instant::now() + Duration::from_millis(20));
@@ -156,29 +156,45 @@ fn a_request_can_be_given_up_on() {
     });
 }
 
+/// What is seen of a request about `b.ts`.
+#[derive(Debug)]
+enum Seen {
+    Read,
+    Answered(Result<Answer, TypeHostError>),
+}
+
 /// Ask `host` about `b.ts`, whose file is held until `release` is used or gone,
 /// and call `end` while the compiler waits for that file. The answer the request
 /// has after `end`, while the file is held as `end` left it; none when it is not
-/// answered.
+/// answered. Reading the file tells `seen`, whose other end is `tell`.
 ///
 /// That a request in the queue behind it ends too is seen in the unit tests of
 /// the worker: from here nobody can tell when one is in the queue.
 fn answer_after(
     host: &TypeHost,
-    reached: &Receiver<()>,
+    (tell, seen): (Sender<Seen>, &Receiver<Seen>),
     release: Sender<()>,
     end: impl FnOnce(&Sender<()>),
 ) -> Option<Result<Answer, TypeHostError>> {
-    let (answered, answer) = channel();
     thread::scope(|scope| {
         // Goes before the scope waits, which lets go of the file.
         let release = release;
         scope.spawn(move || {
-            let _ = answered.send(type_of(host, "b.ts", &RequestOptions::new()));
+            let answer = type_of(host, "b.ts", &RequestOptions::new());
+            let _ = tell.send(Seen::Answered(answer));
         });
-        reached.recv().expect("the file was asked for");
+        let first = seen.recv_timeout(FOR_EVER);
+        assert!(
+            matches!(first, Ok(Seen::Read)),
+            "before the file was read: {first:?}"
+        );
         end(&release);
-        answer.recv_timeout(FOR_EVER).ok()
+        loop {
+            match seen.recv_timeout(FOR_EVER).ok()? {
+                Seen::Read => {}
+                Seen::Answered(answer) => return Some(answer),
+            }
+        }
     })
 }
 
@@ -191,18 +207,19 @@ fn requests_end_with_the_compiler() {
     }
 
     fn end_with_it(stays_held: bool, kind: CompilerKind, options: TypeHostOptions, watch: &Watch) {
-        let (reached, wait) = channel();
+        let (tell, seen) = channel();
         let (release, held) = channel::<()>();
         let (held, victims) = (Mutex::new(held), watch.clone());
+        let reached = tell.clone();
         let read = move || {
-            let _ = reached.send(());
+            let _ = reached.send(Seen::Read);
             if held.lock().expect("no panic").recv().is_ok() {
                 victims.kill_all();
             }
         };
         let files = Told(files(), "/b.ts", read);
         let mut host = TypeHost::start(options, files).expect("it starts");
-        let under_way = answer_after(&host, &wait, release, |release| {
+        let under_way = answer_after(&host, (tell, &seen), release, |release| {
             if stays_held {
                 watch.kill_all();
             } else {
@@ -226,15 +243,16 @@ fn requests_end_with_the_compiler() {
 #[test]
 fn shutting_down_ends_requests_while_a_file_is_held() {
     for_each_kind(|kind, options, watch| {
-        let (reached, wait) = channel();
+        let (tell, seen) = channel();
         let (release, held) = channel::<()>();
         let held = Mutex::new(held);
+        let reached = tell.clone();
         let read = move || {
-            let _ = reached.send(());
+            let _ = reached.send(Seen::Read);
             let _ = held.lock().expect("no panic").recv();
         };
         let host = TypeHost::start(options, Told(files(), "/b.ts", read)).expect("it starts");
-        let answer = answer_after(&host, &wait, release, |_| host.shutdown());
+        let answer = answer_after(&host, (tell, &seen), release, |_| host.shutdown());
         assert_eq!(watch.left(), 0, "{kind:?}");
         assert_eq!(answer, Some(Err(TypeHostError::Stopped)), "{kind:?}");
     });
@@ -244,17 +262,21 @@ fn shutting_down_ends_requests_while_a_file_is_held() {
 fn hosts_run_side_by_side_and_share_nothing() {
     let compiler = compiler(CompilerKind::Classic);
     // Each is held at its file until the other has come as far.
-    let together = Arc::new(std::sync::Barrier::new(2));
+    let ((to_one, one), (to_two, two)) = (channel(), channel());
+    let together = Arc::new(AtomicUsize::new(0));
     let answers: Vec<_> = thread::scope(|scope| {
-        let hosts = ["'one'", "'two'"].map(|value| {
-            let (compiler, together) = (compiler.clone(), Arc::clone(&together));
+        let hosts = [("'one'", to_two, one), ("'two'", to_one, two)].map(|(value, tell, wait)| {
+            let compiler = compiler.clone();
+            let together = Arc::clone(&together);
             scope.spawn(move || {
                 let text = format!("export const a = {value}\n");
                 let files = Overlay::new(ROOT, [("a.ts", &text)]);
-                let met = AtomicBool::new(false);
+                let (met, wait) = (AtomicBool::new(false), Mutex::new(wait));
                 let read = move || {
                     if !met.swap(true, Ordering::SeqCst) {
-                        together.wait();
+                        let _ = tell.send(());
+                        let other = wait.lock().expect("no panic").recv_timeout(FOR_EVER);
+                        together.fetch_add(usize::from(other.is_ok()), Ordering::SeqCst);
                     }
                 };
                 let host = TypeHost::start(options(ROOT, compiler), Told(files, "/a.ts", read));
@@ -265,6 +287,11 @@ fn hosts_run_side_by_side_and_share_nothing() {
         let hosts = hosts.map(|host| host.join().expect("no panic"));
         hosts.into_iter().collect()
     });
+    assert_eq!(
+        together.load(Ordering::SeqCst),
+        2,
+        "each waited for the other"
+    );
     assert_eq!(answers, [text("\"one\""), text("\"two\"")]);
 }
 
