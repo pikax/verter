@@ -5,16 +5,24 @@
 
 use crate::common::Span;
 
+#[cfg(test)]
+thread_local! {
+    /// How many bytes were looked at for the end of a reference.
+    static BYTES_SEARCHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Decode a single HTML entity at the start of `s` (which must begin with `&`).
 /// Returns the decoded char and the byte length consumed (including `&` and `;`).
 fn decode_html_entity(s: &str) -> Option<(char, usize)> {
     if !s.starts_with('&') {
         return None;
     }
-    let semi = s[1..].find(';')?;
-    if semi > 32 {
-        return None;
-    }
+    // The names are short: a `;` further away belongs to something else.
+    let semi = s.bytes().skip(1).take(33).position(|byte| {
+        #[cfg(test)]
+        BYTES_SEARCHED.with(|searched| searched.set(searched.get() + 1));
+        byte == b';'
+    })?;
     let entity = &s[1..semi + 1];
     let ch = match entity {
         // XML predefined entities
@@ -329,7 +337,7 @@ impl DecodedSource {
 
 #[cfg(test)]
 mod tests {
-    use super::{DecodedSource, Span};
+    use super::{DecodedSource, Span, BYTES_SEARCHED};
 
     #[test]
     fn a_decoded_source_leads_back_to_what_is_written() {
@@ -400,6 +408,30 @@ mod tests {
         assert_eq!(decoded.text(), "&lt; >");
         for (source, end) in [("a && b & c", 10), ("a&b;", 4), (source, 0)] {
             assert!(DecodedSource::new(source, [Span::new(0, end)]).is_none());
+        }
+    }
+
+    /// An `&` that begins no reference must not be compared with all that
+    /// follows it.
+    #[test]
+    fn the_search_for_references_grows_with_the_text() {
+        let searched = |count: usize| {
+            let source = "a && b ".repeat(count);
+            BYTES_SEARCHED.set(0);
+            let whole = Span::new(0, source.len() as u32);
+            assert!(DecodedSource::new(&source, [whole]).is_none());
+            BYTES_SEARCHED.get()
+        };
+        let (small, middle, large) = (searched(100), searched(200), searched(300));
+        assert!(small > 0);
+        assert_eq!(middle - small, large - middle);
+
+        // The longest text that is searched, and one byte more.
+        for (zeros, found) in [(29, true), (30, false)] {
+            let source = format!("&#{}98;", "0".repeat(zeros));
+            let whole = Span::new(0, source.len() as u32);
+            let decoded = DecodedSource::new(&source, [whole]);
+            assert_eq!(decoded.is_some(), found, "{source}");
         }
     }
 }
