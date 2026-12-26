@@ -94,6 +94,9 @@ pub(crate) enum ExecutionInputDemand {
     Vue {
         macros: VueMacroCodegenDemand,
         axis: SharedDependencyAxis,
+        /// How the compiled module names its carrier, where that is not the
+        /// canonical id.
+        module_id: Option<String>,
     },
     /// The Svelte carrier.
     Svelte {
@@ -235,7 +238,11 @@ pub(crate) async fn prepare_execution_inputs_pollable<'h>(
 ) -> Result<PreparedExecutionInputs, CompileInputsFailure> {
     let snapshot = &captured.input;
     match demand {
-        ExecutionInputDemand::Vue { macros, axis } => {
+        ExecutionInputDemand::Vue {
+            macros,
+            axis,
+            module_id,
+        } => {
             let macro_output = host
                 .produce_vue_macro_codegen_pollable(&snapshot.canonical_id, macros, work)
                 .await
@@ -248,8 +255,15 @@ pub(crate) async fn prepare_execution_inputs_pollable<'h>(
                 work,
             )
             .await;
-            vue_execution_inputs_from_macro_output(host, snapshot, macro_output, axis, verdict)
-                .map(PreparedExecutionInputs::Vue)
+            vue_execution_inputs_from_macro_output(
+                host,
+                snapshot,
+                macro_output,
+                axis,
+                verdict,
+                module_id,
+            )
+            .map(PreparedExecutionInputs::Vue)
         }
         ExecutionInputDemand::Svelte {
             css_hash_override,
@@ -270,7 +284,11 @@ pub(crate) fn prepare_execution_inputs(
     demand: ExecutionInputDemand,
 ) -> Result<PreparedExecutionInputs, CompileInputsFailure> {
     match demand {
-        ExecutionInputDemand::Vue { macros, axis } => {
+        ExecutionInputDemand::Vue {
+            macros,
+            axis,
+            module_id,
+        } => {
             let macro_output = host
                 .produce_vue_macro_codegen(&captured_input.canonical_id, macros)
                 .map_err(CompileInputsFailure::Aborted)?;
@@ -286,6 +304,7 @@ pub(crate) fn prepare_execution_inputs(
                 macro_output,
                 axis,
                 verdict,
+                module_id,
             )
             .map(PreparedExecutionInputs::Vue)
         }
@@ -322,6 +341,7 @@ fn vue_execution_inputs_from_macro_output(
     macro_output: VueMacroCodegenOutput,
     axis: SharedDependencyAxis,
     verdict: super::vue_macro_dependency_diagnostics::MacroDependencyVerdict,
+    module_id: Option<String>,
 ) -> Result<VueHostExecutionInputs, CompileInputsFailure> {
     if axis == SharedDependencyAxis::Restate {
         let transitive_macro_type_deps: std::collections::BTreeSet<String> =
@@ -351,8 +371,9 @@ fn vue_execution_inputs_from_macro_output(
         runtime_inline_template_chunk: false,
         prepared_styles: snapshot.prepared_styles.clone(),
     };
+    let module_id = module_id.unwrap_or_else(|| snapshot.canonical_id.clone());
     let (style_specifiers, custom_specifiers) = crate::compile::vue_main_host_identifiers(
-        &snapshot.canonical_id,
+        &module_id,
         snapshot.meta.style_langs.len(),
         snapshot.meta.custom_types.len(),
         &snapshot.meta,
@@ -365,7 +386,7 @@ fn vue_execution_inputs_from_macro_output(
         // the compile transaction by the compiler-side entry.
         vue_macros: macro_output.compiler_input(),
         prepared_styles: snapshot.prepared_styles.clone(),
-        canonical_id: snapshot.canonical_id.clone(),
+        canonical_id: module_id,
         style_specifiers,
         custom_specifiers,
         project_identity: host.host_view_project_identity_for(&snapshot.canonical_id),

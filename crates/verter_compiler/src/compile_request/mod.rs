@@ -415,6 +415,9 @@ pub struct CompileRequest {
     /// The `ssrContext.modules` manifest key form for compiler-owned Vue
     /// Main assembly; `None` falls back to the canonical id.
     ssr_module_id: Option<String>,
+    /// How the compiled module names its own carrier; `None` falls back to
+    /// the canonical id.
+    module_id: Option<String>,
     /// Dev-server tooling flavour gating compiler-owned Vue Main
     /// `__file` and hot-accept trailer decoration.
     hmr_strategy: RuntimeHmrStrategy,
@@ -542,9 +545,24 @@ impl CompileRequest {
             is_production,
             force_js,
             ssr_module_id: None,
+            module_id: None,
             hmr_strategy: RuntimeHmrStrategy::default(),
             emit_ssr_module_registration: true,
         })
+    }
+
+    /// State how the compiled module names its own carrier: in the
+    /// specifiers of its style and custom-block imports, in `__file` and in
+    /// the SSR registration. For a host whose canonical ids are not the
+    /// paths its caller knows.
+    pub fn with_module_id(mut self, module_id: String) -> Self {
+        self.module_id = Some(module_id);
+        self
+    }
+
+    /// How the compiled module names its own carrier, if the caller stated it.
+    pub fn module_id(&self) -> Option<&str> {
+        self.module_id.as_deref()
     }
 
     /// State the host Main-assembly decoration axes: the SSR-manifest key

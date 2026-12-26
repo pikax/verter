@@ -31,6 +31,7 @@ use super::compile_request_build::{
 };
 use super::native_host_binding::BoundNativeHostRequest;
 use super::virtual_file_pipeline::{publish_runtime_nodes, RuntimeNodePublication};
+use crate::id::render_ids;
 use crate::types::*;
 use crate::VerterHost;
 use verter_compiler::framework_common::RuntimeDiagnosticSeverity;
@@ -293,6 +294,7 @@ impl VerterHost {
                     VueMacroCodegenDemand::RuntimeBindingNames
                 },
                 axis: SharedDependencyAxis::LeaveUntouched,
+                module_id: request.module_id().map(str::to_owned),
             },
             // The Svelte `cssHash` scope-class override is a host-resolved
             // EXECUTION input with no canonical-request field, so this route
@@ -324,6 +326,11 @@ impl VerterHost {
             }
         };
 
+        // What the main module imports its styles and custom blocks by. A
+        // Svelte module imports neither.
+        let importer = request
+            .vue()
+            .map(|_| request.module_id().unwrap_or(&canonical).to_owned());
         let products =
             match execute_supplied_host_request(binding, artifact, request, snapshot, inputs) {
                 Ok(products) => products,
@@ -408,6 +415,14 @@ impl VerterHost {
                         nodes: nodes
                             .into_iter()
                             .map(|(node, file)| CompiledVirtualNode {
+                                specifier: importer.as_deref().and_then(|importer| {
+                                    matches!(
+                                        node,
+                                        VirtualNodeKind::Style { .. }
+                                            | VirtualNodeKind::Custom { .. }
+                                    )
+                                    .then(|| render_ids(importer, &node, &snapshot.meta).0)
+                                }),
                                 node,
                                 code: file.code,
                                 source_map: file.source_map,

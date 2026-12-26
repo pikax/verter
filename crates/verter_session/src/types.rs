@@ -3064,6 +3064,9 @@ pub struct CompiledVirtualNode {
     pub lang: Option<String>,
     /// Block-specific metadata (scope id, block type, index).
     pub meta: VirtualMeta,
+    /// What the assembled main module imports this node by, for a node it
+    /// imports: a style or a custom block of a Vue carrier.
+    pub specifier: Option<String>,
 }
 
 /// One row of a [`CompileRequestResponse`]'s product list, one-to-one

@@ -3314,6 +3314,7 @@ impl VerterHost {
                 macros: VueMacroCodegenDemand::for_compile_target(profile.target)
                     .unwrap_or(VueMacroCodegenDemand::RuntimeBindingNames),
                 axis: SharedDependencyAxis::Restate,
+                module_id: None,
             },
             BoundNativeHostRequest::Svelte(_) => ExecutionInputDemand::Svelte {
                 css_hash_override: profile.svelte_css_hash_override.clone(),

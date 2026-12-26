@@ -1535,6 +1535,58 @@ fn the_route_registers_the_stated_ssr_manifest_key() {
     );
 }
 
+/// A caller whose paths are not the host's canonical ids states what the
+/// module calls its own carrier, and learns what each style is imported by.
+#[test]
+fn the_module_names_its_carrier_as_the_request_states() {
+    const SOURCE: &str = "<script setup>\nconst a = 1\n</script>\n<template>{{ a }}</template>\n<style>.a { color: red }</style>\n<i18n>{}</i18n>\n";
+    let host = new_host();
+    upsert(&host, "/src/App.vue", SOURCE);
+
+    let compiled = |module_id: Option<&str>| {
+        let mut request = vue_request(vec![runtime_client(false)]).with_host_assembly_axes(
+            None,
+            RuntimeHmrStrategy::Vite,
+            true,
+        );
+        if let Some(module_id) = module_id {
+            request = request.with_module_id(module_id.to_string());
+        }
+        let response = host
+            .compile_request("/src/App.vue", request)
+            .expect("the request executes");
+        let nodes = runtime_nodes(&response);
+        let main = nodes
+            .iter()
+            .find(|n| n.node == VirtualNodeKind::Main)
+            .expect("the runtime row publishes its main module");
+        assert_eq!(main.specifier, None);
+        let specifiers: Vec<String> = nodes.iter().filter_map(|n| n.specifier.clone()).collect();
+        (main.code.to_string(), specifiers)
+    };
+
+    for (stated, name) in [(Some("lib/App.vue"), "lib/App.vue"), (None, "/src/App.vue")] {
+        let (main, specifiers) = compiled(stated);
+        assert_eq!(
+            specifiers,
+            [
+                format!("{name}?vue&type=style&index=0&lang.css"),
+                format!("{name}?vue&type=i18n&index=0"),
+            ]
+        );
+        for specifier in &specifiers {
+            assert!(main.contains(&format!("\"{specifier}\"")), "{main}");
+        }
+        assert!(
+            main.contains(&format!("_sfc_main.__file = \"{name}\"")),
+            "{main}"
+        );
+        if stated.is_some() {
+            assert!(!main.contains("/src/App.vue"), "{main}");
+        }
+    }
+}
+
 /// The wire-level `styleProcessing` axis executes the stated cascade: the
 /// complete cascade stays fail-closed on a scoped non-CSS dialect, while
 /// `AuthoredOnly` defers the post-preprocessor stages and preserves the
