@@ -1,6 +1,7 @@
 //! One component loaded into the engine every Verter product runs on.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -242,6 +243,9 @@ impl ProjectFiles {
                 root: root.to_owned(),
                 workspace: self.workspace_of(root, vec![configured]),
                 project,
+                resolved: RefCell::default(),
+                #[cfg(test)]
+                lookups: std::cell::Cell::default(),
             })
         };
         Program {
@@ -336,11 +340,31 @@ pub(crate) struct Scope {
     pub(crate) workspace: MemoryWorkspace,
     /// The project the program is.
     pub(crate) project: ProjectOwnership,
+    /// What each import led to, by the importer's directory and the specifier.
+    /// The answer depends on nothing else: the files and the project stay as
+    /// they are, and all files of a directory look in the same places.
+    resolved: RefCell<HashMap<(String, String), Option<String>>>,
+    /// How many imports were looked up.
+    #[cfg(test)]
+    pub(crate) lookups: std::cell::Cell<usize>,
 }
 
 impl Scope {
     /// The canonical id of the file the import `specifier` of `importer` names.
     pub(crate) fn resolve(&self, importer: &str, specifier: &str) -> Option<String> {
+        let directory = parent(importer).unwrap_or("/").to_owned();
+        let asked = (directory, specifier.to_owned());
+        if let Some(found) = self.resolved.borrow().get(&asked) {
+            return found.clone();
+        }
+        let found = self.look_up(importer, specifier);
+        self.resolved.borrow_mut().insert(asked, found.clone());
+        found
+    }
+
+    fn look_up(&self, importer: &str, specifier: &str) -> Option<String> {
+        #[cfg(test)]
+        self.lookups.set(self.lookups.get() + 1);
         let context = ResolutionContext {
             phase: ResolvePhase::ProviderGraph,
             kind: ResolveRequestKind::TypeImport,

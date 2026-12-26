@@ -587,4 +587,23 @@ mod tests {
         let program = group.program(&files.expect("files for the inputs"));
         assert_eq!(program.scopes(), 1);
     }
+
+    /// Nearly every component of a directory imports the same few modules, and
+    /// a lookup costs more than the rest of the work for an import.
+    #[test]
+    fn a_module_is_looked_up_once_for_all_the_files_of_a_directory() {
+        let import = "<script>import './near'</script>";
+        let paths = ["/w/A.vue", "/w/B.vue", "/w/deep/C.vue"];
+        let mut inputs = paths.map(|path| ComponentInput::new(path, import)).to_vec();
+        inputs.push(ComponentInput::new("/w/near.ts", ""));
+        inputs.push(ComponentInput::new("/w/deep/near.ts", ""));
+        let (files, groups) = by_configuration(&inputs, Files).expect("the inputs are read");
+        let program = groups[0].program(&files.expect("files for the inputs"));
+        let scope = program.scope(paths[0]);
+        let found = paths.map(|path| scope.resolve(path, "./near"));
+        let found = found.each_ref().map(Option::as_deref);
+        let near = "/w/near.ts";
+        assert_eq!(found, [Some(near), Some(near), Some("/w/deep/near.ts")]);
+        assert_eq!(scope.lookups.get(), 2, "one for each directory");
+    }
 }
