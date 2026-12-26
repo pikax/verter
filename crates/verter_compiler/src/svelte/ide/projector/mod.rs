@@ -809,19 +809,28 @@ impl<M: verter_audit::observe::ObserveExec> TemplateProjector<'_, '_, M> {
                 .self_props_type
                 .clone()
                 .unwrap_or_else(|| "Record<string, unknown>".to_string());
-            let (props, contract) = match self.dialect {
+            // What it is made of is the component's, but its props are those
+            // the annotation declares.
+            let (props, [before, after]) = match self.dialect {
                 SvelteIdeDialect::TypeScript => (
                     format!("\ntype __VerterSelfProps = {props_ty};\n"),
-                    "declare const __verter_self: abstract new (...args: never[]) => \
-                     { $props: __VerterSelfProps };\n",
+                    [
+                        "declare const __verter_self: abstract new (...args: never[]) => { ",
+                        " };\n",
+                    ],
                 ),
                 SvelteIdeDialect::JavaScript => (
                     format!("\n/** @typedef {{{props_ty}}} __VerterSelfProps */\n"),
-                    "const __verter_self = /** @type {{ new (...args: any[]): { $props: __VerterSelfProps } }} */ (/** @type {any} */ (class {}));\n",
+                    [
+                        "const __verter_self = /** @type {{ new (...args: any[]): { ",
+                        " } }} */ (/** @type {any} */ (class {}));\n",
+                    ],
                 ),
             };
             header.push_for(&props, self.self_props);
-            header.push_for(contract, self.component);
+            header.push_for(before, self.component);
+            header.push_for("$props: __VerterSelfProps", self.self_props);
+            header.push_for(after, self.component);
         }
         header.push_for(
             "\n;function __verter_render() {\nreturn (<>\n",

@@ -557,6 +557,8 @@ fn a_synthesized_declaration_says_what_it_stands_for() {
             ConstructKind::Props,
             "{ depth: number }",
         ),
+        // Of the component's own instance, as `<svelte:self>` makes one.
+        ("$props: __Ver", ConstructKind::Props, "{ depth: number }"),
         ("title={", ConstructKind::TemplateExpression, "title"),
         ("__verter_self", ConstructKind::Component, source),
         ("__VerterPublicComponent", ConstructKind::Component, source),
