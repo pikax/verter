@@ -173,7 +173,8 @@ async fn server_targets(
     places
 }
 
-async fn assert_same_targets(files: Fixture, path: &str, spots: &[&str]) {
+/// `nowhere` are the spots neither side finds anything for.
+async fn assert_same_targets(files: Fixture, path: &str, spots: &[&str], nowhere: &[&str]) {
     let source = files.iter().find(|(name, ..)| *name == path).unwrap().2;
     let (_temp, service, drain_handle, _provider, workspace_id) =
         make_definition_test_server(files).await;
@@ -199,21 +200,22 @@ async fn assert_same_targets(files: Fixture, path: &str, spots: &[&str]) {
     drain_handle.abort();
     assert_eq!(library, served);
     // Nothing found on either side would compare equal as well.
-    let found = library.iter().filter(|(_, places)| !places.is_empty());
-    assert!(found.count() + 2 >= spots.len(), "{library:?}");
+    let empty = library.iter().filter(|(_, places)| places.is_empty());
+    let empty: Vec<_> = empty.map(|(spot, _)| *spot).collect();
+    assert_eq!(empty, nowhere, "{library:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_vue_position_leads_to_the_same_places_as_in_the_library() {
-    assert_same_targets(VUE, "src/App.vue", VUE_SPOTS).await;
+    assert_same_targets(VUE, "src/App.vue", VUE_SPOTS, &["|unknown", "v-|show"]).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_member_of_an_imported_type_leads_to_the_same_places_as_in_the_library() {
-    assert_same_targets(IMPORTED, "src/List.vue", IMPORTED_SPOTS).await;
+    assert_same_targets(IMPORTED, "src/List.vue", IMPORTED_SPOTS, &["|unknown"]).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_svelte_position_leads_to_the_same_places_as_in_the_library() {
-    assert_same_targets(SVELTE, "src/App.svelte", SVELTE_SPOTS).await;
+    assert_same_targets(SVELTE, "src/App.svelte", SVELTE_SPOTS, &[]).await;
 }
