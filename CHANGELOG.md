@@ -14,6 +14,26 @@ For programs that embed Verter (`verter_embed`), covered by the
 - Return every place as one type that tells original from generated text
 - Pick the places of an answer that a program may edit, and say why others may not
 
+For Vue builds with `@verter/unplugin`, described in
+[Building](docs/building.md):
+
+- Write a declaration file for each Vue component of a library build (`declarations`), so a host type-checks with plain TypeScript
+- Run Verter's checker in the build (`typeCheck`), which then fails at the error's place in the `.vue` file
+- Set Vue's feature flags under Vite unless the project sets them
+
+### Changed
+
+- Compile errors, missing preprocessors and external sources that cannot be read fail the build, naming the construct and its position
+- Custom elements and custom delimiters are refused instead of ignored
+
+### Bug Fixes
+
+- Keep destructured props reactive, with their defaults, aliases and rest object; uses Vue does not support are errors
+- Keep the `get` and `set` of `defineModel`, and compile a typed `defineOptions` to valid JavaScript
+- Report a second call of a single-use macro, and a script that does not parse, at its position
+- Import component styles once when the bundler owns them
+- Name the missing platform package when `verter-tsc` finds no binary, instead of starting itself without end
+
 ## [0.0.1-beta.7] - 2026-10-19
 
 ### Bug Fixes
