@@ -325,6 +325,12 @@ impl NativeFs {
         std::fs::read_link(path)
     }
 
+    /// What the file system says of the entry at `path` now. A link is
+    /// described itself, not what it leads to.
+    pub fn symlink_metadata(&self, path: &std::path::Path) -> std::io::Result<std::fs::Metadata> {
+        std::fs::symlink_metadata(path)
+    }
+
     // ── Directory listing ──
 
     /// List entries in a directory.

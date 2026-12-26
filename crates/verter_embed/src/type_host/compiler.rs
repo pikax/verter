@@ -239,7 +239,7 @@ struct Stamp {
 
 impl Stamp {
     fn of(path: &Path) -> io::Result<Self> {
-        let file = std::fs::symlink_metadata(path)?;
+        let file = NativeFs::new().symlink_metadata(path)?;
         #[cfg(unix)]
         let number = {
             use std::os::unix::fs::MetadataExt;
