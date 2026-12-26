@@ -178,7 +178,11 @@ describe("a component package whose entry is below the root of its sources", () 
       join(nested, "vite.config.ts"),
       read(componentPackage, "vite.config.ts")
         .replace("src/index.ts", "src/ui/index.ts")
-        .replace("declarations: true", 'declarations: { tsconfig: "tsconfig.build.json" }'),
+        // Without the type check of the fixture: the declarations do not depend on it.
+        .replace(
+          "declarations: true, typeCheck: true",
+          'declarations: { tsconfig: "tsconfig.build.json" }',
+        ),
     );
     symlinkSync(join(componentPackage, "node_modules"), join(nested, "node_modules"), "junction");
     // pnpm would install the copy first, and its workspace is out of reach there.
