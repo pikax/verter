@@ -844,7 +844,7 @@ jobs:
         # packages, the release build matrix, and the derived publish set. Run
         # by explicit path for the same reason as the steps above — this job
         # does not run `pnpm -r run test`, so an unreferenced spec never runs.
-        run: pnpm vitest run packages/binary-launcher packages/verter-lsp packages/verter-mcp
+        run: pnpm vitest run packages/binary-launcher packages/verter-lsp packages/verter-mcp packages/verter-tsc
       - name: Test report
         if: always()
         uses: dorny/test-reporter@v3
