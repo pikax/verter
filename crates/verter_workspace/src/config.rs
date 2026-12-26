@@ -1033,6 +1033,13 @@ pub fn prefers_declarations_to_aliased_code(ws: &dyn WorkspaceRead, tsconfig_pat
     }
 }
 
+/// Whether a program of the configuration names a linked file by the link and
+/// not by where it is stored. Inherited as [`load_type_packages`] is.
+pub(crate) fn preserves_symlinks(ws: &dyn WorkspaceRead, tsconfig_path: &str) -> bool {
+    effective_option(ws, tsconfig_path, "preserveSymlinks")
+        .is_some_and(|(_, value)| value.as_bool() == Some(true))
+}
+
 /// The directories `compilerOptions.typeRoots` names, each relative to the
 /// configuration that sets it, or `None` when no `typeRoots` is in effect.
 /// Inherited as [`load_type_packages`] is.

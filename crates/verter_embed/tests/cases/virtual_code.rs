@@ -236,15 +236,16 @@ struct Store(Files);
 
 impl Store {
     fn new() -> Self {
-        Self::configured("{}")
+        Self::configured("{}", "{}")
     }
 
-    /// With the configuration `config` for the project.
-    fn configured(config: &str) -> Self {
+    /// With the configuration `config` for the project, which may extend `base`.
+    fn configured(config: &str, base: &str) -> Self {
         Self(Files::new([
             ("/app/Row.vue", "<script setup lang=\"ts\">import type { Size } from 'sizes'\ndefineProps<{ size: Size }>()</script>"),
             ("/app/util.ts", "export * from 'sizes'\n"),
             ("/app/tsconfig.json", config),
+            ("/app/base.json", base),
             ("/store/sizes@1/node_modules/sizes/package.json", r#"{ "name": "sizes", "types": "./index.d.ts" }"#),
             ("/store/sizes@1/node_modules/sizes/index.d.ts", "import { Unit } from 'units'\nexport type Size = [number, Unit]\n"),
             ("/store/sizes@1/node_modules/units/package.json", r#"{ "name": "units", "types": "./index.d.ts" }"#),
@@ -336,21 +337,38 @@ fn a_project_holds_every_file_its_imports_reach_under_the_name_they_find() {
 }
 
 /// A linked package has its own dependencies beside its stored copy, also when
-/// `paths` name the file in it with its extension.
+/// `paths` name the file in it with its extension. Only where the project keeps
+/// the names of links does such a file keep the name `paths` give it.
 #[test]
 fn a_file_that_paths_name_in_a_linked_package_is_taken_from_where_it_is_stored() {
     let main = ComponentInput::new("/app/main.ts", "import 'sizes'\n");
-    for target in ["index", "index.d.ts"] {
-        let paths = format!(r#"{{ "sizes": ["./node_modules/sizes/{target}"] }}"#);
-        let config = format!(r#"{{ "compilerOptions": {{ "paths": {paths} }} }}"#);
-        let project = virtual_project(&[main], Store::configured(&config)).expect("a project");
-        assert_lines(
-            &imports(&project),
-            "
+    let stored = "
         /app/main.ts sizes -> /store/sizes@1/node_modules/sizes/index.d.ts (package)
         /store/sizes@1/node_modules/sizes/index.d.ts units -> /store/sizes@1/node_modules/units/index.d.ts (package)
-        ",
+        ";
+    let linked = "
+        /app/main.ts sizes -> /app/node_modules/sizes/index.d.ts (package)
+        /app/node_modules/sizes/index.d.ts units -> -
+        ";
+    let on = r#""preserveSymlinks": true, "#;
+    let off = r#""preserveSymlinks": false, "#;
+    for (target, inherited, own, expected) in [
+        ("index", "", "", stored),
+        ("index.d.ts", "", "", stored),
+        ("index.d.ts", "", off, stored),
+        ("index.d.ts", "", on, linked),
+        ("index.d.ts", on, "", linked),
+        ("index.d.ts", on, off, stored),
+    ] {
+        let paths = format!(r#"{{ "sizes": ["./node_modules/sizes/{target}"] }}"#);
+        let config = format!(
+            r#"{{ "extends": "./base.json", "compilerOptions": {{ {own}"paths": {paths} }} }}"#
         );
+        let base = format!(r#"{{ "compilerOptions": {{ {inherited}"strict": true }} }}"#);
+        let project =
+            virtual_project(&[main], Store::configured(&config, &base)).expect("a project");
+        println!("{target}, inherited: {inherited}, own: {own}");
+        assert_lines(&imports(&project), expected);
     }
 }
 

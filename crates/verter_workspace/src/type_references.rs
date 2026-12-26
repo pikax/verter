@@ -19,7 +19,7 @@ use verter_session_query::resolution::{
     IdeProjectConfig,
 };
 
-use crate::config::load_type_roots;
+use crate::config::{load_type_roots, preserves_symlinks};
 use crate::package_index::declarations_package;
 use crate::traits::WorkspaceRead;
 
@@ -137,7 +137,7 @@ pub fn installed_declarations(
 /// declarations beside such a file take its place, as they do where the
 /// extension comes from the import. Such a file of an installed package is named
 /// by where it is stored, since the package's own imports are looked up from
-/// there. For a path, `paths` name nothing.
+/// there, unless `preserveSymlinks` is on. For a path, `paths` name nothing.
 pub fn path_targets<'a>(
     ws: &'a dyn WorkspaceRead,
     project: &'a IdeProjectConfig,
@@ -158,7 +158,11 @@ pub fn path_targets<'a>(
     let found = found.filter(move |found| seen.insert(found.clone()));
     found.map(move |(path, is_answer)| {
         let is_installed = path.split('/').any(|name| name == "node_modules");
-        let stored = (is_answer && is_installed).then(|| ws.realpath(&path));
+        let config = project.tsconfig_path.as_deref();
+        let follows_links = is_answer
+            && is_installed
+            && !config.is_some_and(|config| preserves_symlinks(ws, config));
+        let stored = follows_links.then(|| ws.realpath(&path));
         let path = stored.flatten().unwrap_or_else(|| path.to_string());
         (path, is_answer)
     })
