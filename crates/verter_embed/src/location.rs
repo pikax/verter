@@ -41,8 +41,9 @@ pub struct OriginalLocation {
     /// replacing it changes that name and nothing else.
     ///
     /// `false` where the name is spelled differently (`item-id` for `itemId`),
-    /// where it names two things at once (`:count`, `{ title }`), and where the
-    /// range is that of a larger construct, such as a `defineModel` call.
+    /// where it names two things at once (`:count`, `{ title }`,
+    /// `constructor(readonly title)`), where the range is that of a larger
+    /// construct, such as a `defineModel` call, and where it is empty.
     pub exact: bool,
 }
 
@@ -66,7 +67,8 @@ impl Location {
         Self::Original(OriginalLocation {
             path: path.to_owned(),
             range,
-            exact,
+            // A position holds no name.
+            exact: exact && !range.is_empty(),
         })
     }
 

@@ -235,6 +235,32 @@ fn svelte_uses_are_exact_when_they_are_the_name_alone() {
     );
 }
 
+/// A cursor leads to its place, where a replacement would insert text and
+/// leave the name as it is.
+#[test]
+fn a_position_is_no_edit_target() {
+    let document = virtual_document(&ComponentInput::new("src/Panel.vue", PANEL));
+    let document = document.expect("a document");
+    let written = PANEL.find("count = ref").expect("a declaration");
+    let whole = ByteRange::new(written, written + "count".len());
+    let copies = document.to_generated(whole);
+    let copy = copies.first().expect("the script is copied").range;
+    let inside = ByteRange::new(copy.start + 2, copy.start + 2);
+    for location in [
+        document.to_original(inside),
+        document.to_declaration(inside),
+    ] {
+        let found = original(location.clone());
+        assert_eq!(found.range, ByteRange::new(written + 2, written + 2));
+        let sorted = edit_targets(&location);
+        assert_eq!(sorted.targets, []);
+        assert_eq!(sorted.refused[0].reason, NotEditable::Inexact);
+    }
+    // The name itself is one.
+    let name = document.to_original(copy);
+    assert_eq!(edit_targets(&name).targets[0].range, whole);
+}
+
 #[test]
 fn what_is_generated_or_not_exact_is_no_edit_target() {
     let analysis = panel(files());

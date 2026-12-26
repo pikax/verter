@@ -181,6 +181,7 @@ const SPOTS: &[(QueryKind, &str, &str)] = {
         (Definition, "App.vue", "count = |ref"),
         // Plain modules.
         (Definition, "models.ts", "this.|name"),
+        (Definition, "models.ts", "return |to"),
         (Type, "models.ts", "this.|name"),
         (Type, "deep/far.ts", "|deep"),
         // Nothing is there.
@@ -215,7 +216,8 @@ const EXPECTED: &str = r#"
         Definition answer = |far -> far.ts:1 far in far = { deep: true }
         Type answer = |far -> { deep: boolean; }
         Definition count = |ref -> installed reactivity.d.ts; installed reactivity.d.ts
-        Definition this.|name -> models.ts:3 name in readonly name: string
+        Definition this.|name -> models.ts:3 name (not exact) in readonly name: string
+        Definition return |to -> models.ts:4 to in to: string
         Type this.|name -> string
         Type |deep -> boolean
         Definition |<p -> 

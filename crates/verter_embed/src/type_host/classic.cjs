@@ -347,6 +347,8 @@ function isOwnName(declaration, name) {
   if (ts.isShorthandPropertyAssignment(declaration) || ts.isExportAssignment(declaration)) {
     return false;
   }
+  // `constructor(readonly title)` declares a parameter and a property.
+  if (ts.isParameterPropertyDeclaration(declaration, declaration.parent)) return false;
   if (ts.isImportSpecifier(declaration) || ts.isExportSpecifier(declaration)) {
     return declaration.propertyName !== undefined;
   }

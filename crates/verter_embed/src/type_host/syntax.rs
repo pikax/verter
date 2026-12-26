@@ -24,7 +24,10 @@ mod kind {
     pub(super) const PRIVATE_IDENTIFIER: u32 = 80;
     pub(super) const SUPER: u32 = 107;
     pub(super) const THIS: u32 = 109;
+    /// `private`, `protected`, `public`, `readonly` and `override`.
+    pub(super) const PROPERTY_MODIFIERS: &[u32] = &[122, 123, 124, 148, 164];
     pub(super) const COMPUTED_NAME: u32 = 169;
+    pub(super) const PARAMETER: u32 = 171;
     pub(super) const METHOD: u32 = 176;
     pub(super) const GET_ACCESSOR: u32 = 179;
     pub(super) const SET_ACCESSOR: u32 = 180;
@@ -250,6 +253,12 @@ impl Tree {
                 kind::IMPORT_SPECIFIER | kind::EXPORT_SPECIFIER => {
                     self.table.children(node).nth(1).is_some()
                 }
+                // `constructor(readonly title)` declares a property as well.
+                kind::PARAMETER => !self
+                    .table
+                    .children(node)
+                    .filter(|part| self.table.is_list(*part))
+                    .any(|modifiers| self.child_of(modifiers, kind::PROPERTY_MODIFIERS).is_some()),
                 kind::SHORTHAND_PROPERTY | kind::EXPORT_ASSIGNMENT => false,
                 _ => true,
             }
