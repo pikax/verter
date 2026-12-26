@@ -19,10 +19,11 @@ use std::rc::Rc;
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    AssignmentTargetPropertyIdentifier, BindingIdentifier, BindingPattern, CallExpression, Class,
-    ClassType, Expression, FormalParameters, Function, FunctionType, IdentifierReference,
-    NewExpression, SimpleAssignmentTarget, Statement, TSTypeAnnotation, TSTypeName,
-    TaggedTemplateExpression, VariableDeclaration, VariableDeclarationKind,
+    AssignmentTargetPropertyIdentifier, BindingIdentifier, BindingPattern, BindingProperty,
+    CallExpression, Class, ClassType, Expression, FormalParameters, Function, FunctionType,
+    IdentifierReference, NewExpression, ObjectProperty, SimpleAssignmentTarget, Statement,
+    TSTypeAnnotation, TSTypeName, TaggedTemplateExpression, VariableDeclaration,
+    VariableDeclarationKind,
 };
 use oxc_ast_visit::{walk, Visit};
 use oxc_span::{GetSpan, SourceType};
@@ -69,6 +70,8 @@ pub enum RawTemplateDeclarationKind {
 pub struct RawTemplateDeclaration {
     pub kind: RawTemplateDeclarationKind,
     pub span: Span,
+    /// The span also names what the value is taken from, as in `{ item }`.
+    pub shorthand: bool,
 }
 
 /// One identifier reference of a template expression.
@@ -80,8 +83,33 @@ pub struct RawIdentifierReference {
     /// File-absolute span of the authored identifier.
     pub span: Span,
     pub access: RawIdentifierAccess,
+    /// The span also names what the value is given to, as in `:foo`,
+    /// `bind:value` and `{ foo }`.
+    pub shorthand: bool,
     /// `None` when no scope of the template declares the name.
     pub declaration: Option<RawTemplateDeclaration>,
+}
+
+/// What the markup does with an expression.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExpressionRole {
+    Read,
+    /// It is assigned, so an identifier standing alone is written
+    /// (`bind:value={name}`). In `form.name` the member is written and `form`
+    /// read.
+    Written,
+    /// An identifier that also names what it is given to (`{title}`).
+    NamesItsTarget,
+}
+
+/// A name some markup declares.
+#[derive(Debug)]
+pub(crate) struct DeclaredName {
+    pub(crate) name: String,
+    /// File-absolute.
+    pub(crate) span: Span,
+    /// See [`RawTemplateDeclaration::shorthand`].
+    pub(crate) shorthand: bool,
 }
 
 /// The names one element declares for the scopes below it.
@@ -89,22 +117,26 @@ pub struct RawIdentifierReference {
 pub(crate) struct TemplateScope {
     parent: Option<Rc<TemplateScope>>,
     kind: RawTemplateDeclarationKind,
-    names: Vec<(String, Span)>,
+    names: Vec<DeclaredName>,
 }
 
 impl TemplateScope {
     /// `parent` extended by the names `locals` cover; `parent` itself when
-    /// there are none.
+    /// there are none. `shorthands` are the starts of the names that are
+    /// written once for two things.
     fn extend(
         parent: Option<Rc<Self>>,
         kind: RawTemplateDeclarationKind,
         locals: &[Span],
+        shorthands: &FxHashSet<u32>,
         source: &str,
     ) -> Option<Rc<Self>> {
-        let names = locals
-            .iter()
-            .map(|span| (span.slice(source).to_string(), *span))
-            .collect();
+        let names = locals.iter().map(|span| DeclaredName {
+            name: span.slice(source).to_string(),
+            span: *span,
+            shorthand: shorthands.contains(&span.start),
+        });
+        let names = names.collect();
         Self::declaring(parent, kind, names)
     }
 
@@ -112,7 +144,7 @@ impl TemplateScope {
     pub(crate) fn declaring(
         parent: Option<Rc<Self>>,
         kind: RawTemplateDeclarationKind,
-        names: Vec<(String, Span)>,
+        names: Vec<DeclaredName>,
     ) -> Option<Rc<Self>> {
         if names.is_empty() {
             return parent;
@@ -129,10 +161,11 @@ impl TemplateScope {
         name: &str,
     ) -> Option<RawTemplateDeclaration> {
         while let Some(current) = scope {
-            if let Some((_, span)) = current.names.iter().find(|(local, _)| local == name) {
+            if let Some(declared) = current.names.iter().find(|local| local.name == name) {
                 return Some(RawTemplateDeclaration {
                     kind: current.kind,
-                    span: *span,
+                    span: declared.span,
+                    shorthand: declared.shorthand,
                 });
             }
             scope = current.parent.as_deref();
@@ -213,23 +246,22 @@ impl<'s> IdentifierInventory<'s> {
             if let Some(right) = &result.right {
                 self.value(right, 0, result.right_offset, outer.as_deref());
             }
+            // The aliases are parsed as an expression: a name standing at an
+            // alias span declares, everything else (a default, a computed
+            // key) refers.
+            let mut visitor = ReferenceVisitor::new(0, result.left_offset);
+            visitor.declared_at = v_for.parsed.locals.iter().map(|span| span.start).collect();
+            let walked = result.left.as_ref().map_or(Ok(()), |left| {
+                leased_span_walk(self.source, left.span(), || visitor.visit_expression(left))
+            });
             inner = TemplateScope::extend(
                 outer,
                 RawTemplateDeclarationKind::ForAlias,
                 &v_for.parsed.locals,
+                &visitor.shorthand_at,
                 self.source,
             );
-            if let Some(left) = &result.left {
-                // The aliases are parsed as an expression: a name standing at
-                // an alias span declares, everything else (a default, a
-                // computed key) refers.
-                let mut visitor = ReferenceVisitor::new(0, result.left_offset);
-                visitor.declared_at = v_for.parsed.locals.iter().map(|span| span.start).collect();
-                let walked = leased_span_walk(self.source, left.span(), || {
-                    visitor.visit_expression(left);
-                });
-                self.record(walked, visitor, inner.as_deref());
-            }
+            self.record(walked, visitor, inner.as_deref());
         }
 
         for prop in &parsed.props {
@@ -252,25 +284,32 @@ impl<'s> IdentifierInventory<'s> {
         if let Some(name) = &v_slot.dynamic_name {
             self.expression(name, inner.as_deref(), false);
         }
+        let read = v_slot
+            .parsed
+            .params()
+            .zip(element.v_slot.as_ref().and_then(|prop| prop.value_start))
+            .map(|(params, value_start)| {
+                // Parameter positions are file-absolute; the inside of a type
+                // annotation still counts from the parsed `(` wrapper.
+                let wrapper = v_slot.parsed.offset();
+                let annotations = value_start.checked_sub(wrapper).unwrap_or(value_start);
+                let mut visitor = ReferenceVisitor::new(0, annotations);
+                visitor.root_declares = false;
+                let walked = leased_span_walk(self.source, params.span, || {
+                    visitor.visit_formal_parameters(params);
+                });
+                (walked, visitor)
+            });
+        let none = FxHashSet::default();
         let children = TemplateScope::extend(
             inner,
             RawTemplateDeclarationKind::SlotParameter,
             &v_slot.parsed.locals,
+            read.as_ref()
+                .map_or(&none, |(_, visitor)| &visitor.shorthand_at),
             self.source,
         );
-        if let (Some(params), Some(value_start)) = (
-            v_slot.parsed.params(),
-            element.v_slot.as_ref().and_then(|prop| prop.value_start),
-        ) {
-            // Parameter positions are file-absolute; the inside of a type
-            // annotation still counts from the parsed `(` wrapper.
-            let wrapper = v_slot.parsed.offset();
-            let mut visitor =
-                ReferenceVisitor::new(0, value_start.checked_sub(wrapper).unwrap_or(value_start));
-            visitor.root_declares = false;
-            let walked = leased_span_walk(self.source, params.span, || {
-                visitor.visit_formal_parameters(params);
-            });
+        if let Some((walked, visitor)) = read {
             self.record(walked, visitor, children.as_deref());
         }
         children
@@ -298,6 +337,7 @@ impl<'s> IdentifierInventory<'s> {
                 name,
                 span,
                 access: RawIdentifierAccess::Read,
+                shorthand: true,
             });
         }
     }
@@ -345,15 +385,11 @@ impl<'s> IdentifierInventory<'s> {
     }
 
     /// Read the expression written at `span`.
-    ///
-    /// `writes_root`: the markup assigns the expression, so an identifier
-    /// standing alone is written (`bind:value={name}`). In `form.name` the
-    /// member is written and `form` read.
     pub(crate) fn expression_at(
         &mut self,
         span: Span,
         scope: Option<&TemplateScope>,
-        writes_root: bool,
+        role: ExpressionRole,
     ) {
         let written = span.slice(self.source);
         let text = written.trim();
@@ -368,8 +404,12 @@ impl<'s> IdentifierInventory<'s> {
             return;
         };
         let mut visitor = ReferenceVisitor::new(offset, offset);
-        if writes_root {
-            visitor.mark(&expression, RawIdentifierAccess::Write);
+        match role {
+            ExpressionRole::Read => {}
+            ExpressionRole::Written => visitor.mark(&expression, RawIdentifierAccess::Write),
+            ExpressionRole::NamesItsTarget => {
+                visitor.shorthand_at.insert(offset);
+            }
         }
         let region = oxc_span::Span::new(offset, offset + text.len() as u32);
         let walked = leased_span_walk(self.source, region, || {
@@ -380,7 +420,7 @@ impl<'s> IdentifierInventory<'s> {
 
     /// The names the binding patterns at `span` declare: one pattern, or a
     /// parameter list written without its parentheses.
-    pub(crate) fn names_of_patterns(&mut self, span: Span) -> Vec<(String, Span)> {
+    pub(crate) fn names_of_patterns(&mut self, span: Span) -> Vec<DeclaredName> {
         self.with_patterns(span, |_, params, offset| {
             let mut names = Vec::new();
             for param in &params.items {
@@ -409,7 +449,7 @@ impl<'s> IdentifierInventory<'s> {
 
     /// The names the declarators at `span` declare (`x = 1` of
     /// `{@const x = 1}`).
-    pub(crate) fn names_of_declarators(&mut self, span: Span) -> Vec<(String, Span)> {
+    pub(crate) fn names_of_declarators(&mut self, span: Span) -> Vec<DeclaredName> {
         self.with_declarators(span, |_, declaration, offset| {
             let mut names = Vec::new();
             for declarator in &declaration.declarations {
@@ -433,11 +473,12 @@ impl<'s> IdentifierInventory<'s> {
     }
 
     /// Record a name the markup spells outside every expression, as the
-    /// shorthand `{title}` and the action of `use:tooltip`.
+    /// shorthand `bind:value` and the action of `use:tooltip`.
     pub(crate) fn name_at(
         &mut self,
         span: Span,
         access: RawIdentifierAccess,
+        shorthand: bool,
         scope: Option<&TemplateScope>,
     ) {
         let name = span.slice(self.source);
@@ -449,6 +490,7 @@ impl<'s> IdentifierInventory<'s> {
             name: name.to_string(),
             span,
             access,
+            shorthand,
         });
     }
 
@@ -528,10 +570,17 @@ fn oxc_region(span: Span) -> oxc_span::Span {
 }
 
 /// Add every name `pattern` declares, `offset` making its span file-absolute.
-fn push_names(pattern: &BindingPattern<'_>, offset: u32, names: &mut Vec<(String, Span)>) {
+fn push_names(pattern: &BindingPattern<'_>, offset: u32, names: &mut Vec<DeclaredName>) {
+    // A shorthand property spells its key and the name in one place.
+    let mut shorthands = ReferenceVisitor::new(offset, offset);
+    shorthands.visit_binding_pattern(pattern);
     names.extend(pattern.get_binding_identifiers().into_iter().map(|name| {
         let span = Span::new(name.span.start + offset, name.span.end + offset);
-        (name.name.to_string(), span)
+        DeclaredName {
+            name: name.name.to_string(),
+            span,
+            shorthand: shorthands.shorthand_at.contains(&span.start),
+        }
     }));
 }
 
@@ -565,6 +614,9 @@ struct ReferenceVisitor {
     /// Identifiers that declare although the tree spells them as references,
     /// by file-absolute start.
     declared_at: FxHashSet<u32>,
+    /// The identifiers that are also the key of their property, by
+    /// file-absolute start.
+    shorthand_at: FxHashSet<u32>,
     /// Whether a binding outside every nested scope is an expression local.
     /// Slot parameters are declared by the template scope instead.
     root_declares: bool,
@@ -587,6 +639,7 @@ impl ReferenceVisitor {
             current: 0,
             accesses: FxHashMap::default(),
             declared_at: FxHashSet::default(),
+            shorthand_at: FxHashSet::default(),
             root_declares: true,
             in_var_pattern: false,
             in_type_name: false,
@@ -634,7 +687,10 @@ impl ReferenceVisitor {
         references: &mut Vec<RawIdentifierReference>,
     ) {
         let Self {
-            scopes, pending, ..
+            scopes,
+            pending,
+            shorthand_at,
+            ..
         } = self;
         references.extend(pending.into_iter().map(|reference| {
             let mut scope = Some(reference.scope);
@@ -644,6 +700,7 @@ impl ReferenceVisitor {
                     local = Some(RawTemplateDeclaration {
                         kind: RawTemplateDeclarationKind::ExpressionLocal,
                         span: *span,
+                        shorthand: shorthand_at.contains(&span.start),
                     });
                     break;
                 }
@@ -655,6 +712,7 @@ impl ReferenceVisitor {
                 name: reference.name,
                 span: reference.span,
                 access: reference.access,
+                shorthand: shorthand_at.contains(&reference.span.start),
             }
         }));
     }
@@ -672,6 +730,22 @@ impl<'a> Visit<'a> for ReferenceVisitor {
 
     fn leave_scope(&mut self) {
         self.current = self.scopes[self.current].parent.unwrap_or(0);
+    }
+
+    fn visit_object_property(&mut self, it: &ObjectProperty<'a>) {
+        if it.shorthand {
+            let key = self.absolute(it.key.span());
+            self.shorthand_at.insert(key.start);
+        }
+        walk::walk_object_property(self, it);
+    }
+
+    fn visit_binding_property(&mut self, it: &BindingProperty<'a>) {
+        if it.shorthand {
+            let key = self.absolute(it.key.span());
+            self.shorthand_at.insert(key.start);
+        }
+        walk::walk_binding_property(self, it);
     }
 
     fn visit_binding_identifier(&mut self, it: &BindingIdentifier<'a>) {
@@ -780,6 +854,8 @@ impl<'a> Visit<'a> for ReferenceVisitor {
     ) {
         self.accesses
             .insert(it.binding.span.start, RawIdentifierAccess::Write);
+        let name = self.absolute(it.binding.span);
+        self.shorthand_at.insert(name.start);
         walk::walk_assignment_target_property_identifier(self, it);
     }
 

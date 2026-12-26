@@ -167,6 +167,8 @@ pub struct TemplateIdentifierDeclaration {
     pub kind: TemplateDeclarationKind,
     /// Byte span in the component source.
     pub span: Span,
+    /// The span also names what the value is taken from, as in `{ item }`.
+    pub shorthand: bool,
 }
 
 /// One identifier reference of a template expression.
@@ -177,6 +179,9 @@ pub struct TemplateIdentifierReference {
     /// Byte span of the authored identifier in the component source.
     pub span: Span,
     pub access: TemplateIdentifierAccess,
+    /// The span also names what the value is given to, as in `:foo`,
+    /// `bind:value` and `{ foo }`.
+    pub shorthand: bool,
     /// `None` when no scope of the template declares the name: it belongs to
     /// the component instance, is a global, or does not resolve.
     pub declaration: Option<TemplateIdentifierDeclaration>,

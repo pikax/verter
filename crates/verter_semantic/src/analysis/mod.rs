@@ -67,6 +67,7 @@ pub mod runtime_survival_erasure;
 pub mod scope;
 pub mod script_shallow_index;
 pub mod selector_match;
+mod shorthand_names;
 pub mod style;
 mod style_syntax;
 pub mod template;

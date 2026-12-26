@@ -72,11 +72,17 @@ impl RawTemplateData {
             name: _,
             span,
             access: _,
+            shorthand: _,
             declaration,
         } in identifier_references
         {
             *span = map(*span);
-            if let Some(RawTemplateDeclaration { kind: _, span }) = declaration {
+            if let Some(RawTemplateDeclaration {
+                kind: _,
+                span,
+                shorthand: _,
+            }) = declaration
+            {
                 *span = map(*span);
             }
         }

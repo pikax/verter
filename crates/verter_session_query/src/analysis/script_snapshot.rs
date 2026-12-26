@@ -49,6 +49,12 @@ pub struct ScriptAnalysisSnapshot {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exported_bindings: Vec<ExportedBinding>,
 
+    /// Where a name stands for two things at once, as in the property `{ title }`
+    /// or `import { title }`, so that changing it changes both. In source order.
+    /// Populated when `AnalysisScope::SCRIPT_USAGES` is active.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shorthand_names: Vec<Span>,
+
     /// Vue macro calls detected in script setup.
     pub macros: Vec<AnalyzedMacro>,
 

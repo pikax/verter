@@ -2108,6 +2108,27 @@ fn script_usage_destructure_source() {
     assert_eq!(usages[0].usage_kind, ScriptUsageKind::Read);
 }
 
+/// A name that is a property or an export as well as a variable is told apart
+/// from one that is the variable alone.
+#[test]
+fn names_written_once_for_two_things_are_listed() {
+    let source = "import { «ref», computed as derived } from 'vue';\n\
+        const { «title», size: width, ...others } = props;\n\
+        ({ «title», size: width } = next);\n\
+        const all = { «title», size: width, title: title, [title]: 1, title() {} };\n\
+        export { «all», width as size };";
+    let mut expected = Vec::new();
+    let mut plain = String::new();
+    for (index, part) in source.split(['«', '»']).enumerate() {
+        if index % 2 == 1 {
+            let start = plain.len() as u32;
+            expected.push(Span::new(start, start + part.len() as u32));
+        }
+        plain.push_str(part);
+    }
+    assert_eq!(analyze_with_usages(&plain).shorthand_names, expected);
+}
+
 #[test]
 fn script_usage_not_collected_without_scope_flag() {
     let alloc = Allocator::new();

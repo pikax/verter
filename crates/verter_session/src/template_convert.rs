@@ -128,6 +128,7 @@ pub(crate) fn identifier_reference(raw: &RawIdentifierReference) -> TemplateIden
             RawIdentifierAccess::Call => TemplateIdentifierAccess::Call,
             RawIdentifierAccess::Type => TemplateIdentifierAccess::Type,
         },
+        shorthand: raw.shorthand,
         declaration: raw.declaration.as_ref().map(identifier_declaration),
     }
 }
@@ -143,6 +144,7 @@ pub(crate) fn identifier_declaration(
             RawTemplateDeclarationKind::ExpressionLocal => TemplateDeclarationKind::ExpressionLocal,
         },
         span: raw.span,
+        shorthand: raw.shorthand,
     }
 }
 

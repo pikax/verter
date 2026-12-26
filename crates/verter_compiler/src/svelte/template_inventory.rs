@@ -15,7 +15,9 @@
 use std::rc::Rc;
 
 use crate::common::Span;
-use crate::compile::template_identifiers::{IdentifierInventory, TemplateScope};
+use crate::compile::template_identifiers::{
+    DeclaredName, ExpressionRole, IdentifierInventory, TemplateScope,
+};
 use crate::compile::{
     RawIdentifierAccess, RawIdentifierReference, RawTemplateDeclaration, RawTemplateDeclarationKind,
 };
@@ -243,7 +245,11 @@ impl Reader<'_> {
                             name, name_text, ..
                         },
                     ..
-                }) => names.push((name_text.clone(), *name)),
+                }) => names.push(DeclaredName {
+                    name: name_text.clone(),
+                    span: *name,
+                    shorthand: false,
+                }),
                 _ => {}
             }
         }
@@ -261,7 +267,7 @@ impl Reader<'_> {
 
     fn expression(&mut self, span: Span, scope: &Scope) {
         self.identifiers
-            .expression_at(span, scope.as_deref(), false);
+            .expression_at(span, scope.as_deref(), ExpressionRole::Read);
     }
 
     fn unsupported(&mut self, kind: SvelteUnsupportedKind, span: Span) {
@@ -291,11 +297,26 @@ impl Reader<'_> {
         kind: RawTemplateDeclarationKind,
         scope: &Scope,
     ) -> Scope {
+        self.declaring_from(spans, &[], kind, scope)
+    }
+
+    /// The same where the patterns at `shorthands` also name what their value
+    /// is taken from.
+    fn declaring_from(
+        &mut self,
+        spans: impl IntoIterator<Item = Span>,
+        shorthands: &[Span],
+        kind: RawTemplateDeclarationKind,
+        scope: &Scope,
+    ) -> Scope {
         let spans: Vec<Span> = spans.into_iter().collect();
-        let names = spans
+        let mut names: Vec<DeclaredName> = spans
             .iter()
             .flat_map(|span| self.identifiers.names_of_patterns(*span))
             .collect();
+        for name in &mut names {
+            name.shorthand |= shorthands.contains(&name.span);
+        }
         let inner = TemplateScope::declaring(scope.clone(), kind, names);
         for span in spans {
             self.identifiers
@@ -363,11 +384,20 @@ impl Reader<'_> {
             self.unsupported(SvelteUnsupportedKind::Element, element.open_span);
         }
         let mut lets = Vec::new();
+        let mut own_lets = Vec::new();
         for attribute in &element.attributes {
             match &attribute.kind {
-                SvelteAttributeKind::Plain { value, .. } => {
-                    self.value(attribute, value.as_ref(), scope);
-                }
+                SvelteAttributeKind::Plain {
+                    name_span, value, ..
+                } => match value {
+                    // `{title}` is its own name.
+                    Some(SvelteAttributeValue::Expression(span)) if span == name_span => {
+                        let role = ExpressionRole::NamesItsTarget;
+                        self.identifiers
+                            .expression_at(*span, scope.as_deref(), role);
+                    }
+                    value => self.value(attribute, value.as_ref(), scope),
+                },
                 SvelteAttributeKind::Spread(span) => {
                     self.expression(spread_value(*span, self.source), scope);
                 }
@@ -376,10 +406,15 @@ impl Reader<'_> {
                 }
                 SvelteAttributeKind::Directive(directive) => {
                     if directive.kind == SvelteDirectiveKind::Let {
-                        lets.push(match directive.value {
-                            Some(SvelteAttributeValue::Expression(span)) => span,
-                            _ => directive.local_span(attribute),
-                        });
+                        match directive.value {
+                            Some(SvelteAttributeValue::Expression(span)) => lets.push(span),
+                            // `let:item` names the prop and the local.
+                            _ => {
+                                let local = directive.local_span(attribute);
+                                own_lets.push(local);
+                                lets.push(local);
+                            }
+                        }
                     } else {
                         self.directive(attribute, directive, scope);
                     }
@@ -392,7 +427,8 @@ impl Reader<'_> {
         if element.kind == SvelteElementKind::Intrinsic && element.name == "slot" {
             self.outlet(element);
         }
-        let children = self.declaring(lets, RawTemplateDeclarationKind::SlotParameter, scope);
+        let kind = RawTemplateDeclarationKind::SlotParameter;
+        let children = self.declaring_from(lets, &own_lets, kind, scope);
         self.run(&element.children, children);
     }
 
@@ -425,19 +461,28 @@ impl Reader<'_> {
         match directive.kind {
             SvelteDirectiveKind::Bind => match &directive.value {
                 Some(SvelteAttributeValue::Expression(span)) => {
-                    self.identifiers
-                        .expression_at(*span, scope.as_deref(), true);
+                    self.identifiers.expression_at(
+                        *span,
+                        scope.as_deref(),
+                        ExpressionRole::Written,
+                    );
                 }
                 Some(value) => self.value(attribute, Some(value), scope),
-                None => {
-                    self.identifiers
-                        .name_at(local, RawIdentifierAccess::Write, scope.as_deref())
-                }
+                None => self.identifiers.name_at(
+                    local,
+                    RawIdentifierAccess::Write,
+                    true,
+                    scope.as_deref(),
+                ),
             },
             SvelteDirectiveKind::Class | SvelteDirectiveKind::Style => {
                 if directive.value.is_none() {
-                    self.identifiers
-                        .name_at(local, RawIdentifierAccess::Read, scope.as_deref());
+                    self.identifiers.name_at(
+                        local,
+                        RawIdentifierAccess::Read,
+                        true,
+                        scope.as_deref(),
+                    );
                 }
                 self.value(attribute, directive.value.as_ref(), scope);
             }
@@ -451,6 +496,7 @@ impl Reader<'_> {
                 self.identifiers.name_at(
                     Span::new(local.start, local.start + root.len() as u32),
                     RawIdentifierAccess::Read,
+                    false,
                     scope.as_deref(),
                 );
                 self.value(attribute, directive.value.as_ref(), scope);

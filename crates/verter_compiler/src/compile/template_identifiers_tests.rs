@@ -182,3 +182,44 @@ const list = [], fmt = (v) => v, open = 1, name = '', slot = 'a', attrs = {}
         );
     }
 }
+
+/// Whoever renames `count` in `:count` or `{ count }` also renames what it is
+/// given to, so those places are told apart from a name standing alone.
+#[test]
+fn a_name_that_also_names_a_property_is_marked() {
+    let source = r#"<template>
+<Row v-for="({ id, key: other }, at) in rows" :count :total="total" @click="({ x }) => use({ x, y: x })">
+{{ [id, other, at] }}
+<Cell v-slot="{ item, as: alias, size = item }">{{ alias + item + size }}</Cell>
+<b @blur="[{ first }, { key: last }] = pairs"/>
+</Row>
+</template>"#;
+    let references = extract(source).identifier_references;
+    let mut marked: Vec<_> = references
+        .iter()
+        .filter(|reference| reference.shorthand)
+        .map(|reference| (reference.name.as_str(), reference.span.start))
+        .collect();
+    let declared = references.iter().filter_map(|reference| {
+        let declaration = reference
+            .declaration
+            .filter(|declared| declared.shorthand)?;
+        Some((reference.name.as_str(), declaration.span.start))
+    });
+    marked.extend(declared);
+    marked.sort_by_key(|(_, start)| *start);
+    marked.dedup();
+    let at = |text: &str, skip: usize| (source.find(text).expect(text) + skip) as u32;
+    assert_eq!(
+        marked,
+        [
+            ("id", at("({ id", 3)),
+            ("count", at(":count", 1)),
+            ("x", at("({ x })", 3)),
+            ("x", at("({ x, y", 3)),
+            ("item", at("{ item", 2)),
+            ("size", at("size = item", 0)),
+            ("first", at("{ first", 2)),
+        ]
+    );
+}

@@ -818,6 +818,12 @@ fn build_script_analysis_inner(
             Vec::new()
         };
 
+    let shorthand_names = if scope.contains(AnalysisScope::SCRIPT_USAGES) {
+        crate::analysis::shorthand_names::collect_shorthand_names(program)
+    } else {
+        Vec::new()
+    };
+
     let nested_macro_calls = collect_nested_macro_calls(program, 0);
     let declaration_entries = collect_declaration_entries(content, program, owners);
     let exported_bindings = collect_exported_bindings(program);
@@ -876,6 +882,7 @@ fn build_script_analysis_inner(
         is_typescript: source_type.is_typescript(),
         declaration_entries,
         exported_bindings,
+        shorthand_names,
         // Filled by the session-side style cross-reference
         // (`mark_bindings_used_in_style`) when style blocks are analyzed.
         style_vbind_roots: Vec::new(),
