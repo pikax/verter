@@ -271,15 +271,22 @@ its own options and global declarations. `virtual_project` refuses them with
 returns a complete project for each configuration among them.
 
 An import without a `target` was not found; answer "not resolved" and TypeScript
-reports it. Only an entry of `types` has no such question; see below. A target that is a package's JavaScript file is not in `files`: the
-package has no types.
+reports it. Only an entry of `types` has no such question; see below.
+
+As in TypeScript, an import of a package leads to its declarations, its own or
+those of its `@types` package, before it leads to code. Only a file that `paths`
+name with its extension comes first. A target that is a package's JavaScript file
+is not in `files`: the package has no types.
 
 The global declarations are the declaration files a `tsconfig.json` names in
 `files`, or in `include` without a pattern, and the packages in its `types`. As
 in TypeScript, where `typeRoots` is configured an entry of `types` is looked up
 there and nowhere else, while a `/// <reference types>` in a file goes on to the
-installed packages. Leave `types` out of the program's own options, since `roots`
-has those packages. TypeScript then does not know of an entry that was not found,
+installed packages. Both name declarations: `paths` do not apply to them, and a
+package that has only code is not found.
+
+Leave `types` out of the program's own options, since `roots` has those packages.
+TypeScript then does not know of an entry that was not found,
 so report it yourself: it is in `imports` with the `tsconfig.json` as its
 `importer` and without a `target`, and `tsc` says "Cannot find type definition file
 for 'name'." (TS2688). A directory cannot be listed through `FileAccess`, so two kinds
@@ -351,12 +358,20 @@ error that names it, and no process is left.
 
 | Compiler                              | What to pass                                                                                                                     | Versions              |
 | ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | --------------------- |
-| `Compiler::classic(package, runtime)` | The directory of the `typescript` package, and the Node.js binary (18 or later) that runs it                                     | `>=5.4.5 <7.0.0`      |
+| `Compiler::classic(package, runtime)` | The directory of the `typescript` package, and the Node.js binary (18 or later) that runs it, or a link to it                    | `>=5.4.5 <7.0.0`      |
 | `Compiler::native(binary)`            | The `tsc` binary inside `@typescript/typescript-<platform>`, beside its `lib.*.d.ts`, and not the script a package manager links | `>=7.1.0-beta <7.2.0` |
 
 `host.capabilities()` lists the kind and version in use, the supported versions,
 the queries answered for each type of file, and which of the options below are
 on. A query for a type of file that is not listed is answered `Unsupported`.
+
+The files that were checked are the ones that run. Links are followed once, when
+the compiler is checked, and a program or compiler that is replaced by another
+file while it starts is refused. One that is rewritten in place to the same length
+and given its old time back is not noticed.
+
+So the runtime has to be the Node.js binary itself: the shim of a version manager,
+which chooses a binary by the name it is called by, does not work.
 
 ### Running project code
 
@@ -462,6 +477,16 @@ hosts share nothing and can run side by side.
   `Unresolved`. So is a component that is registered globally.
 - While a script has a syntax error its bindings are unknown, so template
   references to them are `Unresolved`.
+- `analyze` resolves the imports of each file with the configuration nearest to
+  that file. A virtual program resolves all of them with its own configuration,
+  as TypeScript does, so the two can differ for a file of another project.
+- `typesVersions` in a `package.json` and `${configDir}` in a `tsconfig.json` are
+  not read.
+- The `exports` of a package are followed under every `moduleResolution`, and their
+  conditions are tried in the order `types`, `import`, `default`, whatever order
+  the package has them in.
+- A name that is an expression (`:[name]`, `@[name]`) and a `<component :is>` that
+  is given one leave a virtual document not `complete`. No diagnostic says so.
 
 ## Svelte
 
@@ -495,7 +520,8 @@ A few things have no counterpart in Vue:
 - What the instance script exports is under `exposed`.
 - In a virtual project, a component that imports a Svelte component sees the
   props annotated on `$props()` in that file. Props declared another way accept
-  any value.
+  any value. The same goes for `<svelte:self>`, and what its `$props` stands for
+  is that annotation, or the whole component where there is none.
 
 What Verter does not know is reported, never left out in silence:
 
