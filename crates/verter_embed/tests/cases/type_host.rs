@@ -149,6 +149,35 @@ fn a_compiler_that_cannot_be_used_is_not_replaced() {
     assert_eq!((watch.started().len(), watch.left()), (1, 0));
 }
 
+/// The system does not go through what is not there, or is no directory, and a
+/// spelling that comes out again behind it names nothing.
+#[cfg(unix)]
+#[test]
+fn a_path_the_system_does_not_follow_names_no_compiler() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let base = directory.path().canonicalize().expect("it exists");
+    let typescript = package(&base, "typescript");
+    let binary = base.join("tsc");
+    std::fs::write(&binary, "").expect("a file");
+    std::fs::create_dir(base.join("there")).expect("a directory");
+    for (over, leads) in [("there", true), ("missing", false), ("tsc", false)] {
+        let over = base.join(over).join("..");
+        for compiler in [
+            Compiler::classic(over.join("typescript"), node()),
+            Compiler::classic(&typescript, over.join("tsc")),
+            Compiler::native(over.join("tsc")),
+        ] {
+            let case = format!("{compiler:?}");
+            let watch = Watch::default();
+            let options = options(ROOT, compiler).start_process(watch.clone());
+            let error = TypeHost::start(options, files()).expect_err("it is no compiler");
+            let missing = matches!(error, TypeHostError::NotFound { .. });
+            assert_eq!(missing, !leads, "{case}: {error:?}");
+            assert_eq!(watch.started().len(), usize::from(leads), "{case}");
+        }
+    }
+}
+
 /// A backslash is a character like any other here, and a separator to
 /// TypeScript.
 #[cfg(unix)]

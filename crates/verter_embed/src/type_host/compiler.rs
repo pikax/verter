@@ -275,12 +275,19 @@ impl Found {
         let missing = || TypeHostError::NotFound {
             path: path.display().to_string(),
         };
-        // An empty path is no path; it must not become the current directory.
+        // The system says whether the path leads anywhere, and where. Reading
+        // out where is not enough: macOS takes a file for a directory there. The
+        // walk only collects the links, and one that ends elsewhere took another
+        // way.
+        if !path.exists() {
+            return Err(missing());
+        }
+        let stored = path.canonicalize().map_err(|_| missing())?;
         let asked = std::path::absolute(path).map_err(|_| missing())?;
         let (links, arrived) = links_on(&asked).map_err(|_| missing())?;
-        // There is no link left on it, and this only spells it as the system
-        // does.
-        let stored = arrived.canonicalize().map_err(|_| missing())?;
+        if !arrived.canonicalize().is_ok_and(|place| place == stored) {
+            return Err(missing());
+        }
         if stored.is_dir() != directory {
             return Err(TypeHostError::NotACompiler {
                 path: path.display().to_string(),
@@ -317,7 +324,7 @@ impl Found {
 
 /// The directory of each link on the way that the absolute `path` describes:
 /// of those in the path, and of those one of these leads over in turn. Then
-/// where that way ends, which is therefore the same way.
+/// where that way ends. Whether the system can go it is not looked at.
 fn links_on(path: &Path) -> io::Result<(Vec<PathBuf>, PathBuf)> {
     let ahead_of = |path: &Path| {
         let parts = path.components().rev();
