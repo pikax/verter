@@ -116,6 +116,11 @@ const VUE_INTRINSIC_ALLOWLIST: &[&str] = &[
     // falsely advertise it as carrier-generic.
     "prepare_managed_tsgo_vue_carrier",
     "vue_assets",
+    // The session's query for the type a Vue macro (`defineProps`,
+    // `defineEmits`, `defineSlots`) names. Only Vue has these macros, and the
+    // query is owned and named by `verter_session`.
+    "VueMacroSurfaceRequest",
+    "resolve_vue_macro_surface",
 ];
 
 fn crate_src() -> PathBuf {

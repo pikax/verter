@@ -1,6 +1,8 @@
 //! The library and the language server lead from a position to the same place,
 //! where the server asks a type provider and the library needs none.
 
+use verter_workspace::native_fs::NativeFs;
+
 use crate::documents::line_index::LineIndex;
 use crate::test_harness::{library_targets, place, real_provider_test, RealProviderTestSession};
 
@@ -10,7 +12,8 @@ struct OnDisk(String);
 
 impl verter_embed::FileAccess for OnDisk {
     fn read_file(&self, path: &str) -> Option<Vec<u8>> {
-        std::fs::read(format!("{}/{path}", self.0)).ok()
+        let source = NativeFs::new().read_file(&format!("{}/{path}", self.0))?;
+        Some(source.as_bytes().to_vec())
     }
 }
 
