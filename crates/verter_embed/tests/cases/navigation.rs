@@ -246,6 +246,37 @@ fn what_is_passed_to_an_options_component_leads_to_its_options() {
     );
 }
 
+/// The name of a registration says nothing about what is registered, even when
+/// something else imported has that name.
+#[test]
+fn a_registered_component_leads_to_the_binding_it_names() {
+    let source = "<script>
+import { First, Second } from './components'
+export default { components: { Card: Second, Second: First, 'cart-line': First, First } }
+</script>
+<template><Card /><Second /><cart-line /><First /></template>
+";
+    let files = Files::new([
+        (
+            "src/components.ts",
+            "export { default as First } from './First.vue'\nexport { default as Second } from './Second.vue'\n",
+        ),
+        ("src/First.vue", ROW),
+        ("src/Second.vue", ROW),
+    ]);
+    assert_leads(
+        "src/Shop.vue",
+        source,
+        &files,
+        &[
+            ("<|Card", "Component src/Second.vue:1 ~"),
+            ("<|Second", "Component src/First.vue:1 ~"),
+            ("<|cart-line", "Component src/First.vue:1 ~"),
+            ("<|First", "Component src/First.vue:1 ~"),
+        ],
+    );
+}
+
 #[test]
 fn a_directive_leads_to_what_it_runs() {
     assert_leads(

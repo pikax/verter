@@ -506,24 +506,17 @@ impl Component {
             }
             ComponentTarget::Script(binding) => binding.declaration.clone().map(Meaning::Name),
             ComponentTarget::Registered {
-                name,
-                declaration,
-                specifier,
-                ..
+                name, declaration, ..
             } => {
-                let import = specifier.as_ref().and_then(|specifier| {
-                    let mut bindings = self
-                        .facts
-                        .imports
+                // `components: { 'cart-line': Line }` has another name.
+                let registered = self.facts.options_api.as_ref().and_then(|options| {
+                    options
+                        .components
                         .iter()
-                        .filter(|import| import.source == *specifier)
-                        .flat_map(|import| &import.bindings);
-                    let first = bindings.clone().next();
-                    // `components: { 'cart-line': Line }` has another name.
-                    bindings.find(|binding| binding.name == *name).or(first)
+                        .find(|component| component.name == *name)
                 });
-                import
-                    .and_then(|binding| self.imported(&binding.name, None))
+                registered
+                    .and_then(|component| self.imported(component.binding.as_deref()?, None))
                     .or_else(|| Some(Meaning::Name(declaration.clone())))
             }
             ComponentTarget::SelfReference => {

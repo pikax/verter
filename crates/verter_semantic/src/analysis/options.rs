@@ -616,20 +616,20 @@ fn extract_components(
             let name = static_key_name(&p.key)?;
             let span = key_span(&p.key);
 
-            // Resolve import source from the value binding
-            let import_source = if p.shorthand {
-                // { MyComp } — shorthand, value name == key name
-                import_sources.get(&name).cloned()
-            } else if let Expression::Identifier(id) = &p.value {
-                // { Alias: MyComp } — explicit value
-                import_sources.get(id.name.as_str()).cloned()
-            } else {
-                None
+            // `{ MyComp }` or `{ Alias: MyComp }`
+            let binding = match &p.value {
+                Expression::Identifier(id) => Some(id.name.to_string()),
+                _ => None,
             };
+            let import_source = binding
+                .as_ref()
+                .and_then(|binding| import_sources.get(binding))
+                .cloned();
 
             Some(AnalyzedOptionsComponent {
                 name,
                 span,
+                binding,
                 import_source,
             })
         })

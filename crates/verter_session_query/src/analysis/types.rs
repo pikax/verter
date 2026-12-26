@@ -1676,6 +1676,9 @@ pub struct AnalyzedOptionsComponent {
     pub name: String,
     /// SFC-absolute byte span of the component key.
     pub span: Span,
+    /// The name the value is (`MyComp` in `{ Alias: MyComp }`), if it is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding: Option<String>,
     /// Import source if the value is a known imported binding (e.g., `"./MyComp.vue"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub import_source: Option<String>,
