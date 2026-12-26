@@ -1029,7 +1029,7 @@ Tests: `crates/verter_compiler/tests/cases/style_stage_identity.rs`, `crates/ver
 
 Style blocks with `lang="scss"`, `lang="sass"`, `lang="less"`, or `lang="stylus"` require caller-owned preprocessing before the plain-CSS module/scoping stages.
 
-**Vite mode:** the unplugin caches raw authored style content and preserves its authored `lang` in the style request. Its Vue `RuntimeRender` Main request selects the typed `RuntimeStyleProcessing::AuthoredOnly` plan so authored `v-bind()` facts still drive runtime codegen without claiming modules/scoping before CSS exists. Vite's CSS pipeline performs preprocessing; Vue-specific post-processing then consumes the resulting plain CSS. Host-backed, non-Vite, and direct compiles retain the default `Complete` plan and therefore remain fail-closed for scoped non-CSS without supplied preprocessing.
+**Vite mode:** the unplugin caches raw authored style content and preserves its authored `lang` in the style request. Its Vue `RuntimeRender` Main request selects the typed `RuntimeStyleProcessing::AuthoredOnly` plan so authored `v-bind()` facts still drive runtime codegen without claiming modules/scoping before CSS exists. Main then has no style imports: the unplugin imports the style modules. Vite's CSS pipeline performs preprocessing; Vue-specific post-processing then consumes the resulting plain CSS. Host-backed, non-Vite, and direct compiles retain the default `Complete` plan and therefore remain fail-closed for scoped non-CSS without supplied preprocessing.
 
 **Non-Vite mode:** `preprocessBlock()` / `preprocessStyle()` use Vite's `preprocessCSS()` when configured. The result returns through the sealed `applyBlockOverrides()` channel with validated artifact, revision, source-space, and content hashes before the compiler runs the plain-CSS stages.
 
@@ -1096,6 +1096,7 @@ The OXC worker and the semantic-lowering surface produce owned `TypeExpr` IR (an
 | `crates/verter_compiler/src/parser/mod.rs` | SFC parser: tokenizer events -> root nodes + template AST |
 | `crates/verter_compiler/src/ast/types.rs` | AstNode, ElementNode, NodeId, PropFlags |
 | `crates/verter_compiler/src/script/macros.rs` | defineProps/Emits/Model/Slots/Expose/Options |
+| `crates/verter_compiler/src/script/props_destructure.rs` | Reads and defaults of a destructured `defineProps`, and the uses that are errors at their position |
 | `crates/verter_compiler/src/script/process.rs` | Script setup processing, companion script merging |
 | `crates/verter_compiler/src/template/code_gen/mod.rs` | Template codegen entry point |
 | `crates/verter_compiler/src/template/code_gen/walker.rs` | DFS tree walker (shared by VDOM/Vapor backends) |

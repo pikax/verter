@@ -43,7 +43,11 @@ Bug or slowdown in one surface → fix in shared substrate so other consumers be
 | `include` | `string \| RegExp \| (string \| RegExp)[]` | `[/\.vue$/]` | File patterns to include |
 | `preCompile` | `boolean` | `false` | Pre-compile all `.vue` files during `buildStart`. Scans project root, upserts files into host cache (including type dependencies for macros), and compiles them. When `transform()` later receives same content, host returns cached result instantly. `node_modules` excluded from scanning. |
 | `crossFileOptimize` | `boolean` | `false` | Cross-file prop constness optimization. Requires `preCompile: true`. After pre-compilation, analyzes render tree to determine which props are always passed constant values, skipping dynamic tracking in compiled output. |
-| `template` | `object` | — | Template compiler options (compat with `@vitejs/plugin-vue`) |
+| `declarations` | `boolean` | `false` | Vite, Rollup and Rolldown: writes `Name.d.vue.ts` for every Vue component of the build from the host's public API (`src/core/declarations.ts`). |
+| `typeCheck` | `boolean \| TypeCheckOptions` | `false` | Runs `verter-tsc` at build start and fails the build at the authored position (`src/core/type-check.ts`). A Vite dev server does not check. |
+| `template` | `object` | — | Template options in the shape of `@vitejs/plugin-vue`. A tag that `isCustomElement` accepts and any delimiters but `{{ }}` are build errors; every other entry is ignored. |
+
+Build errors carry `loc` in the authored file (`src/core/diagnostics.ts`). The fixtures under `examples/building/` and their tests in `packages/unplugin/e2e/building/` hold the behaviour that `docs/building.md` describes.
 
 **`preCompile` architecture:** During `buildStart()`, scans project root for `.vue` files (excluding `node_modules` and dot-directories). For each file: upserts into host, resolves external `src` attributes and macro type dependencies (e.g., `import type { Props } from './types'` used in `defineProps<Props>()`), then triggers compilation. When another plugin modifies the file before `transform()`, host detects content change via internal hashing and recompiles. Third-party `.vue` files in `node_modules` compile on-demand during `transform()` — no pre-compilation overhead.
 
