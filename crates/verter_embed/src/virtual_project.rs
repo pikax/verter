@@ -320,17 +320,15 @@ impl Group {
             documents: BTreeMap::new(),
             files: BTreeMap::new(),
             imports: Vec::new(),
+            leads: HashMap::new(),
             generated: HashMap::new(),
             named: HashMap::new(),
         };
         let declared = ambient.map(|ambient| walk.ambient(ambient));
         let declared = declared.unwrap_or_default();
-        walk.settle(&self.inputs, &declared)?;
+        walk.follow_all(&self.inputs, &declared)?;
         let mut entries: Vec<_> = self.inputs.iter().map(|p| p.file.clone()).collect();
         entries.extend(declared);
-        for id in &entries {
-            walk.follow(id, None)?;
-        }
         let mut listed = BTreeSet::new();
         let entries = entries.iter().filter(|id| listed.insert(*id));
         let mut project = VirtualProject {
@@ -360,6 +358,8 @@ struct Walk {
     /// By canonical id.
     files: BTreeMap<String, ProjectFile>,
     imports: Vec<ResolvedImport>,
+    /// What each file brings into the program, all by canonical id.
+    leads: HashMap<String, Vec<String>>,
     /// Documents of an earlier walk, for the next one that needs them.
     generated: HashMap<String, VirtualDocument>,
     /// What each file names, by canonical id.
@@ -367,37 +367,67 @@ struct Walk {
 }
 
 impl Walk {
-    /// Find out where the files that `inputs` reach belong, when the inputs do
-    /// not agree on a root. What the configuration declares belongs to them all.
-    fn settle(&mut self, inputs: &[ProjectPaths], declared: &[String]) -> Result<(), AnalyzeError> {
-        let scopes = self.program.scopes.clone();
-        if scopes.len() < 2 {
-            return Ok(());
-        }
+    /// Take in `inputs`, what the configuration declares, which belongs to them
+    /// all, and everything these lead to.
+    ///
+    /// Where a file belongs decides what it leads to, and what leads to a file
+    /// decides where that belongs. So the walk is repeated, each time with every
+    /// file belonging where the links of the walk before put it and nothing kept
+    /// of any earlier one, until a walk confirms what it went by.
+    fn follow_all(
+        &mut self,
+        inputs: &[ProjectPaths],
+        declared: &[String],
+    ) -> Result<(), AnalyzeError> {
         let listed = self.imports.len();
-        for scope in &scopes {
+        let entries = || inputs.iter().map(|input| &input.file).chain(declared);
+        let starts = self.program.scopes.iter().map(|scope| {
             let own = inputs.iter().filter(|input| input.root == scope.root);
-            for id in own.map(|input| &input.file).chain(declared) {
-                self.follow(id, Some(scope))?;
+            let own = own.map(|input| &*input.file);
+            own.chain(declared.iter().map(|id| &**id)).collect()
+        });
+        let starts: Vec<Vec<&str>> = starts.collect();
+        let mut unclaimed: BTreeSet<String> = BTreeSet::new();
+        let mut walks = 0;
+        let mut moving = BTreeSet::new();
+        loop {
+            for id in entries() {
+                self.follow(id)?;
             }
-            // The next walk may lead elsewhere.
+            if starts.len() < 2 {
+                return Ok(());
+            }
+            let mut reached = self.program.reach(&starts, &self.leads);
+            reached.retain(|id, _| !unclaimed.contains(id));
+            let moved = self.program.settle(reached);
+            let Some(first) = moved.first().cloned() else {
+                return Ok(());
+            };
+            // A file moves because another one did a walk earlier. With more
+            // walks than files that moved, one of them has moved itself, and
+            // that may go on forever. Then the first belongs to nobody for good,
+            // of which there are only as many as files.
+            walks += 1;
+            moving.extend(moved);
+            if walks > moving.len() {
+                self.program.disown(&first);
+                unclaimed.insert(first);
+                moving.clear();
+                walks = 0;
+            }
             let documents = std::mem::take(&mut self.documents).into_iter();
             self.generated
                 .extend(documents.map(|(id, (document, _))| (id, document)));
             self.files.clear();
+            self.leads.clear();
             self.imports.truncate(listed);
         }
-        Ok(())
     }
 
-    /// Take in the file at `root` and all it leads to, as reached by an input of
-    /// `from` while it is not settled where they belong.
-    fn follow(&mut self, root: &str, from: Option<&Rc<Scope>>) -> Result<(), AnalyzeError> {
+    /// Take in the file at `root` and all it leads to.
+    fn follow(&mut self, root: &str) -> Result<(), AnalyzeError> {
         let mut pending = VecDeque::from([root.to_owned()]);
         while let Some(id) = pending.pop_front() {
-            if let Some(from) = from {
-                self.program.reached(&id, from);
-            }
             let scope = self.program.scope(&id);
             let Some((importer, named)) = self.visit(&scope.workspace, &id) else {
                 continue;
@@ -407,9 +437,8 @@ impl Walk {
                 references,
                 augmentations,
             } = &*named;
-            for path in &references.paths {
-                pending.push_back(join_paths(parent(&id).unwrap_or("/"), path));
-            }
+            let beside = |path: &String| join_paths(parent(&id).unwrap_or("/"), path);
+            let mut leads: Vec<_> = references.paths.iter().map(beside).collect();
             let types = references.types.iter();
             // An augmentation names the module it adds to. TypeScript resolves
             // the name, but only an import brings the module in.
@@ -427,7 +456,7 @@ impl Walk {
                     .resolve(&scope, &id, kind, specifier)
                     .map(|(target, id)| {
                         if brings_in {
-                            pending.push_back(id);
+                            leads.push(id);
                         }
                         target
                     });
@@ -438,6 +467,8 @@ impl Walk {
                     target,
                 });
             }
+            pending.extend(leads.iter().cloned());
+            self.leads.insert(id, leads);
         }
         Ok(())
     }

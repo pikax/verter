@@ -29,17 +29,22 @@ const MODES: [Option<(&str, &str)>; 11] = [
 /// What `paths` name for the import, or `baseUrl` when that finds it.
 enum Named {
     Paths(&'static [&'static str]),
-    /// An import of this path inside the name, and what each of the patterns
-    /// that begin with the name leads to.
-    Inside(&'static str, &'static [(&'static str, &'static str)]),
+    /// An import of this path inside the name, and what the patterns that begin
+    /// with the name lead to.
+    Inside(&'static str, Patterns),
     BaseUrl,
 }
 use Named::{BaseUrl, Inside, Paths};
 
-const ALL: &[(&str, &str)] = &[("/*", "./src/*")];
+/// Patterns, each with its targets.
+type Patterns = &'static [(&'static str, &'static [&'static str])];
+
+const ALL: Patterns = &[("/*", &["./src/*"])];
+/// One file twice. Only the second target names it with its extension.
+const TWICE: Patterns = &[("/*", &["./src/*", "./src/own.js"])];
 /// The first is the longer one, but not before its wildcard, which is what counts.
-const NARROWER: &[(&str, &str)] = &[("/*/own", "./src/*/own"), ("/in/*", "./out/*")];
-const EXACT: &[(&str, &str)] = &[("/*", "./src/*"), ("/own", "./out")];
+const NARROWER: Patterns = &[("/*/own", &["./src/*/own"]), ("/in/*", &["./out/*"])];
+const EXACT: Patterns = &[("/*", &["./src/*"]), ("/own", &["./out"])];
 
 /// Where the import leads without and with an `@types` package for its name.
 /// `-` is nowhere, and `@types` is that package.
@@ -54,7 +59,7 @@ const DIRECTORY: Leads = [""; 2];
 /// The files there are, and what follows for `classic`, for `node10`, and for
 /// every other mode.
 #[rustfmt::skip]
-const ROWS: [(Named, &[&str], Leads, Leads, Leads); 29] = [
+const ROWS: [(Named, &[&str], Leads, Leads, Leads); 30] = [
     (Paths(&["./own.js"]), &["own.js"], ["own.js"; 2], ["own.js"; 2], ["own.js"; 2]),
     (Paths(&["./own"]), &["own.js"], ["own.js", "@types"], ["own.js", "@types"], ["own.js"; 2]),
     (Paths(&["./own.js"]), &["own.js", "own.d.ts"], ["own.js"; 2], ["own.js"; 2], ["own.js"; 2]),
@@ -77,7 +82,8 @@ const ROWS: [(Named, &[&str], Leads, Leads, Leads); 29] = [
     (Inside("/own.js", ALL), &["src/own.js"], ["src/own.js", "@types"], ["src/own.js", "@types"], ["src/own.js"; 2]),
     (Inside("/own.js", ALL), &["src/own.js", "src/own.d.ts"], ["src/own.d.ts"; 2], ["src/own.d.ts"; 2], ["src/own.d.ts"; 2]),
     (Inside("/own.js", ALL), &["src/own.js", "src/own.ts"], ["src/own.ts"; 2], ["src/own.ts"; 2], ["src/own.ts"; 2]),
-    (Inside("/own", &[("/*", "./src/*.js")]), &["src/own.js", "src/own.d.ts"], ["src/own.js"; 2], ["src/own.js"; 2], ["src/own.js"; 2]),
+    (Inside("/own.js", TWICE), &["src/own.js"], ["src/own.js"; 2], ["src/own.js"; 2], ["src/own.js"; 2]),
+    (Inside("/own", &[("/*", &["./src/*.js"])]), &["src/own.js", "src/own.d.ts"], ["src/own.js"; 2], ["src/own.js"; 2], ["src/own.js"; 2]),
     (Inside("/in/own", NARROWER), &["src/in/own.ts", "out/own.ts"], ["out/own.ts"; 2], ["out/own.ts"; 2], ["out/own.ts"; 2]),
     (Inside("/in/own", NARROWER), &["src/in/own.ts"], ["-", "@types"], ["-", "@types"], ["-", "@types"]),
     (Inside("/own", EXACT), &["src/own.ts", "out.ts"], ["out.ts"; 2], ["out.ts"; 2], ["out.ts"; 2]),
@@ -128,8 +134,10 @@ pub(super) fn programs() -> Vec<Program> {
                             (name.clone(), "index.d.ts".to_owned())
                         }
                         Inside(inside, patterns) => {
-                            for (pattern, entry) in *patterns {
-                                paths[format!("{name}{pattern}")] = json!([below(entry)]);
+                            for (pattern, entries) in *patterns {
+                                let entries = entries.iter().map(|entry| below(entry));
+                                let entries = json!(entries.collect::<Vec<_>>());
+                                paths[format!("{name}{pattern}")] = entries;
                             }
                             let stem = inside.trim_start_matches('/').trim_end_matches(".js");
                             (format!("{name}{inside}"), format!("{stem}.d.ts"))

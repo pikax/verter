@@ -1,7 +1,7 @@
 //! One component loaded into the engine every Verter product runs on.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -247,16 +247,21 @@ impl ProjectFiles {
         };
         let scopes: Vec<_> = roots.into_iter().map(scope).collect();
         let mut program = Program {
-            belongs: HashMap::new(),
+            given: HashMap::new(),
+            reached: BTreeMap::new(),
             scopes: scopes.clone(),
         };
         for scope in &scopes {
             for input in inputs.iter().filter(|input| input.root == scope.root) {
-                program.belongs.insert(input.file.clone(), Rc::clone(scope));
+                program.given.insert(input.file.clone(), Rc::clone(scope));
             }
-            // Every input follows it.
-            if let Some(config) = configuration {
-                program.reached(config, scope);
+        }
+        // Every input follows it.
+        if let Some(config) = configuration {
+            let around = scopes.iter().find(|scope| is_inside(config, &scope.root));
+            if let Some(scope) = around {
+                let scope = Rc::clone(scope);
+                program.given.entry(config.to_owned()).or_insert(scope);
             }
         }
         program
@@ -328,9 +333,15 @@ pub(crate) struct Program {
     /// One for each root an input names, in path order: a directory comes before
     /// what is inside it.
     pub(crate) scopes: Vec<Rc<Scope>>,
-    /// Where the inputs and the files they were found to reach belong.
-    belongs: HashMap<String, Rc<Scope>>,
+    /// Where the inputs belong, and the configuration they follow.
+    given: HashMap<String, Rc<Scope>>,
+    /// Where the files belong that the inputs reach, once that is settled.
+    reached: Reached,
 }
+
+/// By canonical id, the widest of the scopes that lead to a file and are around
+/// it.
+pub(crate) type Reached = BTreeMap<String, Rc<Scope>>;
 
 impl Program {
     /// Where the file at `canonical_id` belongs: an input to its own root, and
@@ -339,20 +350,55 @@ impl Program {
     /// as each root does it that is not around the file.
     pub(crate) fn scope(&self, canonical_id: &str) -> Rc<Scope> {
         let mut scopes = self.scopes.iter();
-        let belongs = self.belongs.get(canonical_id);
-        let scope = belongs
+        let given = self.given.get(canonical_id);
+        let scope = given
+            .or_else(|| self.reached.get(canonical_id))
             .or_else(|| scopes.find(|scope| !is_inside(canonical_id, &scope.root)))
             .unwrap_or(&self.scopes[0]);
         Rc::clone(scope)
     }
 
-    /// Note that an input of `scope` reaches the file at `canonical_id`. Those
-    /// of a wider scope have to be noted before.
-    pub(crate) fn reached(&mut self, canonical_id: &str, scope: &Rc<Scope>) {
-        if is_inside(canonical_id, &scope.root) && !self.belongs.contains_key(canonical_id) {
-            self.belongs
-                .insert(canonical_id.to_owned(), Rc::clone(scope));
+    /// Where the files belong that the inputs reach if each file leads to those
+    /// that `leads` has for it. `starts` are the files each scope sets out from.
+    pub(crate) fn reach(
+        &self,
+        starts: &[Vec<&str>],
+        leads: &HashMap<String, Vec<String>>,
+    ) -> Reached {
+        let mut reached = Reached::new();
+        // The wider ones are first, and what they claim stays theirs.
+        for (scope, starts) in self.scopes.iter().zip(starts) {
+            let mut pending = starts.clone();
+            let mut seen = HashSet::new();
+            while let Some(id) = pending.pop() {
+                if !seen.insert(id) {
+                    continue;
+                }
+                let is_free = !self.given.contains_key(id) && !reached.contains_key(id);
+                if is_free && is_inside(id, &scope.root) {
+                    reached.insert(id.to_owned(), Rc::clone(scope));
+                }
+                pending.extend(leads.get(id).into_iter().flatten().map(String::as_str));
+            }
         }
+        reached
+    }
+
+    /// Let the file at `canonical_id` belong to none of the scopes.
+    pub(crate) fn disown(&mut self, canonical_id: &str) {
+        self.reached.remove(canonical_id);
+    }
+
+    /// Let the files belong where `reached` says, and answer which of them
+    /// belonged elsewhere, in path order.
+    pub(crate) fn settle(&mut self, reached: Reached) -> Vec<String> {
+        let before = std::mem::replace(&mut self.reached, reached);
+        let root = |reached: &Reached, id: &str| reached.get(id).map(|scope| scope.root.clone());
+        let ids: BTreeSet<&String> = before.keys().chain(self.reached.keys()).collect();
+        let moved = ids
+            .into_iter()
+            .filter(|id| root(&before, id) != root(&self.reached, id));
+        moved.cloned().collect()
     }
 }
 

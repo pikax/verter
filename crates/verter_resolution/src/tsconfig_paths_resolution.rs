@@ -199,7 +199,8 @@ pub(crate) fn resolve_path_mapping_target(
 /// produces, flattened — pure string logic (pattern matching +
 /// wildcard substitution), no I/O, matching `probe_path_resolution`'s
 /// own candidate-list-then-evaluate shape. Each candidate comes with its
-/// target as the configuration writes it.
+/// target as the configuration writes it, so one that several targets lead
+/// to is listed for each of them.
 pub fn tsconfig_path_candidates<'a>(
     project: &'a verter_session_query::resolution::IdeProjectConfig,
     specifier: &'a str,
@@ -211,15 +212,14 @@ pub fn tsconfig_path_candidates<'a>(
         .unwrap_or(project.root.as_str());
 
     let targets = path_mapping_targets(&project.compiler_options.paths, specifier);
-    let candidates = targets.map(move |(target, captured)| {
+    targets.map(move |(target, captured)| {
         let candidate = apply_tsconfig_target(base_url, target, captured);
         (Arc::from(candidate), target)
-    });
-    let mut seen = FxHashSet::default();
-    candidates.filter(move |(candidate, _)| seen.insert(Arc::clone(candidate)))
+    })
 }
 
-/// The first of the [`tsconfig_path_candidates`] that resolves.
+/// The first of the [`tsconfig_path_candidates`] that resolves. How a target is
+/// written makes no difference here, so each candidate is tried once.
 pub(crate) fn resolve_tsconfig_paths(
     view: &ResolverAttemptView,
     expected_basis: ResolutionBasis,
@@ -228,6 +228,8 @@ pub(crate) fn resolve_tsconfig_paths(
     ctx: verter_session_query::resolution::ResolutionContext,
 ) -> KernelAttempt<Option<String>> {
     let candidates = tsconfig_path_candidates(project, specifier).map(|(candidate, _)| candidate);
+    let mut seen = FxHashSet::default();
+    let candidates = candidates.filter(move |candidate| seen.insert(Arc::clone(candidate)));
     priority_frontier_with_budgets(
         expected_basis,
         view.input_resolution_budgets(),

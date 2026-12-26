@@ -81,8 +81,9 @@ asks the `FileAccess` you pass for each file it needs: imported modules, `tsconf
   or up to the directory you pass to `ComponentInput::with_root`. In a project of
   several inputs each keeps its own root. If several of them lead to the same
   file, that file has one answer in the project: the one of the widest of their
-  roots around it. The declarations a configuration makes global belong to all
-  its inputs.
+  roots around it. If that never settles, because what such a file leads to
+  changes which inputs lead to it, the lookups for one of these files have no
+  bound. The declarations a configuration makes global belong to all its inputs.
 - A path is what you say it is. If packages are installed as symbolic links, as
   pnpm does, implement `real_path` as well and return where a file is really
   stored: a linked package's own dependencies are found only from there.
@@ -510,15 +511,6 @@ hosts share nothing and can run side by side.
   `index` under `classic` too. TypeScript files and declarations in a directory
   come before JavaScript of the same name beside it, as in `node10`, under every
   `moduleResolution`.
-- Known on 26 December 2026, repaired in a follow-up: in a virtual program whose
-  inputs have different roots, a declaration that the input of an earlier root
-  reached only over a link that later disappears keeps that root for its own
-  package lookups, so a package above it can be missed (`Walk::settle` in
-  `virtual_project.rs`).
-- Known on 26 December 2026, repaired in a follow-up: under `node10`, a `paths`
-  mapping that names a JavaScript file explicitly after a wildcard that leads to
-  the same file prefers the package of declarations (`@types`) to that file
-  (`tsconfig_paths_resolution.rs`).
 - `typesVersions` in a `package.json` and `${configDir}` in a `tsconfig.json` are
   not read.
 - The `exports` of a package are followed under every `moduleResolution`, and their

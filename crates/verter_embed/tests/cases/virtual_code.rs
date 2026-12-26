@@ -236,9 +236,15 @@ struct Store(Files);
 
 impl Store {
     fn new() -> Self {
+        Self::configured("{}")
+    }
+
+    /// With the configuration `config` for the project.
+    fn configured(config: &str) -> Self {
         Self(Files::new([
             ("/app/Row.vue", "<script setup lang=\"ts\">import type { Size } from 'sizes'\ndefineProps<{ size: Size }>()</script>"),
             ("/app/util.ts", "export * from 'sizes'\n"),
+            ("/app/tsconfig.json", config),
             ("/store/sizes@1/node_modules/sizes/package.json", r#"{ "name": "sizes", "types": "./index.d.ts" }"#),
             ("/store/sizes@1/node_modules/sizes/index.d.ts", "import { Unit } from 'units'\nexport type Size = [number, Unit]\n"),
             ("/store/sizes@1/node_modules/units/package.json", r#"{ "name": "units", "types": "./index.d.ts" }"#),
@@ -327,6 +333,25 @@ fn a_project_holds_every_file_its_imports_reach_under_the_name_they_find() {
 
     let again = virtual_project(&[input], Store::new()).expect("a project");
     assert_eq!(project, again);
+}
+
+/// A linked package has its own dependencies beside its stored copy, also when
+/// `paths` name the file in it with its extension.
+#[test]
+fn a_file_that_paths_name_in_a_linked_package_is_taken_from_where_it_is_stored() {
+    let main = ComponentInput::new("/app/main.ts", "import 'sizes'\n");
+    for target in ["index", "index.d.ts"] {
+        let paths = format!(r#"{{ "sizes": ["./node_modules/sizes/{target}"] }}"#);
+        let config = format!(r#"{{ "compilerOptions": {{ "paths": {paths} }} }}"#);
+        let project = virtual_project(&[main], Store::configured(&config)).expect("a project");
+        assert_lines(
+            &imports(&project),
+            "
+        /app/main.ts sizes -> /store/sizes@1/node_modules/sizes/index.d.ts (package)
+        /store/sizes@1/node_modules/sizes/index.d.ts units -> /store/sizes@1/node_modules/units/index.d.ts (package)
+        ",
+        );
+    }
 }
 
 /// Global declarations are imported by nobody: the configuration of an input
@@ -630,9 +655,33 @@ fn a_file_is_looked_up_with_the_widest_root_of_the_inputs_that_lead_to_it() {
         ("/w/lib/next.ts", "import 'dep'\nexport {}\n"),
         ("/w/node_modules/dep/index.d.ts", "export {}\n"),
     ]);
+    // Each of these leads to a file below another root over a package that only
+    // a lookup without a bound finds.
+    let over_packages = Files::new([
+        ("/w/a/file.d.ts", "import 'dep'\nimport 'to-c'\nexport {}\n"),
+        ("/w/b/file.d.ts", "import 'dep'\nimport 'to-a'\nexport {}\n"),
+        ("/w/c/file.d.ts", "import 'dep'\nimport 'to-b'\nexport {}\n"),
+        (
+            "/w/node_modules/to-a/index.d.ts",
+            "/// <reference path=\"../../a/file.d.ts\" />\nexport {}\n",
+        ),
+        (
+            "/w/node_modules/to-b/index.d.ts",
+            "/// <reference path=\"../../b/file.d.ts\" />\nexport {}\n",
+        ),
+        (
+            "/w/node_modules/to-c/index.d.ts",
+            "/// <reference path=\"../../c/file.d.ts\" />\nexport {}\n",
+        ),
+        ("/w/node_modules/dep/index.d.ts", "export {}\n"),
+    ]);
     let vue = |import: &str| {
         format!("<script setup lang=\"ts\">\n{import}\n</script>\n<template><p/></template>")
     };
+    let (own, to_a) = (vue("import './file'"), vue("import '../a/file'"));
+    let (to_b, to_c) = (vue("import '../b/file'"), vue("import '../c/file'"));
+    let own_and_a = vue("import './file'\nimport '../a/file'");
+    let (in_a, in_b, in_c) = ("/w/a/A.vue", "/w/b/B.vue", "/w/c/C.vue");
     let (none, near, dep) = (vue(""), vue("import './near'"), vue("import 'dep'"));
     let (outside, beside) = (vue("import '../lib/next'"), vue("import './next'"));
     let (a, b, c) = ("/w/app/A.vue", "/w/app/B.vue", "/w/lib/C.vue");
@@ -641,7 +690,7 @@ fn a_file_is_looked_up_with_the_widest_root_of_the_inputs_that_lead_to_it() {
     type Found<'a> = &'a [(&'a str, bool)];
     type Case<'a> = (&'a Files, Inputs<'a>, Found<'a>);
     // The program's inputs with their roots, and who finds the package.
-    let cases: [Case<'_>; 10] = [
+    let cases: [Case<'_>; 13] = [
         (
             &configured,
             &[(a, &near, wide)],
@@ -708,6 +757,47 @@ fn a_file_is_looked_up_with_the_widest_root_of_the_inputs_that_lead_to_it() {
             &apart,
             &[(a, &outside, narrow), (c, &beside, "/w/lib")],
             &[("/w/lib/next.ts", false)],
+        ),
+        // The first input leads to the file below its root only as long as
+        // nobody has bounded the lookups of the one below the other root.
+        (
+            &over_packages,
+            &[(in_a, &to_b, "/w/a"), (in_b, &own_and_a, "/w/b")],
+            &[
+                ("/w/a/file.d.ts", true),
+                ("/w/b/file.d.ts", false),
+                ("/w/c/file.d.ts", true),
+            ],
+        ),
+        // That takes several steps: what the last file is bounded by depends on
+        // the one before it, and so on.
+        (
+            &over_packages,
+            &[
+                (in_a, &to_b, "/w/a"),
+                (in_b, &own, "/w/b"),
+                (in_c, &to_a, "/w/c"),
+            ],
+            &[
+                ("/w/a/file.d.ts", true),
+                ("/w/b/file.d.ts", false),
+                ("/w/c/file.d.ts", false),
+            ],
+        ),
+        // Each bounds the next one's lookups only if its own have no bound, so
+        // that no answer fits all three. The first by path then has none.
+        (
+            &over_packages,
+            &[
+                (in_a, &to_b, "/w/a"),
+                (in_b, &to_c, "/w/b"),
+                (in_c, &to_a, "/w/c"),
+            ],
+            &[
+                ("/w/a/file.d.ts", true),
+                ("/w/b/file.d.ts", true),
+                ("/w/c/file.d.ts", false),
+            ],
         ),
     ];
     for (at, (files, inputs, expected)) in cases.into_iter().enumerate() {

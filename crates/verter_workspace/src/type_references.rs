@@ -9,6 +9,8 @@
 //!
 //! A package's `typesVersions` is not read.
 
+use std::collections::HashSet;
+
 use verter_resolution::{
     ancestor_dirs, exported_paths, split_package_specifier, tsconfig_path_candidates,
 };
@@ -133,7 +135,9 @@ pub fn installed_declarations(
 /// TypeScript tries them, each with whether it is the answer as it stands: a
 /// file that is there and whose extension the configuration writes. No
 /// declarations beside such a file take its place, as they do where the
-/// extension comes from the import. For a path, `paths` name nothing.
+/// extension comes from the import. Such a file of an installed package is named
+/// by where it is stored, since the package's own imports are looked up from
+/// there. For a path, `paths` name nothing.
 pub fn path_targets<'a>(
     ws: &'a dyn WorkspaceRead,
     project: &'a IdeProjectConfig,
@@ -145,9 +149,18 @@ pub fn path_targets<'a>(
     };
     let is_path = is_relative_specifier(name) || is_absolute_specifier(name);
     let targets = (!is_path).then(|| tsconfig_path_candidates(project, name));
-    targets.into_iter().flatten().map(move |(path, target)| {
+    let found = targets.into_iter().flatten().map(move |(path, target)| {
         let is_answer = names_a_file(target) && ws.file_exists(&path);
-        (path.to_string(), is_answer)
+        (path, is_answer)
+    });
+    // Two targets may lead to one file of which only the later names it.
+    let mut seen = HashSet::new();
+    let found = found.filter(move |found| seen.insert(found.clone()));
+    found.map(move |(path, is_answer)| {
+        let is_installed = path.split('/').any(|name| name == "node_modules");
+        let stored = (is_answer && is_installed).then(|| ws.realpath(&path));
+        let path = stored.flatten().unwrap_or_else(|| path.to_string());
+        (path, is_answer)
     })
 }
 
