@@ -21,8 +21,22 @@ function run(command, args, cwd = repository) {
   if (status !== 0) process.exit(status ?? 1);
 }
 
+/** Where Cargo builds to, which its configuration can move out of the checkout. */
+function cargoTargetDirectory() {
+  const { error, status, stdout } = spawnSync(
+    "cargo",
+    ["metadata", "--no-deps", "--format-version", "1"],
+    { cwd: repository, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+  );
+  if (error) throw error;
+  if (status !== 0) process.exit(status ?? 1);
+  return JSON.parse(stdout).target_directory;
+}
+
 run("pnpm", ["--filter", "@verter/native", "run", "build:debug"]);
 run("cargo", ["build", "-p", "verter_tsc"]);
+// The launcher of `verter-tsc` looks for the binary where Cargo is told to put it.
+process.env.CARGO_TARGET_DIR = cargoTargetDirectory();
 run("pnpm", ["--filter", "@verter/language-shared", "run", "build"]);
 run("pnpm", ["--filter", "@verter/unplugin", "run", "build"]);
 
