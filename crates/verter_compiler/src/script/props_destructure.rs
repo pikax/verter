@@ -11,10 +11,10 @@
 //! pattern is an ordinary destructure.
 
 use oxc_ast::ast::{
-    BindingPattern, CallExpression, Expression, PropertyKey, Statement, VariableDeclaration,
+    BindingPattern, CallExpression, Expression, Ident, PropertyKey, Statement, VariableDeclaration,
 };
 use oxc_ast::AstKind;
-use oxc_semantic::{Semantic, SemanticBuilder, SymbolId};
+use oxc_semantic::{Scoping, Semantic, SemanticBuilder, SymbolId};
 use oxc_span::GetSpan;
 use verter_macro_dto::RuntimeConstructor;
 
@@ -24,7 +24,7 @@ use crate::common::Span;
 use crate::compile::macro_scope_check::scope_message;
 use crate::diagnostics::CompilerErrorCode;
 use crate::template::binding::{is_simple_ident, BindingType};
-use crate::utils::oxc::vue::{ScriptItem, ScriptMacro};
+use crate::utils::oxc::vue::{MacroProperty, ScriptItem, ScriptMacro};
 
 /// The one destructured `defineProps()` declaration of a `<script setup>`.
 /// Every span is relative to the script's content.
@@ -38,6 +38,9 @@ pub(crate) struct PropsDestructure<'alloc> {
     props: Vec<DestructuredProp<'alloc>>,
     rest: Option<&'alloc str>,
     reads: Vec<PropRead>,
+    /// Another name for the props object, when a read stands below a `__props`
+    /// of the author's.
+    alias: Option<String>,
     problems: Vec<PropsDestructureProblem>,
 }
 
@@ -52,6 +55,8 @@ struct PropRead {
     span: Span,
     /// `{ label }`: the read is also the property's name.
     shorthand: bool,
+    /// `__props` means something of the author's here.
+    shadowed: bool,
 }
 
 /// A use of the pattern that cannot keep its meaning.
@@ -62,11 +67,11 @@ pub(crate) struct PropsDestructureProblem {
 }
 
 impl DestructuredProp<'_> {
-    fn access(&self) -> String {
+    fn access(&self, object: &str) -> String {
         if is_simple_ident(&self.key) {
-            format!("__props.{}", self.key)
+            format!("{object}.{}", self.key)
         } else {
-            format!("__props[{}]", js_string_literal(&self.key))
+            format!("{object}[{}]", js_string_literal(&self.key))
         }
     }
 
@@ -111,6 +116,7 @@ impl<'alloc> PropsDestructure<'alloc> {
             props: Vec::new(),
             rest: None,
             reads: Vec::new(),
+            alias: None,
             problems: Vec::new(),
         };
         let mut symbols: Vec<Option<SymbolId>> = Vec::new();
@@ -162,6 +168,9 @@ impl<'alloc> PropsDestructure<'alloc> {
             }
         }
         found.reads.sort_by_key(|read| read.span.start);
+        if found.reads.iter().any(|read| read.shadowed) {
+            found.alias = Some(free_name(semantic.scoping()));
+        }
         Some(found)
     }
 
@@ -179,9 +188,10 @@ impl<'alloc> PropsDestructure<'alloc> {
         symbol: SymbolId,
         semantic: &Semantic<'alloc>,
         items: &[ScriptItem<'alloc>],
-        watchers: &[(&str, &str)],
+        watchers: &[(SymbolId, &str)],
     ) {
-        for reference in semantic.scoping().get_resolved_references(symbol) {
+        let scoping = semantic.scoping();
+        for reference in scoping.get_resolved_references(symbol) {
             // A name inside a type has no value to redirect.
             if !reference.is_value() || reference.flags().is_value_as_type() {
                 continue;
@@ -205,7 +215,7 @@ impl<'alloc> PropsDestructure<'alloc> {
             }
             let parent = nodes.parent_kind(reference.node_id());
             if let AstKind::CallExpression(call) = parent {
-                if let Some(watcher) = watcher_of(call, span, watchers) {
+                if let Some(watcher) = watcher_of(call, span, scoping, watchers) {
                     let name = self.props[prop].local;
                     self.problem(
                         format!(
@@ -225,6 +235,9 @@ impl<'alloc> PropsDestructure<'alloc> {
                 prop,
                 span: span_of(span),
                 shorthand,
+                shadowed: scoping
+                    .find_binding(reference.scope_id(), "__props".into())
+                    .is_some(),
             });
         }
     }
@@ -246,8 +259,24 @@ impl<'alloc> PropsDestructure<'alloc> {
             ScriptItem::Macro(ScriptMacro::DefineOptions { span, .. }) if holds(*span) => {
                 Some("defineOptions")
             }
-            ScriptItem::Macro(ScriptMacro::DefineModel { span, .. }) if holds(*span) => {
-                Some("defineModel")
+            ScriptItem::Macro(ScriptMacro::DefineModel {
+                span,
+                options_object,
+                ..
+            }) if holds(*span) => {
+                let stays = options_object.as_ref().is_some_and(|options| {
+                    // Options read only at run time are also part of the
+                    // component, where a function is not run but a value is.
+                    let runs_late = |property: &MacroProperty<'_>| {
+                        options.static_eligibility.is_eligible() || property.callable.is_some()
+                    };
+                    options.properties.iter().any(|property| {
+                        matches!(property.name, "get" | "set")
+                            && holds(property.property_span)
+                            && runs_late(property)
+                    })
+                });
+                (!stays).then_some("defineModel")
             }
             _ => None,
         })
@@ -337,6 +366,9 @@ impl<'alloc> PropsDestructure<'alloc> {
     /// Replace the declaration and redirect every read.
     pub(super) fn rewrite(&self, content_start: u32, ctx: &mut ScriptContext<'alloc>) {
         let mut locals = Vec::new();
+        if let Some(alias) = &self.alias {
+            locals.push(format!("{alias} = __props"));
+        }
         for prop in self.props.iter().filter(|prop| prop.is_renamed()) {
             ctx.imports.push("_toRef");
             locals.push(format!(
@@ -370,16 +402,20 @@ impl<'alloc> PropsDestructure<'alloc> {
 
         for read in &self.reads {
             let prop = &self.props[read.prop];
+            let object = match &self.alias {
+                Some(alias) if read.shadowed => alias,
+                _ => "__props",
+            };
             let start = content_start + read.span.start;
             if read.shorthand {
                 ctx.out.prepend_alloc(start, &format!("{}: ", prop.local));
             }
             if !prop.is_renamed() {
-                ctx.out.prepend_alloc(start, "__props.");
+                ctx.out.prepend_alloc(start, &format!("{object}."));
                 ctx.out.add_sourcemap_location(start);
             } else {
                 ctx.out
-                    .overwrite(start, content_start + read.span.end, &prop.access());
+                    .overwrite(start, content_start + read.span.end, &prop.access(object));
             }
         }
     }
@@ -419,9 +455,27 @@ fn removable_span(statement: &VariableDeclaration<'_>, index: usize) -> Span {
     }
 }
 
-/// `(local name, Vue name)` of the imported functions that need a source to
-/// track, not the value read once.
-fn vue_watchers<'a>(program: &'a oxc_ast::ast::Program<'a>) -> Vec<(&'a str, &'static str)> {
+/// The first `__props_<n>` no name of the script uses.
+fn free_name(scoping: &Scoping) -> String {
+    let is_used = |name: &str| {
+        scoping.symbol_names().any(|used| used == name)
+            || scoping
+                .root_unresolved_references()
+                .contains_key(&Ident::from(name))
+    };
+    let mut number = 1_u32;
+    loop {
+        let name = format!("__props_{number}");
+        if !is_used(&name) {
+            return name;
+        }
+        number += 1;
+    }
+}
+
+/// The imported functions that need a source to track, not the value read
+/// once, each with Vue's name for it.
+fn vue_watchers(program: &oxc_ast::ast::Program<'_>) -> Vec<(SymbolId, &'static str)> {
     use oxc_ast::ast::ImportDeclarationSpecifier;
     program
         .body
@@ -440,7 +494,7 @@ fn vue_watchers<'a>(program: &'a oxc_ast::ast::Program<'a>) -> Vec<(&'a str, &'s
                     "toRef" => "toRef",
                     _ => return None,
                 };
-                Some((specifier.local.name.as_str(), name))
+                Some((specifier.local.symbol_id.get()?, name))
             }
             _ => None,
         })
@@ -450,7 +504,8 @@ fn vue_watchers<'a>(program: &'a oxc_ast::ast::Program<'a>) -> Vec<(&'a str, &'s
 fn watcher_of<'w>(
     call: &CallExpression<'_>,
     argument: oxc_span::Span,
-    watchers: &[(&str, &'w str)],
+    scoping: &Scoping,
+    watchers: &[(SymbolId, &'w str)],
 ) -> Option<&'w str> {
     let Expression::Identifier(callee) = &call.callee else {
         return None;
@@ -458,9 +513,12 @@ fn watcher_of<'w>(
     if call.arguments.first()?.span() != argument {
         return None;
     }
+    let called = scoping
+        .get_reference(callee.reference_id.get()?)
+        .symbol_id()?;
     watchers
         .iter()
-        .find(|(local, _)| *local == callee.name)
+        .find(|(watcher, _)| *watcher == called)
         .map(|(_, name)| *name)
 }
 

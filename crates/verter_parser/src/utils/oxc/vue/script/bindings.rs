@@ -154,9 +154,13 @@ fn classify_variable_declaration<'a>(
 
     for declarator in &decl.declarations {
         // Handle destructuring from defineProps
-        if is_const {
-            if let Some(init) = &declarator.init {
-                if is_define_props_call(init) {
+        if let Some(init) = &declarator.init {
+            if is_define_props_call(init) {
+                // Destructured props are props whatever the declaration's kind;
+                // `let props` is an ordinary variable that may change.
+                let reads_props = matches!(declarator.id, BindingPattern::ObjectPattern(_))
+                    && !matches!(init, Expression::CallExpression(call) if callee_identifier_name(&call.callee).as_deref() == Some("withDefaults"));
+                if is_const || reads_props {
                     extract_destructured_props(&declarator.id, entries);
                     // Also extract individual prop names so the template can use $props.propName
                     // even when the whole object is assigned to a variable.

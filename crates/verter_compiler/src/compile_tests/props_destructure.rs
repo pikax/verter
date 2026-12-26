@@ -64,6 +64,74 @@ type Label = typeof label;",
     );
 }
 
+/// A name of the author's between the read and `setup()` must not catch the
+/// read, and keeps its own meaning.
+#[test]
+fn a_read_below_a_name_of_the_generated_code_reaches_the_props() {
+    let code = runtime(
+        "const { label, 'a-b': dashed } = defineProps(['label', 'a-b']);
+const __props_1 = 1;
+const free = () => label;
+const read = (__props) => label + dashed + __props.x + __props_1;
+function own() { const __props = {}; return { label } }",
+    );
+    for expected in [
+        "__props_2 = __props",
+        "() => __props.label;",
+        "(__props) => __props_2.label + __props_2[\"a-b\"] + __props.x + __props_1",
+        "{ label: __props_2.label }",
+    ] {
+        assert!(code.contains(expected), "{expected}\n{code}");
+    }
+}
+
+/// `get` and `set` stay in `setup()`, where the props are; what describes the
+/// prop leaves it.
+#[test]
+fn a_model_accessor_reads_the_props() {
+    for (options, expected) in [
+        (
+            "{ get, set: (value) => value * step, default: 1 }",
+            "{ get: __props.get, set: (value) => value * __props.step }",
+        ),
+        (
+            "{ ...shared, set(value) { return value * step } }",
+            "{ ...shared, set(value) { return value * __props.step } })",
+        ),
+    ] {
+        let code = runtime(&format!(
+            "import {{ shared }} from './shared';\nconst {{ get, step }} = defineProps(['get', 'step']);\nconst model = defineModel({options});"
+        ));
+        assert!(
+            code.contains(&format!("_useModel(__props, \"modelValue\", {expected}")),
+            "{expected}\n{code}"
+        );
+    }
+}
+
+/// The kind of the declaration says nothing about where the values are.
+#[test]
+fn every_kind_of_declaration_reads_the_props() {
+    for kind in ["const", "let", "var"] {
+        let source = format!(
+            "<script setup>\n{kind} {{ label, step: by }} = defineProps(['label', 'step']);\nconst read = () => label;\n</script>\n<template><i>{{{{ label }}}} {{{{ by }}}}</i></template>"
+        );
+        let result = compile_sfc(&source);
+        assert!(result.errors.is_empty(), "{kind}: {:?}", result.errors);
+        let script = result.script.expect("a script").code;
+        let template = result.template.expect("a template").code;
+        assert!(script.contains("() => __props.label"), "{kind}\n{script}");
+        assert!(
+            template.contains("$props.label") && template.contains("$setup.by"),
+            "{kind}\n{template}"
+        );
+        assert!(
+            script.contains("__returned__ = { by, read }"),
+            "{kind}\n{script}"
+        );
+    }
+}
+
 #[test]
 fn a_rest_name_is_a_proxy_over_the_other_props() {
     let code = runtime("const { label, step: by, ...rest } = defineProps(['label', 'step', 'more']);\nconst more = () => rest.more + label;");
@@ -157,6 +225,21 @@ fn unsupported_uses_are_errors_at_their_position() {
             "a });",
             "defineOptions",
         ),
+        (
+            "const { a } = defineProps(['a']);\ndefineModel({ default: a, set: (value) => value });",
+            "a, set",
+            "defineModel",
+        ),
+        (
+            "import { shared } from './shared';\nconst { a } = defineProps(['a']);\ndefineModel({ ...shared, default: a });",
+            "a });",
+            "defineModel",
+        ),
+        (
+            "import { watch as observe } from 'vue';\nconst { a } = defineProps(['a']);\nconst run = () => observe(a, () => {});",
+            "a, () =>",
+            "should not be passed directly to watch()",
+        ),
     ] {
         let source = format!("<script setup>\n{script}\n</script>\n<template><i>x</i></template>");
         let result = compile_sfc(&source);
@@ -181,10 +264,11 @@ fn unsupported_uses_are_errors_at_their_position() {
     }
 
     // A getter keeps the read inside a function, and a same-named import from
-    // elsewhere is not Vue's.
+    // elsewhere or a nearer declaration is not Vue's.
     for script in [
         "import { watch } from 'vue';\nconst { a } = defineProps(['a']);\nwatch(() => a, () => {});",
         "import { watch } from './watch';\nconst { a } = defineProps(['a']);\nwatch(a);",
+        "import { watch } from 'vue';\nconst { a } = defineProps(['a']);\nfunction invoke(watch) { watch(a) }",
     ] {
         runtime(script);
     }
