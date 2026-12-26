@@ -297,6 +297,8 @@ pnpm add -D sass
 
 Without `sass`, such a block fails the build at the block's position; so does an SCSS syntax error, with the Sass compiler's own message.
 
+`<style lang="less">` and `<style lang="stylus">` go to the bundler's own loader or plugin for the language. An unscoped block works on every bundler. A scoped block works under webpack and Rspack, where the rule for the language must contain `css-loader` (see [webpack](/guide/webpack#style-loaders)); other bundlers refuse it. CSS modules in these languages are refused outside Vite.
+
 ## HMR
 
 Verter does not update a mounted component in place.

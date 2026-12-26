@@ -1,6 +1,7 @@
 import type { UnpluginFactory } from "unplugin";
 import { createUnplugin } from "unplugin";
 import { existsSync, statSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import type { ResolvedConfig, UserConfig } from "vite";
 import type { VerterPluginOptions, VerterFrameworkLanguage } from "./core/types";
 import { EXPORT_HELPER_CODE } from "./core/constants";
@@ -21,11 +22,13 @@ import {
   executeTransform,
   planLoad,
   planTransform,
+  scopingAfterLoader,
   transformIncludes,
 } from "./core/pipeline/plan";
 import type { HookOutput } from "./core/pipeline/plan";
 import { commonDirectory, componentDeclaration, declarationName } from "./core/declarations";
 import { checkTypes } from "./core/type-check";
+import { styleRequestOf, type ScopedStyleLoaderOptions } from "./scoped-style-loader";
 
 export type {
   VerterPluginOptions,
@@ -61,6 +64,11 @@ interface HookContextLike {
 interface GenerateContextLike extends HookContextLike {
   getModuleIds(): Iterable<string>;
   emitFile(file: { type: "asset"; fileName: string; source: string }): unknown;
+}
+
+/** What the plugin adds to a webpack or Rspack configuration. */
+interface LoaderCompilerLike {
+  options: { module: { rules: unknown[] } };
 }
 
 type OutputBundleLike = Record<string, { isEntry?: boolean; facadeModuleId?: string | null }>;
@@ -219,11 +227,46 @@ function createFrameworkFactory(
       }
     }
 
+    /** Scopes the styles that a loader of webpack or Rspack compiles. */
+    function addScopedStyleLoader(compiler: LoaderCompilerLike): void {
+      const options: ScopedStyleLoaderOptions = {
+        scopingOf(resource) {
+          const { active, pipeline } = ensureSession();
+          const identified = active.identify(
+            styleRequestOf(resource) ?? resource,
+            graphOf(active, undefined),
+          );
+          return scopingAfterLoader(
+            identified,
+            active.binding,
+            pipeline,
+            demandContext(active, undefined),
+          );
+        },
+      };
+      compiler.options.module.rules.push({
+        enforce: "post",
+        resource: (path: string) => styleRequestOf(path) !== null,
+        use: [
+          {
+            loader: fileURLToPath(new URL("./scoped-style-loader.cjs", import.meta.url)),
+            options,
+          },
+        ],
+      });
+    }
+
     // Build instrumentation: VERTER_TIMING=1 prints the pipeline's work counters at buildEnd.
     const timing = process.env.VERTER_TIMING === "1";
 
     return {
       name: "unplugin-verter",
+
+      // Loaders run from the last to the first. The plugin serves a style, so
+      // the loaders of the user's rule for it have to come after the plugin's.
+      ...(meta.framework === "webpack" || meta.framework === "rspack"
+        ? { enforce: "pre" as const }
+        : {}),
 
       resolveId(id) {
         const { active } = ensureSession();
@@ -348,6 +391,9 @@ function createFrameworkFactory(
 
       rollup: { generateBundle: emitDeclarations as never },
       rolldown: { generateBundle: emitDeclarations as never },
+
+      webpack: addScopedStyleLoader as never,
+      rspack: addScopedStyleLoader as never,
 
       // Vite-specific hooks
       vite: {

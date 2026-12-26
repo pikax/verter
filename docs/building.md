@@ -170,20 +170,23 @@ not map back. In development `css.devSourcemap` turns them on.
 A construct Verter cannot compile fails the build with its name, file, line and
 column. These are the known ones:
 
-| Construct                                                   | What happens                                                                                       |
-| ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| A preprocessor that is not installed (Pug, Sass, Less, ...) | Error at the block. Install the preprocessor                                                       |
-| A `lang` no preprocessor is known for                       | Error at the block                                                                                 |
-| `src` naming a file that cannot be read                     | Error at the block                                                                                 |
-| Custom elements (`isCustomElement`)                         | Error at the tag. Without the option, the tag compiles as a component that Vue looks up by name    |
-| `delimiters` other than `{{ }}`                             | Error when the plugin starts                                                                       |
-| A custom block with `lang` and no `customBlocks` handler    | Error at the block                                                                                 |
-| A custom block without `lang` that no plugin handles        | The bundler's own error. It names the file and `type=<block>`, not the position in the `.vue` file |
-| A macro called twice                                        | Error at the second call                                                                           |
-| `declarations` under webpack, Rspack, esbuild or Farm       | Error when the plugin starts                                                                       |
-| Declaration files for Svelte components                     | None are written                                                                                   |
-| Declaration files for components outside the project root   | Not written; the build warns and names the component                                               |
-| Updating a mounted component in development                 | Not offered; the page reloads                                                                      |
+| Construct                                                      | What happens                                                                                       |
+| -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| A preprocessor that is not installed (Pug, Sass, Less, ...)    | Error at the block. Install the preprocessor                                                       |
+| A `lang` no preprocessor is known for                          | Error at the block                                                                                 |
+| `src` naming a file that cannot be read                        | Error at the block                                                                                 |
+| Custom elements (`isCustomElement`)                            | Error at the tag. Without the option, the tag compiles as a component that Vue looks up by name    |
+| `delimiters` other than `{{ }}`                                | Error when the plugin starts                                                                       |
+| A custom block with `lang` and no `customBlocks` handler       | Error at the block                                                                                 |
+| A custom block without `lang` that no plugin handles           | The bundler's own error. It names the file and `type=<block>`, not the position in the `.vue` file |
+| A macro called twice                                           | Error at the second call                                                                           |
+| `declarations` under webpack, Rspack, esbuild or Farm          | Error when the plugin starts                                                                       |
+| Less or Stylus with `scoped`, outside Vite, webpack and Rspack | Error at the block                                                                                 |
+| Less or Stylus as a CSS module, outside Vite                   | Error at the block                                                                                 |
+| `v-bind()` in scoped Less or Stylus, outside Vite              | Error naming the component                                                                         |
+| Declaration files for Svelte components                        | None are written                                                                                   |
+| Declaration files for components outside the project root      | Not written; the build warns and names the component                                               |
+| Updating a mounted component in development                    | Not offered; the page reloads                                                                      |
 
 Every other `template` option of `@vitejs/plugin-vue` is accepted and has no
 effect.

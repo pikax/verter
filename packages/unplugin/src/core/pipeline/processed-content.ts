@@ -9,8 +9,14 @@ import type {
   VerterHost,
 } from "@verter/native";
 import type { ProcessedStageId } from "../host-session/identity";
+import type { AuthoredStyleBlock } from "../host-session/catalog";
 import type { SessionBinding } from "../host-session/session";
-import { copyCapturedBlockContentEcho, preprocessBlock } from "../preprocessor";
+import {
+  copyCapturedBlockContentEcho,
+  isLoaderStyle,
+  preprocessBlock,
+  PreprocessError,
+} from "../preprocessor";
 import { PipelineRefusalError } from "./admission";
 import type { DemandContext } from "./carrier-demand";
 import type { PipelineCounters } from "./counters";
@@ -44,6 +50,71 @@ export interface ProcessedContentEnvelope {
 
 export function stageIdOf(request: HostPreprocessorRequest): ProcessedStageId {
   return `${request.contentClass}:${request.lang}` as ProcessedStageId;
+}
+
+/** An inline Less or Stylus block that a loader of the bundler compiles. */
+export interface LoaderStyle {
+  /** The ordinal of the style block. */
+  readonly index: number;
+  readonly request: HostPreprocessorRequest;
+  readonly scoped: boolean;
+}
+
+/**
+ * The style blocks a loader of the bundler compiles. Outside Vite only webpack
+ * and Rspack let the plugin work on the CSS between that loader and the next,
+ * and scoping has to happen there. Class names of a CSS module are needed
+ * before any loader ran. Throws `PreprocessError` for a block that would come
+ * out unscoped or without its class names.
+ */
+export function loaderStyles(
+  requests: readonly HostPreprocessorRequest[],
+  styles: () => readonly AuthoredStyleBlock[],
+  adapter: SessionBinding["adapter"],
+): LoaderStyle[] {
+  const left = requests.filter(isLoaderStyle);
+  if (left.length === 0) return [];
+  const blocks = styles();
+  return left.map((request) => {
+    const index = blocks.findIndex((block) => block.blockToken === request.blockToken);
+    const block = blocks[index];
+    if (!block) throw new Error("the host asked for a style block the file does not have");
+    const refuse = (reason: string): never => {
+      const error = new PreprocessError(
+        `[verter] Cannot preprocess style lang="${request.lang}": ${reason}`,
+        reason,
+      );
+      error.blockToken = request.blockToken;
+      throw error;
+    };
+    if (block.module) refuse("outside Vite, a CSS module is written in CSS, SCSS or Sass only");
+    if (block.scoped && adapter !== "webpack" && adapter !== "rspack") {
+      refuse(`under ${adapter}, a scoped style is written in CSS, SCSS or Sass only`);
+    }
+    return { index, request, scoped: block.scoped };
+  });
+}
+
+/** What the compiler gets for a block whose CSS exists only after the bundler's loader ran. */
+const LOADER_STYLE_PLACEHOLDER = "/* compiled by a loader of the bundler */";
+
+function loaderStyleEnvelope(request: HostPreprocessorRequest): ProcessedContentEnvelope {
+  return {
+    echo: copyCapturedBlockContentEcho(request),
+    sourceSpaceToken: request.sourceSpaceToken,
+    inputHash: request.contentHash,
+    stage: stageIdOf(request),
+    dialect: request.lang,
+    processorIdentity: "bundler-loader",
+    processorVersion: null,
+    configFingerprint: "null",
+    code: LOADER_STYLE_PLACEHOLDER,
+    codeHash: hashBlockContent(LOADER_STYLE_PLACEHOLDER),
+    sourceMap: null,
+    sourceMapHash: null,
+    dependencies: [],
+    diagnostics: [],
+  };
 }
 
 /** Run the external stage for one request. Throws `PreprocessError` when it gives no result. */
@@ -127,7 +198,8 @@ function refusalFromOverrideError(error: unknown, carrier: string): PipelineRefu
 
 /**
  * Process every request of `upsert` that this host owns (style requests are
- * the bundler's when it has a CSS pipeline), hand the results to the native
+ * the bundler's when it has a CSS pipeline, and `styles` are those a loader of
+ * the bundler compiles), hand the results to the native
  * host in one call, and register their dependencies with the bundler.
  * A host refusal rejects with `PipelineRefusalError` (`need-inputs` or `stale`).
  */
@@ -138,11 +210,18 @@ export async function applyProcessedContent(
   binding: SessionBinding,
   ctx: DemandContext,
   counters: PipelineCounters,
+  styles: readonly LoaderStyle[] = [],
 ): Promise<readonly ProcessedContentEnvelope[]> {
   const envelopes: ProcessedContentEnvelope[] = [];
   for (const request of upsert.preprocessorRequests ?? []) {
     // The bundler's own CSS pipeline handles styles.
     if (binding.hostCssPipeline && request.contentClass === "style") continue;
+    const style = styles.find((candidate) => candidate.request === request);
+    if (style) {
+      // The compiler scopes CSS only. It takes an unscoped block as authored.
+      if (style.scoped) envelopes.push(loaderStyleEnvelope(request));
+      continue;
+    }
     envelopes.push(await processBlock(request, carrier, binding));
   }
   if (envelopes.length === 0) return envelopes;

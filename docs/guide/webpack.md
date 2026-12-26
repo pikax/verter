@@ -76,6 +76,8 @@ module.exports = {
 };
 ```
 
+`<style lang="less">` and `<style lang="stylus">` are compiled by your own rule for the language (`/\.less$/`, `/\.stylus$/`). A scoped block needs `css-loader` in that rule, in front of the loader of the language: Verter scopes the CSS between the two. CSS modules, and `v-bind()` in a scoped block, are supported in CSS, SCSS and Sass only.
+
 ## HMR Behavior
 
 Verter does not update a mounted component in place. webpack-dev-server accepts the changed module, and the component on the page keeps its old output until you reload. Set `devServer.hot` to `false` to have the dev server reload the page for you.

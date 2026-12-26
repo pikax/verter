@@ -22,6 +22,7 @@ import { unpluginFactory } from "../../index";
 import { PipelineRefusalError } from "./admission";
 import { CarrierPipeline, type CarrierDemandKey, type DemandContext } from "./carrier-demand";
 import { createPipelineCounters } from "./counters";
+import { scopingAfterLoader } from "./plan";
 import { applyProcessedContent, processBlock, toBlockOverride } from "./processed-content";
 
 vi.mock("pug", () => ({
@@ -109,6 +110,62 @@ function keyOf(session: BundlerHostSession, path: string): CarrierDemandKey {
     graph: session.graphFor({}),
   };
 }
+
+describe("a style in a language that a loader of the bundler compiles", () => {
+  const LESS = "@shade: red;\n.a { .b { color: @shade; } }";
+  const component = (attributes: string, style = LESS) =>
+    `<script setup>const size = "1px"</script>\n<template><p class="a">x</p></template>\n` +
+    `<style lang="less"${attributes}>${style}</style>`;
+
+  async function demand(session: BundlerHostSession, source: string) {
+    const path = writeCarrier("Less.vue", source);
+    const pipeline = new CarrierPipeline(session);
+    const record = await pipeline.demand(
+      keyOf(session, path),
+      { kind: "bundler", code: source },
+      contextOf(session),
+    );
+    const scoping = () =>
+      scopingAfterLoader(
+        session.identify(`${path}?vue&type=style&index=0&lang.less`, session.graphFor({})),
+        session.binding,
+        pipeline,
+        contextOf(session),
+      );
+    return { style: record.compiledStyles[0], scoping };
+  }
+
+  it.each(["webpack", "rollup"])(
+    "serves an unscoped block as authored under %s",
+    async (adapter) => {
+      const source = component("", `${LESS}\n.c { width: v-bind(size); }`);
+
+      const { style, scoping } = await demand(open({ adapter }), source);
+
+      expect(style.code).toContain("@shade: red;");
+      expect(style.code).toContain("width: var(--");
+      expect(await scoping()).toBeNull();
+    },
+  );
+
+  it("scopes a block after the loader, and refuses a v-bind() it could not set", async () => {
+    const { style, scoping } = await demand(open({ adapter: "webpack" }), component(" scoped"));
+
+    expect(style.code).toBe(LESS);
+    const scope = (await scoping())!;
+    expect(scope(".a .b { color: red; }")).toMatch(/\.a \.b\[data-v-[\w-]+\]/);
+    expect(() => scope(".a { width: v-bind(size); }")).toThrow(/Less\.vue: v-bind\(\)/);
+  });
+
+  it.each([
+    ["rollup", " scoped"],
+    ["webpack", " module"],
+  ])("fails under %s for a block with%s", async (adapter, attributes) => {
+    await expect(demand(open({ adapter }), component(attributes))).rejects.toThrow(
+      /<style lang="less"> cannot be compiled/,
+    );
+  });
+});
 
 describe("processed content envelope", () => {
   it("returns the host's stamps unchanged", async () => {

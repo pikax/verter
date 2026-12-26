@@ -49,7 +49,12 @@ import {
 import { typeTargetOf } from "../macro-type-hydration";
 import { createPipelineCounters, type PipelineCounters } from "./counters";
 import { PreprocessError } from "../preprocessor";
-import { applyProcessedContent } from "./processed-content";
+import {
+  applyProcessedContent,
+  loaderStyles,
+  type LoaderStyle,
+  type ProcessedContentEnvelope,
+} from "./processed-content";
 import { styleLaneFor, type ModuleIdOf } from "./plan";
 import { DependencyRouteTable } from "./route-table";
 import {
@@ -391,16 +396,28 @@ export class CarrierPipeline {
 
     // Preprocess non-native blocks (Pug, CoffeeScript, custom; style skipped
     // when the bundler has a CSS pipeline).
-    const processed = await applyProcessedContent(
-      host,
-      key.rawPath,
-      upsert,
-      binding,
-      ctx,
-      counters,
-    ).catch((error: unknown) => {
+    let forLoader: LoaderStyle[] = [];
+    let processed: readonly ProcessedContentEnvelope[];
+    try {
+      if (framework === "vue" && lane === "compiled") {
+        forLoader = loaderStyles(
+          upsert.preprocessorRequests ?? [],
+          () => styleEntries(carrierSections(host, owner), code, resolved.externalFiles),
+          binding.adapter,
+        );
+      }
+      processed = await applyProcessedContent(
+        host,
+        key.rawPath,
+        upsert,
+        binding,
+        ctx,
+        counters,
+        forLoader,
+      );
+    } catch (error) {
       throw locatedPreprocessError(host, key.rawPath, code, error);
-    });
+    }
     // A file an external stage read is part of what the record was built from,
     // so a change to it retires the record like a change to a hydrated type file.
     closure = new Set([
@@ -464,7 +481,12 @@ export class CarrierPipeline {
       profile,
       main,
       authoredStyles,
-      compiledStyles: admitted.styles,
+      compiledStyles: admitted.styles.map((style, index) => {
+        const left = forLoader.find((candidate) => candidate.scoped && candidate.index === index);
+        if (!left) return style;
+        const { content, lang } = left.request;
+        return { code: content, map: null, lang, awaitsScope: true };
+      }),
       nodes: admitted.nodes,
       closure,
     };

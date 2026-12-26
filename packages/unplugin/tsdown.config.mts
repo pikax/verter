@@ -23,6 +23,8 @@ export default defineConfig({
     "src/farm.ts",
     "src/vue.ts",
     "src/sveltejs.ts",
+    // Not a public entry: webpack and Rspack load it by its path.
+    "src/scoped-style-loader.ts",
   ],
   format: ["cjs", "esm"],
   dts: true,

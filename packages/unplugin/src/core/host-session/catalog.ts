@@ -34,6 +34,8 @@ export interface CompiledStyle {
   readonly code: string;
   readonly map: string | null;
   readonly lang: string;
+  /** `code` is authored: the bundler's loader compiles it, and scoping follows. */
+  readonly awaitsScope?: boolean;
 }
 
 /** Everything published for one carrier in one graph. Immutable once published. */

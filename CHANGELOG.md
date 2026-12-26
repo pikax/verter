@@ -32,6 +32,8 @@ For Vue builds with `@verter/unplugin`, described in
 - Keep the `get` and `set` of `defineModel`, and compile a typed `defineOptions` to valid JavaScript
 - Report a second call of a single-use macro, and a script that does not parse, at its position
 - Import component styles once when the bundler owns them
+- Compile inline Less and Stylus outside Vite with the bundler's own loader, scoped blocks included under webpack and Rspack
+- Let `css-loader` and `style-loader` process component styles under webpack and Rspack
 - Name the missing platform package when `verter-tsc` finds no binary, instead of starting itself without end
 
 ## [0.0.1-beta.7] - 2026-10-19

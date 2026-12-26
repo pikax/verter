@@ -1,0 +1,157 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Window } from "happy-dom";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+
+const packageRoot = fileURLToPath(new URL("../..", import.meta.url));
+const lessDemo = join(packageRoot, "e2e/app/src/components/styles/LessDemo.vue");
+const require = createRequire(import.meta.url);
+
+/** The parts of a webpack or Rspack configuration a test changes. */
+interface Configuration {
+  plugins: unknown[];
+  module: { rules: Array<{ test: RegExp; use: unknown }> };
+}
+
+interface Stats {
+  toJson(options: object): { errors?: Array<{ message: string }> };
+}
+
+type Bundler = (
+  configuration: object,
+  done: (error: Error | null, stats?: Stats) => void,
+) => { close(done: () => void): void };
+
+const bundlers: Array<[name: string, bundler: () => Bundler]> = [
+  ["webpack", () => require("webpack")],
+  ["rspack", () => require("@rspack/core").rspack],
+];
+
+let directory: string;
+let window: Window;
+
+beforeAll(() => {
+  directory = mkdtempSync(join(tmpdir(), "verter-bundler-styles-"));
+  window = new Window({ url: "http://localhost/" });
+  for (const name of ["window", "document", "Element", "SVGElement", "MathMLElement", "Node"]) {
+    const value = name === "window" ? window : (window as unknown as Record<string, unknown>)[name];
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+  }
+});
+
+afterAll(() => {
+  window.close();
+  rmSync(directory, { recursive: true, force: true });
+});
+
+beforeEach(() => {
+  window.document.head.innerHTML = "";
+  window.document.body.innerHTML = '<div id="app"></div>';
+});
+
+/**
+ * Bundles one component with the configuration of the bundler's example
+ * application, changed by `adjust`, and returns the bundle's text.
+ */
+async function bundle(
+  name: string,
+  bundler: Bundler,
+  entry: string,
+  adjust: (rules: Configuration["module"]["rules"]) => Configuration["module"]["rules"] = (rules) =>
+    rules,
+): Promise<string> {
+  const file = require.resolve(`../bundlers/${name}/${name}.config.js`);
+  // Every build has a plugin instance of its own.
+  delete require.cache[file];
+  const configuration = require(file) as Configuration;
+  const output = join(directory, name);
+  const errors = await new Promise<string[]>((done, fail) => {
+    const compiler = bundler(
+      {
+        ...configuration,
+        context: packageRoot,
+        entry,
+        devtool: false,
+        externals: { vue: "commonjs vue" },
+        module: { rules: adjust(configuration.module.rules) },
+        output: { path: output, filename: "bundle.js", library: { type: "commonjs2" } },
+        // Without the page of the example application.
+        plugins: configuration.plugins.slice(0, 1),
+      },
+      (error, stats) => {
+        compiler.close(() => {
+          if (error) fail(error);
+          else done(stats!.toJson({ errors: true }).errors!.map(({ message }) => message));
+        });
+      },
+    );
+  });
+  if (errors.length > 0) throw new Error(errors.join("\n"));
+  return readFileSync(join(output, "bundle.js"), "utf8");
+}
+
+/** Mounts the component a bundle exports, with the styles the bundle adds to the page. */
+function mount(code: string): void {
+  const module = { exports: {} as { default: object } };
+  new Function("module", "exports", "require", code)(module, module.exports, require);
+  const { createApp } = require("vue") as typeof import("vue");
+  createApp(module.exports.default).mount(window.document.querySelector("#app") as never);
+}
+
+const colorOf = (selector: string): string =>
+  window.getComputedStyle(window.document.querySelector(selector)!).color;
+
+describe.each(bundlers)("inline styles under %s", (name, load) => {
+  it("compiles Less with the bundler's own loader and scopes the result", async () => {
+    mount(await bundle(name, load(), lessDemo));
+
+    expect(colorOf('[data-testid="less-text"]')).toBe("rgb(0, 128, 0)");
+    const css = window.document.head.textContent;
+    expect(css).toMatch(/\.primary\[data-v-[\w-]+\]/);
+    expect(css).not.toContain("@primary-color");
+  });
+
+  it("gives Stylus to the bundler's own loader and scopes only the scoped block", async () => {
+    const component = join(directory, "Stylus.vue");
+    writeFileSync(
+      component,
+      '<template><p class="note">note</p></template>\n' +
+        '<style lang="stylus">\npaper = rgb(4, 5, 6)\n.note\n  background-color paper\n</style>\n' +
+        '<style lang="stylus" scoped>\nshade = rgb(1, 2, 3)\n.note\n  color shade\n</style>\n',
+    );
+    // In the place of `stylus-loader`: it answers the authored Stylus only.
+    const loader = join(directory, "stylus-loader.cjs");
+    writeFileSync(
+      loader,
+      `const compiled = ${JSON.stringify({
+        "paper = rgb(4, 5, 6)\n.note\n  background-color paper":
+          ".note { background-color: rgb(4, 5, 6); }",
+        "shade = rgb(1, 2, 3)\n.note\n  color shade": ".note { color: rgb(1, 2, 3); }",
+      })};\n` +
+        "module.exports = (source) => {\n" +
+        "  const css = compiled[source.trim()];\n" +
+        "  if (!css) throw new Error(`not the authored Stylus: ${source}`);\n" +
+        "  return css;\n" +
+        "};\n",
+    );
+    const code = await bundle(name, load(), component, (rules) => [
+      ...rules,
+      { test: /\.stylus$/, use: ["style-loader", "css-loader", loader] },
+    ]);
+    mount(code);
+
+    const css = window.document.head.textContent;
+    expect(css).toMatch(/\.note \{ background-color: rgb\(4, 5, 6\)/);
+    expect(css).toMatch(/\.note\[data-v-[\w-]+\]\s*\{\s*color: rgb\(1, 2, 3\)/);
+    expect(colorOf(".note")).toBe("rgb(1, 2, 3)");
+  });
+
+  it("fails the build when no loader takes the language", async () => {
+    await expect(
+      bundle(name, load(), lessDemo, (rules) => rules.filter(({ test }) => !test.test("a.less"))),
+    ).rejects.toThrow(/LessDemo\.vue/);
+  });
+});

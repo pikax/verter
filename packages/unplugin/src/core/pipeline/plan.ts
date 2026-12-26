@@ -270,6 +270,36 @@ export async function executeTransform(
   }
 }
 
+/**
+ * The scoping of a style that a loader of the bundler compiles, to run on the
+ * loader's CSS. `null` for a request whose bytes are served as scoped as they
+ * have to be.
+ */
+export async function scopingAfterLoader(
+  identification: ModuleIdentification,
+  binding: SessionBinding,
+  pipeline: CarrierPipeline,
+  ctx: DemandContext,
+): Promise<((css: string) => string) | null> {
+  const plan = planTransform(identification, binding);
+  if (plan.kind !== "style-compiled") return null;
+  const record = await pipeline.demand(plan.key, { kind: "disk" }, ctx);
+  const style = record.compiledStyles[plan.index];
+  if (!style?.awaitsScope) return null;
+  return (css) => {
+    const scopeId = componentIdOf(record);
+    const result = publishTransformedVueStyle(css, { scopeId, scoped: true });
+    // The component sets the variables of the blocks its compile saw.
+    if (result.vBindVars.length > 0) {
+      throw new Error(
+        `[verter] ${record.rawPath}: v-bind() in <style lang="${style.lang}" scoped> is not ` +
+          `supported here: write the block in CSS, SCSS or Sass`,
+      );
+    }
+    return result.code;
+  };
+}
+
 /** The id of one of a carrier's sub-modules, in the host's own spelling. */
 export type ModuleIdOf = (node: HostVirtualNodeKind, lang?: string) => string;
 

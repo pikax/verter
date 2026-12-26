@@ -42,6 +42,16 @@ export class PreprocessError extends Error {
   }
 }
 
+/** A style this package has no compiler for, and a loader of the bundler can compile. */
+export function isLoaderStyle(request: HostPreprocessorRequest): boolean {
+  return (
+    request.contentClass === "style" &&
+    request.availability === "nativeAvailable" &&
+    request.lang !== "scss" &&
+    request.lang !== "sass"
+  );
+}
+
 /** The error of a block no installed or configured tool can process. */
 function noPreprocessor(
   contentClass: string,

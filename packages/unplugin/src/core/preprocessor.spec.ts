@@ -68,9 +68,9 @@ describe("style preprocessing failures outside Vite", () => {
 
   it("names the lang no preprocessor owns", async () => {
     await expect(
-      preprocessStyle("stylus", "a\n  color red", "/test/Styl.vue", null),
+      preprocessStyle("postcss", "a { color: red }", "/test/Post.vue", null),
     ).rejects.toMatchObject({
-      message: expect.stringContaining('lang="stylus" in /test/Styl.vue'),
+      message: expect.stringContaining('lang="postcss" in /test/Post.vue'),
       reason: expect.any(String),
     });
   });
