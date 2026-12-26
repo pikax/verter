@@ -450,13 +450,16 @@ fn type_references_are_found_in_the_configured_type_roots() {
 
 /// TypeScript looks everywhere for declarations before it takes code, so those
 /// another package has for this one count, and code is never part of a program.
+/// Only a file that `paths` names with its extension ends the search at once.
 #[test]
 fn an_import_of_a_package_leads_to_its_declarations_before_its_code() {
     let main = r#"{ "main": "main.js" }"#;
     let files = Files::new([
         (
             "/w/app/tsconfig.json",
-            r#"{ "compilerOptions": { "paths": { "mapped": ["./own.js"] } } }"#,
+            r#"{ "compilerOptions": { "paths": {
+                "mapped": ["./own.js"], "bare": ["./own"], "absent": ["./absent.js"]
+            } } }"#,
         ),
         ("/w/app/own.js", "export {}\n"),
         ("/w/app/node_modules/declared/package.json", main),
@@ -477,13 +480,18 @@ fn an_import_of_a_package_leads_to_its_declarations_before_its_code() {
             "/w/app/node_modules/@types/mapped/index.d.ts",
             "export {}\n",
         ),
+        ("/w/app/node_modules/@types/bare/index.d.ts", "export {}\n"),
+        (
+            "/w/app/node_modules/@types/absent/index.d.ts",
+            "export {}\n",
+        ),
         ("/w/app/node_modules/above/package.json", main),
         ("/w/app/node_modules/above/main.js", "export {}\n"),
         ("/w/node_modules/above/index.d.ts", "export {}\n"),
         ("/w/app/node_modules/code/package.json", main),
         ("/w/app/node_modules/code/main.js", "export {}\n"),
     ]);
-    let text = "import 'declared'\nimport 'declared/sub'\nimport '@scope/name'\nimport 'mapped'\nimport 'above'\nimport 'code'\nimport './own.js'\n";
+    let text = "import 'declared'\nimport 'declared/sub'\nimport '@scope/name'\nimport 'mapped'\nimport 'bare'\nimport 'absent'\nimport 'above'\nimport 'code'\nimport './own.js'\n";
     let main = ComponentInput::new("/w/app/main.ts", text).with_root("/w");
     let project = virtual_project(&[main], files).expect("a project");
     assert_lines(
@@ -492,7 +500,9 @@ fn an_import_of_a_package_leads_to_its_declarations_before_its_code() {
         /w/app/main.ts declared -> /w/app/node_modules/@types/declared/index.d.ts (package)
         /w/app/main.ts declared/sub -> /w/app/node_modules/@types/declared/sub.d.ts (package)
         /w/app/main.ts @scope/name -> /w/app/node_modules/@types/scope__name/index.d.ts (package)
-        /w/app/main.ts mapped -> /w/app/node_modules/@types/mapped/index.d.ts (package)
+        /w/app/main.ts mapped -> /w/app/own.js
+        /w/app/main.ts bare -> /w/app/node_modules/@types/bare/index.d.ts (package)
+        /w/app/main.ts absent -> /w/app/node_modules/@types/absent/index.d.ts (package)
         /w/app/main.ts above -> /w/node_modules/above/index.d.ts (package)
         /w/app/main.ts code -> /w/app/node_modules/code/main.js (package)
         /w/app/main.ts ./own.js -> /w/app/own.js
@@ -503,9 +513,10 @@ fn an_import_of_a_package_leads_to_its_declarations_before_its_code() {
         held,
         [
             "/w/app/main.ts",
+            "/w/app/node_modules/@types/absent/index.d.ts",
+            "/w/app/node_modules/@types/bare/index.d.ts",
             "/w/app/node_modules/@types/declared/index.d.ts",
             "/w/app/node_modules/@types/declared/sub.d.ts",
-            "/w/app/node_modules/@types/mapped/index.d.ts",
             "/w/app/node_modules/@types/scope__name/index.d.ts",
             "/w/app/own.js",
             "/w/node_modules/above/index.d.ts",

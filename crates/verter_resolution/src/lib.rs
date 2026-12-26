@@ -38,6 +38,7 @@ pub use package_target_resolution::exported_paths;
 pub use path_utils::resolve_known_dependency_id;
 pub use resolve_frame::ResolveFrame;
 pub use resolver_attempt_view::ResolverAttemptView;
+pub use tsconfig_paths_resolution::tsconfig_path_candidates;
 
 #[must_use]
 pub fn probe_extensions() -> &'static [&'static str] {

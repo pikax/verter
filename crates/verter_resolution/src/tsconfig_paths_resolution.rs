@@ -199,7 +199,7 @@ pub(crate) fn resolve_path_mapping_target(
 /// produces, flattened — pure string logic (pattern matching +
 /// wildcard substitution), no I/O, matching `probe_path_resolution`'s
 /// own candidate-list-then-evaluate shape.
-fn tsconfig_path_candidates<'a>(
+pub fn tsconfig_path_candidates<'a>(
     project: &'a verter_session_query::resolution::IdeProjectConfig,
     specifier: &'a str,
 ) -> impl Iterator<Item = Arc<str>> + 'a {

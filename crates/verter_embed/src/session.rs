@@ -242,8 +242,9 @@ impl ProjectFiles {
             };
             Rc::new(Scope {
                 root: root.to_owned(),
-                workspace: self.workspace_of(root, vec![configured]),
+                workspace: self.workspace_of(root, vec![configured.clone()]),
                 project,
+                configured,
                 resolved: RefCell::default(),
                 #[cfg(test)]
                 lookups: std::cell::Cell::default(),
@@ -341,6 +342,7 @@ pub(crate) struct Scope {
     pub(crate) workspace: MemoryWorkspace,
     /// The project the program is.
     pub(crate) project: ProjectOwnership,
+    configured: IdeProjectConfig,
     /// What each import led to, by the importer's directory and the specifier.
     /// The answer depends on nothing else: the files and the project stay as
     /// they are, and all files of a directory look in the same places.
@@ -382,7 +384,13 @@ impl Scope {
             return found;
         }
         // Whatever declares a package anywhere comes before its code.
-        installed_declarations(&self.workspace, &self.root, importer, specifier).or(found)
+        let Self {
+            workspace,
+            configured,
+            root,
+            ..
+        } = self;
+        installed_declarations(workspace, configured, root, importer, specifier).or(found)
     }
 }
 

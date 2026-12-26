@@ -9,9 +9,11 @@
 //!
 //! A package's `typesVersions` is not read.
 
-use verter_resolution::{ancestor_dirs, exported_paths, split_package_specifier};
+use verter_resolution::{
+    ancestor_dirs, exported_paths, split_package_specifier, tsconfig_path_candidates,
+};
 use verter_session_query::resolution::{
-    is_absolute_specifier, is_relative_specifier, join_paths, parent_dir,
+    is_absolute_specifier, is_relative_specifier, join_paths, parent_dir, IdeProjectConfig,
 };
 
 use crate::config::load_type_roots;
@@ -111,13 +113,22 @@ impl TypeReferences {
 /// import of the file `importer`, belongs to. These are its own or those of its
 /// `@types` package, and nothing is looked for above the directory `boundary`.
 ///
-/// TypeScript takes them before the code of a package that lies nearer.
+/// TypeScript takes them before the code of a package that lies nearer. It does
+/// not look for them when the `paths` of the program's `project` name a file for
+/// the import with its extension: that file is the answer, code or not.
 pub fn installed_declarations(
     ws: &dyn WorkspaceRead,
+    project: &IdeProjectConfig,
     boundary: &str,
     importer: &str,
     name: &str,
 ) -> Option<String> {
+    let names_code = |path: &str| SPELLINGS.iter().any(|(written, _)| path.ends_with(written));
+    if tsconfig_path_candidates(project, name)
+        .any(|path| names_code(&path) && ws.file_exists(&path))
+    {
+        return None;
+    }
     let declarations = Declarations(ws);
     declarations.stored(declarations.installed(boundary, importer, name))
 }
