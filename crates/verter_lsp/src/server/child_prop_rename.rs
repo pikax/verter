@@ -14,13 +14,13 @@
 
 use tower_lsp_server::ls_types::{GotoDefinitionResponse, Location, Position, Range, Uri};
 
+use verter_session_query::analysis::component_contract::{self, ContractMember};
+
 use crate::documents::line_index::LineIndex;
 use crate::documents::uri_to_canonical_id;
 use crate::type_provider::merge;
 
-use super::server_utils::{
-    attr_name_match_rank, location_from_span, select_best_ranked_candidate, to_pascal_case,
-};
+use super::server_utils::location_from_span;
 use super::{ResolvedComponentDocument, TypeProviderContext, VerterLanguageServer};
 
 /// ALL mapped [`Location`]s of a [`GotoDefinitionResponse`] — the full candidate
@@ -111,8 +111,6 @@ pub(super) struct ChildPropUsage {
     pub(super) parent_prop_name: String,
     /// The `.vue` byte span of just the prop NAME on the usage.
     pub(super) parent_prop_name_span: verter_span::Span,
-    /// Whether the usage is a same-name shorthand (`:bar` with no expression).
-    pub(super) parent_is_shorthand: bool,
     /// The child component's `{carrier}.ts` PUBLIC-API provider path (the surface
     /// the INLINE cross-file prop rename's declaration leg is synthesized against).
     pub(super) child_carrier_api_path: String,
@@ -213,12 +211,11 @@ pub(super) enum ChildPropRenameClass {
 }
 
 impl VerterLanguageServer {
-    /// SHARED `<Child prop=…>` prop-usage resolution: walk the template
-    /// components, find the usage whose prop NAME span contains the cursor, and
-    /// resolve the child component. This is the ONE place the component match +
-    /// prop `name_span` containment + child resolution lives, so goto-definition
-    /// (the props branch of [`Self::try_component_contract_definition`]) and
-    /// cross-file rename ([`Self::classify_child_prop_rename`]) cannot drift on it.
+    /// Resolve the `<Child prop=…>` usage whose prop NAME span contains the
+    /// cursor, and the child component. Which prop is meant is the answer of
+    /// [`component_contract::contract_use_at`], which goto-definition
+    /// ([`Self::try_component_contract_definition`]) asks too, so the two paths
+    /// cannot drift on it.
     ///
     /// Returns [`ChildPropUsageClass::NotChildProp`] when the cursor is not on a
     /// child component's prop name, or the child is not a resolvable component.
@@ -227,62 +224,43 @@ impl VerterLanguageServer {
         uri: &Uri,
         position: &Position,
     ) -> ChildPropUsageClass {
-        let Some(doc) = self.documents.get(uri) else {
-            return ChildPropUsageClass::NotChildProp;
+        self.child_prop_usage_at_cursor(uri, position)
+            .map_or(ChildPropUsageClass::NotChildProp, |usage| {
+                ChildPropUsageClass::Resolved(Box::new(usage))
+            })
+    }
+
+    fn child_prop_usage_at_cursor(
+        &self,
+        uri: &Uri,
+        position: &Position,
+    ) -> Option<ResolvedChildPropUsage> {
+        let doc = self.documents.get(uri)?;
+        let analysis = self.documents.get_analysis(uri)?;
+        let template = analysis.template.as_ref()?;
+        let offset = doc.line_index.position_to_offset(position)?;
+        let used = component_contract::contract_use_at(template, &doc.source, offset)?;
+        // The cursor must be on a prop NAME (not a value / directive).
+        let ContractMember::Prop {
+            name, name_span, ..
+        } = used.member
+        else {
+            return None;
         };
-        let Some(analysis) = self.documents.get_analysis(uri) else {
-            return ChildPropUsageClass::NotChildProp;
-        };
-        let Some(template) = analysis.template.as_ref() else {
-            return ChildPropUsageClass::NotChildProp;
-        };
-        let Some(offset) = doc.line_index.position_to_offset(position) else {
-            return ChildPropUsageClass::NotChildProp;
-        };
+        let child = self.resolve_component_document_for_usage(uri, &analysis, used.component)?;
+        let child_carrier_api_path = verter_session_query::resolution::carrier_api_provider_path(
+            &uri_to_canonical_id(&child.uri),
+        );
 
-        for element in &template.elements {
-            if !element.is_component {
-                continue;
-            }
-            let Some(component) = template.components.iter().find(|c| {
-                offset >= c.span.start
-                    && offset < c.span.end
-                    && (c.name == element.tag || c.name == to_pascal_case(&element.tag))
-            }) else {
-                continue;
-            };
-
-            // The cursor must be on a prop NAME (not a value / directive).
-            let Some(prop) = component
-                .props
-                .iter()
-                .find(|prop| offset >= prop.name_span.start && offset < prop.name_span.end)
-            else {
-                continue;
-            };
-
-            let Some(child) = self.resolve_component_document_for_usage(uri, &analysis, component)
-            else {
-                continue;
-            };
-
-            let child_canonical = uri_to_canonical_id(&child.uri);
-            let child_carrier_api_path =
-                verter_session_query::resolution::carrier_api_provider_path(&child_canonical);
-
-            return ChildPropUsageClass::Resolved(Box::new(ResolvedChildPropUsage {
-                usage: ChildPropUsage {
-                    parent_uri: uri.clone(),
-                    parent_prop_name: prop.name.clone(),
-                    parent_prop_name_span: prop.name_span,
-                    parent_is_shorthand: prop.is_shorthand,
-                    child_carrier_api_path,
-                },
-                child,
-            }));
-        }
-
-        ChildPropUsageClass::NotChildProp
+        Some(ResolvedChildPropUsage {
+            usage: ChildPropUsage {
+                parent_uri: uri.clone(),
+                parent_prop_name: name,
+                parent_prop_name_span: name_span,
+                child_carrier_api_path,
+            },
+            child,
+        })
     }
 
     /// Resolve a `<Child prop=…>` usage to the prop's child `.vue` DECLARATION span
@@ -299,13 +277,10 @@ impl VerterLanguageServer {
         &self,
         resolved: &ResolvedChildPropUsage,
     ) -> Option<verter_span::Span> {
-        let requested = resolved.usage.parent_prop_name.as_str();
-        select_best_ranked_candidate(resolved.child.analysis.macros.iter().flat_map(|mac| {
-            mac.prop_fields.iter().filter_map(move |field| {
-                attr_name_match_rank(requested, &field.name).map(|rank| (rank, field.span, ()))
-            })
-        }))
-        .map(|(_, span, ())| span)
+        component_contract::macro_prop_declaration(
+            &resolved.child.analysis,
+            &resolved.usage.parent_prop_name,
+        )
     }
 
     /// Slice the DECLARED prop name from the child source at `inline_decl_span`

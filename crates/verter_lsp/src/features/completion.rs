@@ -3,6 +3,7 @@
 // AST-based cursor context detection via cursor_context module.
 
 use tower_lsp_server::ls_types::*;
+use verter_session_query::analysis::component_contract::name_match_rank;
 use verter_session_query::analysis::file_analysis::FileAnalysisSnapshot;
 
 use verter_session::carrier_publication_store::RegisteredFileStructure;
@@ -1826,7 +1827,7 @@ fn slot_name_completions(
     }
     let is_used = |name: &str| {
         used.iter()
-            .any(|used_name| crate::server::attr_name_match_rank(name, used_name).is_some())
+            .any(|used_name| name_match_rank(name, used_name).is_some())
     };
 
     let mut items = Vec::new();

@@ -12,6 +12,7 @@ use tower_lsp_server::ls_types::*;
 use verter_semantic::analysis::{match_selector, MatchResult};
 use verter_session_query::analysis::file_analysis::FileAnalysisSnapshot;
 use verter_session_query::analysis::script_snapshot::DomQueryCallSite;
+use verter_session_query::analysis::template_directives;
 use verter_session_query::analysis::types::DomQueryKind;
 
 use verter_session::carrier_publication_store::RegisteredFileStructure;
@@ -110,71 +111,17 @@ pub fn definition_at_position(
     // yields no identifier word, and the whole template section below is
     // word-guarded. Built-ins have no authored target (fail-closed empty);
     // unknown directives stay silent.
-    if in_template {
-        if let Some(ref template) = analysis.template {
-            for el in &template.elements {
-                for dir in &el.directives {
-                    if crate::features::hover_directive_names::is_known_builtin_directive_pub(
-                        &dir.name,
-                    ) {
-                        continue;
-                    }
-                    let region_end = dir
-                        .arg_span
-                        .as_ref()
-                        .map(|span| span.start)
-                        .unwrap_or(dir.name_end);
-                    if (offset as u32) < dir.span.start || (offset as u32) >= region_end {
-                        continue;
-                    }
-                    let binding_name =
-                        crate::features::hover_directive_names::custom_directive_binding_name(
-                            &dir.name,
-                        );
-                    if let Some(binding) = analysis.bindings.iter().find(|b| b.name == binding_name)
-                    {
-                        if binding.span.start > 0 || binding.span.end > 0 {
-                            return span_definition(
-                                binding.span.start,
-                                binding.span.end,
-                                line_index,
-                            );
-                        }
-                        return None;
-                    }
-                    for import in &analysis.imports {
-                        for ib in &import.bindings {
-                            if ib.name == binding_name {
-                                if let Some(ref cid) = import.resolved_canonical_id {
-                                    if let Some(result) = try_precise_cross_file(
-                                        cid,
-                                        &binding_name,
-                                        resolve_export_location,
-                                    ) {
-                                        return Some(result);
-                                    }
-                                    return None;
-                                }
-                                if let Some(resolved) =
-                                    resolve_path.as_ref().and_then(|rp| rp(&import.source))
-                                {
-                                    if let Some(result) = try_precise_cross_file(
-                                        &resolved,
-                                        &binding_name,
-                                        resolve_export_location,
-                                    ) {
-                                        return Some(result);
-                                    }
-                                    return None;
-                                }
-                            }
-                        }
-                    }
-                    // No authored declaration found → silent.
-                    return None;
-                }
-            }
-        }
+    let template = analysis.template.as_deref().filter(|_| in_template);
+    if let Some(directive) = template
+        .and_then(|template| template_directives::custom_directive_at(template, offset as u32))
+    {
+        return script_name_definition(
+            &template_directives::binding_name(&directive.name),
+            analysis,
+            line_index,
+            resolve_export_location,
+            resolve_path,
+        );
     }
 
     let word = word_at_offset(source, offset);
@@ -266,88 +213,22 @@ pub fn definition_at_position(
 
             // Check if cursor is on a v-on directive argument (@click, @input, etc.)
             // → navigate to the handler binding in script
-            if let Some(ref template) = analysis.template {
-                for el in &template.elements {
-                    for dir in &el.directives {
-                        if dir.name == "on" {
-                            if let Some(ref arg_span) = dir.arg_span {
-                                if (offset as u32) >= arg_span.start
-                                    && (offset as u32) < arg_span.end
-                                {
-                                    if el.is_component {
-                                        // Component event names resolve through the child
-                                        // component's emits/props, not the parent handler.
-                                        return None;
-                                    }
-
-                                    // Find matching event handler with a named binding
-                                    if let Some(handler) =
-                                        template.event_handlers.iter().find(|h| {
-                                            h.event_name == *dir.argument.as_deref().unwrap_or("")
-                                                && h.span.start == el.span.start
-                                                && h.span.end == el.span.end
-                                        })
-                                    {
-                                        if let Some(ref binding_name) = handler.handler_binding {
-                                            // Look up in bindings
-                                            if let Some(b) = analysis
-                                                .bindings
-                                                .iter()
-                                                .find(|b| b.name == *binding_name)
-                                            {
-                                                if b.span.start > 0 || b.span.end > 0 {
-                                                    return span_definition(
-                                                        b.span.start,
-                                                        b.span.end,
-                                                        line_index,
-                                                    );
-                                                }
-                                            }
-                                            // Look up in imports
-                                            for import in &analysis.imports {
-                                                for ib in &import.bindings {
-                                                    if ib.name == *binding_name {
-                                                        if let Some(ref cid) =
-                                                            import.resolved_canonical_id
-                                                        {
-                                                            if let Some(result) =
-                                                                try_precise_cross_file(
-                                                                    cid,
-                                                                    binding_name,
-                                                                    resolve_export_location,
-                                                                )
-                                                            {
-                                                                return Some(result);
-                                                            }
-                                                            return None;
-                                                        }
-                                                        if let Some(resolved) = resolve_path
-                                                            .as_ref()
-                                                            .and_then(|rp| rp(&import.source))
-                                                        {
-                                                            if let Some(result) =
-                                                                try_precise_cross_file(
-                                                                    &resolved,
-                                                                    binding_name,
-                                                                    resolve_export_location,
-                                                                )
-                                                            {
-                                                                return Some(result);
-                                                            }
-                                                            return None;
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    // No handler binding found → return None for this directive
-                                    return None;
-                                }
-                            }
-                        }
-                    }
+            if let Some((element, listener)) = template
+                .and_then(|template| template_directives::listener_at(template, offset as u32))
+            {
+                // Component event names resolve through the child component's
+                // emits/props, not the parent handler.
+                if element.is_component {
+                    return None;
                 }
+                let handler = template_directives::named_handler(source, listener)?;
+                return script_name_definition(
+                    &source[handler.start as usize..handler.end as usize],
+                    analysis,
+                    line_index,
+                    resolve_export_location,
+                    resolve_path,
+                );
             }
 
             // Check if cursor is inside a class or id attribute — navigate to
@@ -681,6 +562,34 @@ fn try_precise_cross_file(
     let resolve = resolve_export_location?;
     let loc = resolve(canonical_id, binding_name)?;
     Some(GotoDefinitionResponse::Scalar(loc))
+}
+
+/// Where the script declares `name`, followed to the export it is imported
+/// from. An import that leads nowhere has no answer here: the type provider
+/// may still have one.
+#[allow(clippy::type_complexity)]
+fn script_name_definition(
+    name: &str,
+    analysis: &FileAnalysisSnapshot,
+    line_index: &LineIndex,
+    resolve_export_location: Option<&dyn Fn(&str, &str) -> Option<Location>>,
+    resolve_path: Option<&dyn Fn(&str) -> Option<String>>,
+) -> Option<GotoDefinitionResponse> {
+    if let Some(binding) = analysis.bindings.iter().find(|b| b.name == name) {
+        if binding.span.start > 0 || binding.span.end > 0 {
+            return span_definition(binding.span.start, binding.span.end, line_index);
+        }
+    }
+    let (import, binding) = analysis.imports.iter().find_map(|import| {
+        let binding = import.bindings.iter().find(|b| b.name == name)?;
+        Some((import, binding))
+    })?;
+    let file = match &import.resolved_canonical_id {
+        Some(canonical_id) => canonical_id.clone(),
+        None => resolve_path?(&import.source)?,
+    };
+    let exported = binding.imported_name.as_deref().unwrap_or(name);
+    try_precise_cross_file(&file, exported, resolve_export_location)
 }
 
 /// Create a same-file definition response from analysis span data.

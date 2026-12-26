@@ -18,6 +18,9 @@
 use std::sync::Arc;
 
 use verter_session::framework::{ComponentContractAvailability, PublicSlot};
+use verter_session_query::analysis::component_contract::{
+    name_match_rank, select_best_ranked_candidate,
+};
 use verter_type_expr::{SyntheticCarrierKey, TypeExpr};
 
 /// Per-request deepened display views for ONE rank-matched slot's bindings,
@@ -43,24 +46,22 @@ impl SlotBindingDeepenView {
 
 /// Select the contract slot the authored `slot_name` addresses — the ONE
 /// rank-match selection shared by the hover builder and the deepen scoping
-/// (kebab↔camel equivalence via `attr_name_match_rank`, deterministic
+/// (kebab↔camel equivalence via `name_match_rank`, deterministic
 /// tie-break via `select_best_ranked_candidate`).
 #[must_use]
 pub fn select_contract_slot<'contract>(
     slots: &'contract [PublicSlot],
     slot_name: &str,
 ) -> Option<&'contract PublicSlot> {
-    crate::server::select_best_ranked_candidate(slots.iter().enumerate().filter_map(
-        |(index, slot)| {
-            crate::server::attr_name_match_rank(slot_name, &slot.name).map(|rank| {
-                (
-                    rank,
-                    verter_span::Span::new(index as u32, index as u32),
-                    slot,
-                )
-            })
-        },
-    ))
+    select_best_ranked_candidate(slots.iter().enumerate().filter_map(|(index, slot)| {
+        name_match_rank(slot_name, &slot.name).map(|rank| {
+            (
+                rank,
+                verter_span::Span::new(index as u32, index as u32),
+                slot,
+            )
+        })
+    }))
     .map(|(_, _, slot)| slot)
 }
 

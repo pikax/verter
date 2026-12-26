@@ -1,5 +1,6 @@
 //! Owned per-file analysis records produced by the parser front-end.
 
+pub mod component_contract;
 pub mod component_meta;
 pub mod fact_projection;
 pub mod field_path;
@@ -14,6 +15,7 @@ pub mod signature_params;
 pub mod style;
 pub mod template;
 pub mod template_class_facts;
+pub mod template_directives;
 pub mod top_level_owners;
 pub mod type_expand;
 pub mod types;

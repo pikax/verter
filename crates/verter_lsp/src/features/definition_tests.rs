@@ -2669,7 +2669,10 @@ fn test_go_to_definition_event_handler_click() {
                             (click_offset + 1) as u32,
                             (click_offset + 6) as u32,
                         )),
-                        expression_span: None,
+                        expression_span: Some(verter_span::Span::new(
+                            (click_offset + 8) as u32,
+                            (click_offset + 19) as u32,
+                        )),
                         modifier_spans: vec![],
                     }],
                     v_for: None,

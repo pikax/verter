@@ -11,6 +11,7 @@
 
 use tower_lsp_server::ls_types::{Hover, HoverContents, MarkupContent, MarkupKind};
 use verter_session_query::analysis::file_analysis::FileAnalysisSnapshot;
+use verter_session_query::analysis::template_directives;
 
 use crate::features::hover::{hover_for_word, VerterHoverResult};
 
@@ -72,36 +73,6 @@ const BUILTIN_DIRECTIVE_DOCS: &[(&str, &str)] = &[
     ),
 ];
 
-/// Directive names with dedicated hovers elsewhere (`model`, `slot`) or the
-/// built-in documentation table — everything else is a CUSTOM directive.
-fn is_known_builtin_directive(name: &str) -> bool {
-    name == "model"
-        || name == "slot"
-        || BUILTIN_DIRECTIVE_DOCS
-            .iter()
-            .any(|(builtin, _)| *builtin == name)
-}
-
-/// Crate-visible wrapper for the definition path's custom-directive filter.
-pub(crate) fn is_known_builtin_directive_pub(name: &str) -> bool {
-    is_known_builtin_directive(name)
-}
-
-/// The name-token hover region of a directive: from the directive start up to
-/// its argument (or to the end of the raw name when arg-less). Argument
-/// positions have their own resolution (child props/events/slots), never a
-/// directive-name hover.
-fn directive_name_region(
-    dir: &verter_session_query::analysis::template::TemplateDirective,
-) -> (u32, u32) {
-    let end = dir
-        .arg_span
-        .as_ref()
-        .map(|span| span.start)
-        .unwrap_or(dir.name_end);
-    (dir.span.start, end)
-}
-
 /// Doc hover for a built-in directive NAME token (`v-if`, `v-for`, `v-bind`, …).
 pub fn builtin_directive_name_hover(
     offset: u32,
@@ -110,8 +81,8 @@ pub fn builtin_directive_name_hover(
     let template = analysis.template.as_deref()?;
     for el in &template.elements {
         for dir in &el.directives {
-            let (region_start, region_end) = directive_name_region(dir);
-            if offset < region_start || offset >= region_end {
+            let name = template_directives::name_span(dir);
+            if offset < name.start || offset >= name.end {
                 continue;
             }
             let doc = BUILTIN_DIRECTIVE_DOCS
@@ -132,21 +103,6 @@ pub fn builtin_directive_name_hover(
         }
     }
     None
-}
-
-/// Resolve a custom directive's authored binding name through Vue's
-/// registration rule: `v-my-thing` → `vMyThing` (kebab→camel with the `v`
-/// prefix); an already-camelized `vMyThing` spelling maps to itself.
-pub fn custom_directive_binding_name(directive_name: &str) -> String {
-    let mut chars = directive_name.chars();
-    if chars.next() == Some('v')
-        && chars
-            .next()
-            .is_some_and(|second| second.is_ascii_uppercase())
-    {
-        return directive_name.to_string();
-    }
-    format!("v{}", crate::server::to_pascal_case(directive_name))
 }
 
 /// Svelte directive-keyword documentation (D6). Fires on the KEYWORD token
@@ -231,18 +187,9 @@ pub fn custom_directive_name_hover(
     analysis: &FileAnalysisSnapshot,
 ) -> Option<VerterHoverResult> {
     let template = analysis.template.as_deref()?;
-    for el in &template.elements {
-        for dir in &el.directives {
-            if is_known_builtin_directive(&dir.name) {
-                continue;
-            }
-            let (region_start, region_end) = directive_name_region(dir);
-            if offset < region_start || offset >= region_end {
-                continue;
-            }
-            let binding_name = custom_directive_binding_name(&dir.name);
-            return hover_for_word(&binding_name, analysis);
-        }
-    }
-    None
+    let directive = template_directives::custom_directive_at(template, offset)?;
+    hover_for_word(
+        &template_directives::binding_name(&directive.name),
+        analysis,
+    )
 }

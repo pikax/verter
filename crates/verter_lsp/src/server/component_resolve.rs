@@ -8,9 +8,8 @@
 //! The sibling lives as a private child module under `server/mod.rs` so it sees
 //! the parent's private struct fields without visibility widening.
 
-use std::collections::HashSet;
-
 use tower_lsp_server::ls_types::{GotoDefinitionResponse, Hover, Location, Position, Range, Uri};
+use verter_session_query::analysis::component_contract::{self, ContractMember};
 
 use crate::documents::carrier_structure::project_carrier_blocks;
 use crate::documents::line_index::LineIndex;
@@ -18,12 +17,9 @@ use crate::documents::uri_to_canonical_id;
 use crate::features::hover;
 use crate::type_provider::merge;
 
-use super::child_prop_rename::ChildPropUsageClass;
 use super::server_utils::{
-    attr_name_match_rank, event_name_match_rank, extract_word_at_offset,
-    goto_response_from_locations, is_default_export_component_carrier, listener_prop_candidates,
-    location_from_span, push_unique_location, resolve_import_path, select_best_ranked_candidate,
-    to_pascal_case,
+    goto_response_from_locations, is_default_export_component_carrier, location_from_span,
+    resolve_import_path, to_pascal_case,
 };
 use super::{ResolvedComponentDocument, VerterLanguageServer};
 
@@ -409,102 +405,6 @@ impl VerterLanguageServer {
         self.resolved_component_document(&child_canonical_id)
     }
 
-    pub(super) fn collect_component_event_definition_locations(
-        &self,
-        child: &ResolvedComponentDocument,
-        event_name: &str,
-    ) -> Vec<Location> {
-        let mut locations = Vec::new();
-        let mut seen = HashSet::new();
-
-        let mut emit_locations = Vec::new();
-        for mac in child.analysis.macros.iter() {
-            if mac.kind != verter_session_query::analysis::types::AnalyzedMacroKind::DefineEmits {
-                continue;
-            }
-            for emit_field in &mac.emit_fields {
-                if let Some(rank) = event_name_match_rank(event_name, &emit_field.name) {
-                    if let Some(location) =
-                        location_from_span(&child.uri, &child.line_index, emit_field.span)
-                    {
-                        emit_locations.push((rank, location));
-                    }
-                }
-            }
-        }
-        if let Some(template) = child.analysis.template.as_ref() {
-            for emit in &template.emit_definitions {
-                if !emit.is_declared {
-                    continue;
-                }
-                if let Some(rank) = event_name_match_rank(event_name, &emit.event_name) {
-                    if let Some(location) =
-                        location_from_span(&child.uri, &child.line_index, emit.span)
-                    {
-                        emit_locations.push((rank, location));
-                    }
-                }
-            }
-        }
-        emit_locations.sort_by_key(|(rank, location)| {
-            (
-                *rank,
-                location.range.start.line,
-                location.range.start.character,
-                location.range.end.line,
-                location.range.end.character,
-            )
-        });
-        for (_, location) in emit_locations {
-            push_unique_location(&mut locations, &mut seen, location);
-        }
-
-        let prop_candidates = listener_prop_candidates(event_name);
-        let mut prop_locations = Vec::new();
-        for mac in child.analysis.macros.iter() {
-            for prop_field in &mac.prop_fields {
-                if let Some(rank) = prop_candidates
-                    .iter()
-                    .position(|candidate| candidate == &prop_field.name)
-                {
-                    if let Some(location) =
-                        location_from_span(&child.uri, &child.line_index, prop_field.span)
-                    {
-                        prop_locations.push((rank, location));
-                    }
-                }
-            }
-        }
-        if let Some(template) = child.analysis.template.as_ref() {
-            for prop_definition in &template.prop_definitions {
-                if let Some(rank) = prop_candidates
-                    .iter()
-                    .position(|candidate| candidate == &prop_definition.name)
-                {
-                    if let Some(location) =
-                        location_from_span(&child.uri, &child.line_index, prop_definition.span)
-                    {
-                        prop_locations.push((rank, location));
-                    }
-                }
-            }
-        }
-        prop_locations.sort_by_key(|(rank, location)| {
-            (
-                *rank,
-                location.range.start.line,
-                location.range.start.character,
-                location.range.end.line,
-                location.range.end.character,
-            )
-        });
-        for (_, location) in prop_locations {
-            push_unique_location(&mut locations, &mut seen, location);
-        }
-
-        locations
-    }
-
     pub(super) fn resolve_definition_path(
         &self,
         canonical_id: &str,
@@ -619,6 +519,11 @@ impl VerterLanguageServer {
     /// Unified component contract resolution: props, events, v-model, slots.
     /// Runs BEFORE `definition_at_position` and returns `Some` if any contract
     /// surface was hit, or `None` to fall through to normal definition logic.
+    ///
+    /// Which member is meant, and where the child declares it, is
+    /// [`component_contract`]'s answer. Navigation-only additions (the parent
+    /// binding of a shorthand prop) stay here: they are NOT safe rename
+    /// declarations.
     pub(super) fn try_component_contract_definition(
         &self,
         uri: &Uri,
@@ -628,205 +533,37 @@ impl VerterLanguageServer {
         let analysis = self.documents.get_analysis(uri)?;
         let template = analysis.template.as_ref()?;
         let offset = doc.line_index.position_to_offset(position)?;
+        let used = component_contract::contract_use_at(template, &doc.source, offset)?;
+        let child = self.resolve_component_document_for_usage(uri, &analysis, used.component)?;
 
-        // ── Props (cursor on a `<Child prop=…>` prop NAME) ──────────────────
-        // SHARED resolution with cross-file rename: component match + prop
-        // `name_span` containment + child resolution come from the one
-        // `resolve_child_prop_usage_at_cursor`, so the two paths cannot drift. The
-        // navigation conveniences below (shorthand parent binding, template-level
-        // prop definitions, the final navigate-to-child-file fallback) stay
-        // goto-definition-ONLY — they are NOT safe rename declarations, so rename
-        // must not inherit them. A prop-name cursor is mutually exclusive with the
-        // directive cursors the events/v-model/slot loop handles.
-        if let ChildPropUsageClass::Resolved(resolved) =
-            self.resolve_child_prop_usage_at_cursor(uri, position)
+        let mut locations = Vec::new();
+        if let ContractMember::Prop {
+            name,
+            is_shorthand: true,
+            ..
+        } = &used.member
         {
-            let mut locations = Vec::new();
-
-            // For shorthand props, also resolve the parent binding.
-            if resolved.usage.parent_is_shorthand {
-                if let Some(parent_def) = self.resolve_template_identifier(
-                    uri,
-                    &analysis,
-                    &doc.line_index,
-                    &resolved.usage.parent_prop_name,
-                ) {
-                    match parent_def {
-                        GotoDefinitionResponse::Scalar(loc) => locations.push(loc),
-                        GotoDefinitionResponse::Array(locs) => locations.extend(locs),
-                        GotoDefinitionResponse::Link(links) => {
-                            locations.extend(links.into_iter().map(|link| Location {
-                                uri: link.target_uri,
-                                range: link.target_selection_range,
-                            }));
-                        }
-                    }
+            match self.resolve_template_identifier(uri, &analysis, &doc.line_index, name) {
+                Some(GotoDefinitionResponse::Scalar(loc)) => locations.push(loc),
+                Some(GotoDefinitionResponse::Array(locs)) => locations.extend(locs),
+                Some(GotoDefinitionResponse::Link(links)) => {
+                    locations.extend(links.into_iter().map(|link| Location {
+                        uri: link.target_uri,
+                        range: link.target_selection_range,
+                    }));
                 }
-            }
-
-            // Find matching prop field in child's defineProps (the safe rename decl).
-            // Kebab ↔ camel equivalence so `:my-prop` lands on `myProp`.
-            if let Some(decl_span) = self.resolve_child_macro_prop_declaration(&resolved) {
-                if let Some(loc) =
-                    location_from_span(&resolved.child.uri, &resolved.child.line_index, decl_span)
-                {
-                    locations.push(loc);
-                }
-            } else if let Some(child_template) = resolved.child.analysis.template.as_ref() {
-                // Fallback: template-level prop definitions (navigation convenience).
-                let requested = resolved.usage.parent_prop_name.as_str();
-                let best = select_best_ranked_candidate(
-                    child_template
-                        .prop_definitions
-                        .iter()
-                        .filter_map(|prop_def| {
-                            attr_name_match_rank(requested, &prop_def.name)
-                                .map(|rank| (rank, prop_def.span, ()))
-                        }),
-                );
-                if let Some((_, span, ())) = best {
-                    if let Some(loc) =
-                        location_from_span(&resolved.child.uri, &resolved.child.line_index, span)
-                    {
-                        locations.push(loc);
-                    }
-                }
-            }
-            // Fail closed when the child has no matching prop declaration.
-            // A file-start fallback would paint a Ctrl+hover underline for
-            // undeclared attribute names (mis-mapped affordance). Shorthand
-            // may still surface the parent binding alone.
-            if !locations.is_empty() {
-                return Some(goto_response_from_locations(locations));
-            }
-            // Cursor was on a prop name for a resolved child; do not fall through
-            // to generic word navigation / TypeProvider on the same token.
-            return None;
-        }
-
-        for element in &template.elements {
-            if !element.is_component && element.tag != "template" {
-                continue;
-            }
-
-            // For <template #slot> elements, find the parent component. The props
-            // hit is handled BEFORE this loop via the shared usage resolver; this
-            // loop resolves only directive cursors (events / v-model / slots), so it
-            // needs only the resolved child component document.
-            let child = if element.tag == "template" {
-                // Walk up to the parent element to find the component
-                let parent_idx = match element.parent_index {
-                    Some(idx) => idx as usize,
-                    None => continue,
-                };
-                let parent_element = match template.elements.get(parent_idx) {
-                    Some(element) => element,
-                    None => continue,
-                };
-                if !parent_element.is_component {
-                    continue;
-                }
-                let comp = match template.components.iter().find(|c| {
-                    offset >= c.span.start
-                        && offset < c.span.end
-                        && (c.name == parent_element.tag
-                            || c.name == to_pascal_case(&parent_element.tag))
-                }) {
-                    Some(component) => component,
-                    None => continue,
-                };
-                match self.resolve_component_document_for_usage(uri, &analysis, comp) {
-                    Some(child) => child,
-                    None => continue,
-                }
-            } else {
-                let comp = template.components.iter().find(|c| {
-                    offset >= c.span.start
-                        && offset < c.span.end
-                        && (c.name == element.tag || c.name == to_pascal_case(&element.tag))
-                });
-                let comp = match comp {
-                    Some(c) => c,
-                    None => continue,
-                };
-                match self.resolve_component_document_for_usage(uri, &analysis, comp) {
-                    Some(c) => c,
-                    None => continue,
-                }
-            };
-
-            // ── Events (v-on) ───────────────────────────────────────
-            for directive in &element.directives {
-                if directive.name == "on" {
-                    if let Some(arg_span) = directive.arg_span {
-                        if offset >= arg_span.start && offset < arg_span.end {
-                            let event_name = directive.argument.as_deref()?;
-                            let locations = self
-                                .collect_component_event_definition_locations(&child, event_name);
-                            return if locations.is_empty() {
-                                None
-                            } else {
-                                Some(goto_response_from_locations(locations))
-                            };
-                        }
-                    }
-                }
-            }
-
-            // ── V-model ─────────────────────────────────────────────
-            for directive in &element.directives {
-                if directive.name != "model" {
-                    continue;
-                }
-
-                // Named v-model: `v-model:title="t"` — cursor on "title" (the arg)
-                if let Some(arg_span) = directive.arg_span {
-                    if offset >= arg_span.start && offset < arg_span.end {
-                        let model_name = directive.argument.as_deref().unwrap_or("modelValue");
-                        return self.resolve_vmodel_definition(&child, model_name);
-                    }
-                }
-
-                // Plain v-model: `v-model="val"` — cursor on the directive name ("v-model")
-                // The name area spans from directive.span.start up to name_end
-                if directive.argument.is_none()
-                    && offset >= directive.span.start
-                    && offset < directive.name_end
-                {
-                    return self.resolve_vmodel_definition(&child, "modelValue");
-                }
-            }
-
-            // ── Slot name (v-slot / #) ──────────────────────────────
-            for directive in &element.directives {
-                if directive.name != "slot" {
-                    continue;
-                }
-
-                // Slot name: cursor on arg_span (#header → "header")
-                if let Some(arg_span) = directive.arg_span {
-                    if offset >= arg_span.start && offset < arg_span.end {
-                        let slot_name = directive.argument.as_deref().unwrap_or("default");
-                        return self.resolve_slot_name_definition(&child, slot_name);
-                    }
-                }
-
-                // Slot-prop binding: cursor inside expression_span (#default="{ item }")
-                if let Some(expr_span) = directive.expression_span {
-                    if offset >= expr_span.start && offset < expr_span.end {
-                        let slot_name = directive.argument.as_deref().unwrap_or("default");
-                        // Find the word under cursor
-                        let source_bytes = doc.source.as_bytes();
-                        let word = extract_word_at_offset(source_bytes, offset, expr_span);
-                        if let Some(word) = word {
-                            return self.resolve_slot_binding_definition(&child, slot_name, &word);
-                        }
-                    }
-                }
+                None => {}
             }
         }
-
-        None
+        locations.extend(
+            component_contract::declarations(&child.analysis, &used.member)
+                .into_iter()
+                .filter_map(|span| location_from_span(&child.uri, &child.line_index, span)),
+        );
+        // Fail closed when the child declares no such member. A file-start
+        // fallback would paint a Ctrl+hover underline for undeclared attribute
+        // names (mis-mapped affordance).
+        (!locations.is_empty()).then(|| goto_response_from_locations(locations))
     }
 
     /// Resolve barrel-file export clicks to terminal target.
@@ -1040,167 +777,6 @@ impl VerterLanguageServer {
             }
             other => other,
         })
-    }
-
-    /// Resolve v-model to child defineModel (Tier 1), then classic prop+emit (Tier 2),
-    /// then template-level definitions (Tier 3).
-    pub(super) fn resolve_vmodel_definition(
-        &self,
-        child: &ResolvedComponentDocument,
-        model_name: &str,
-    ) -> Option<GotoDefinitionResponse> {
-        let mut locations = Vec::new();
-
-        // Tier 1: defineModel macro
-        for mac in child.analysis.macros.iter() {
-            if mac.kind != verter_session_query::analysis::types::AnalyzedMacroKind::DefineModel {
-                continue;
-            }
-            let macro_model_name = mac.model_name.as_deref().unwrap_or("modelValue");
-            if macro_model_name == model_name {
-                if let Some(loc) = location_from_span(&child.uri, &child.line_index, mac.span) {
-                    locations.push(loc);
-                }
-            }
-        }
-
-        if !locations.is_empty() {
-            return Some(goto_response_from_locations(locations));
-        }
-
-        // Tier 2: classic prop + emit pattern
-        // The prop is the model_name itself (e.g., "modelValue" or "title")
-        for mac in child.analysis.macros.iter() {
-            if let Some(prop_field) = mac.prop_fields.iter().find(|f| f.name == model_name) {
-                if let Some(loc) =
-                    location_from_span(&child.uri, &child.line_index, prop_field.span)
-                {
-                    locations.push(loc);
-                }
-            }
-            // The emit is `update:modelName`
-            let emit_name = format!("update:{model_name}");
-            if let Some(emit_field) = mac.emit_fields.iter().find(|f| f.name == emit_name) {
-                if let Some(loc) =
-                    location_from_span(&child.uri, &child.line_index, emit_field.span)
-                {
-                    locations.push(loc);
-                }
-            }
-        }
-
-        if !locations.is_empty() {
-            return Some(goto_response_from_locations(locations));
-        }
-
-        // Tier 3: template-level definitions
-        if let Some(child_template) = child.analysis.template.as_ref() {
-            if let Some(prop_def) = child_template
-                .prop_definitions
-                .iter()
-                .find(|d| d.name == model_name)
-            {
-                if let Some(loc) = location_from_span(&child.uri, &child.line_index, prop_def.span)
-                {
-                    locations.push(loc);
-                }
-            }
-        }
-
-        if !locations.is_empty() {
-            return Some(goto_response_from_locations(locations));
-        }
-
-        None
-    }
-
-    /// Resolve a slot name (#header) to the child's defineSlots field or template DefinedSlot.
-    /// Kebab ↔ camel equivalence matches Vue's HTML-case contract
-    /// (`#my-slot` → `mySlot` / `my-slot`).
-    pub(super) fn resolve_slot_name_definition(
-        &self,
-        child: &ResolvedComponentDocument,
-        slot_name: &str,
-    ) -> Option<GotoDefinitionResponse> {
-        // Check defineSlots macro first (exact rank preferred over case-fold).
-        let best = select_best_ranked_candidate(
-            child
-                .analysis
-                .macros
-                .iter()
-                .filter(|mac| {
-                    mac.kind
-                        == verter_session_query::analysis::types::AnalyzedMacroKind::DefineSlots
-                })
-                .flat_map(|mac| mac.slot_fields.iter())
-                .filter_map(|slot_field| {
-                    attr_name_match_rank(slot_name, &slot_field.name)
-                        .map(|rank| (rank, slot_field.span, ()))
-                }),
-        );
-        if let Some((_, span, ())) = best {
-            if let Some(loc) = location_from_span(&child.uri, &child.line_index, span) {
-                return Some(GotoDefinitionResponse::Scalar(loc));
-            }
-        }
-
-        // Fallback: template-level DefinedSlot
-        if let Some(child_template) = child.analysis.template.as_ref() {
-            let best =
-                select_best_ranked_candidate(child_template.defined_slots.iter().filter_map(
-                    |defined_slot| {
-                        attr_name_match_rank(slot_name, &defined_slot.name)
-                            .map(|rank| (rank, defined_slot.span, ()))
-                    },
-                ));
-            if let Some((_, span, ())) = best {
-                if let Some(loc) = location_from_span(&child.uri, &child.line_index, span) {
-                    return Some(GotoDefinitionResponse::Scalar(loc));
-                }
-            }
-        }
-
-        None
-    }
-
-    /// Resolve a slot-prop binding (e.g., "item" in `#default="{ item }"`) to
-    /// the child's defineSlots binding span.
-    pub(super) fn resolve_slot_binding_definition(
-        &self,
-        child: &ResolvedComponentDocument,
-        slot_name: &str,
-        binding_name: &str,
-    ) -> Option<GotoDefinitionResponse> {
-        // Check defineSlots macro — slot name uses kebab/camel equivalence;
-        // the binding identifier itself is an exact TS identifier match.
-        let best_slot = select_best_ranked_candidate(
-            child
-                .analysis
-                .macros
-                .iter()
-                .filter(|mac| {
-                    mac.kind
-                        == verter_session_query::analysis::types::AnalyzedMacroKind::DefineSlots
-                })
-                .flat_map(|mac| mac.slot_fields.iter())
-                .filter_map(|slot_field| {
-                    attr_name_match_rank(slot_name, &slot_field.name)
-                        .map(|rank| (rank, slot_field.span, slot_field))
-                }),
-        );
-        if let Some((_, _, slot_field)) = best_slot {
-            if let Some(binding) = slot_field.bindings.iter().find(|b| b.name == binding_name) {
-                if binding.span.start != 0 || binding.span.end != 0 {
-                    if let Some(loc) =
-                        location_from_span(&child.uri, &child.line_index, binding.span)
-                    {
-                        return Some(GotoDefinitionResponse::Scalar(loc));
-                    }
-                }
-            }
-        }
-
-        None
     }
 
     /// Resolve a child component with full context for cross-file editing.
