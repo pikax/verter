@@ -61,32 +61,27 @@ impl<'a> Synthesized<'a> {
         ct: &CodeTransform<'a, M>,
         preamble: u32,
     ) -> Constructs {
-        let mut constructs = Constructs::default();
         let placed = self.placed.unwrap_or_default();
-        constructs.record(
-            MappingSpan {
-                start: 0,
-                end: preamble,
-            },
-            StandsFor::Helper,
-        );
+        let preamble = MappingSpan {
+            start: 0,
+            end: preamble,
+        };
+        let mut parts = vec![(preamble, StandsFor::Helper)];
         let contents: Vec<&'a str> = placed.iter().map(|(content, _)| *content).collect();
         let starts = ct.generated_content_starts(&contents);
         for ((_, marks), start) in placed.iter().zip(starts) {
             let Some(start) = start else { continue };
             for mark in marks {
                 if let Meaning::StandsFor(stands_for) = mark.meaning {
-                    constructs.record(
-                        MappingSpan {
-                            start: start + mark.start,
-                            end: start + mark.end,
-                        },
-                        stands_for,
-                    );
+                    let part = MappingSpan {
+                        start: start + mark.start,
+                        end: start + mark.end,
+                    };
+                    parts.push((part, stands_for));
                 }
             }
         }
-        constructs
+        Constructs::new(parts)
     }
 }
 

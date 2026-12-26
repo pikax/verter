@@ -603,7 +603,7 @@ fn meanings_in<'alloc>(
     source: &str,
 ) -> Result<(Restatements, Constructs), CheckingModuleRefusal> {
     let mut restatements = Restatements::default();
-    let mut constructs = Constructs::default();
+    let mut parts = Vec::new();
     let firsts: Vec<&str> = placed.iter().map(|placed| placed.first).collect();
     for (placed, start) in placed
         .iter()
@@ -619,17 +619,17 @@ fn meanings_in<'alloc>(
                     let text = &placed.text[mark.start as usize..mark.end as usize];
                     restatements.record(start + mark.start, text, authored, source);
                 }
-                Meaning::StandsFor(stands_for) => constructs.record(
-                    MappingSpan {
+                Meaning::StandsFor(stands_for) => {
+                    let part = MappingSpan {
                         start: start + mark.start,
                         end: start + mark.end,
-                    },
-                    stands_for,
-                ),
+                    };
+                    parts.push((part, stands_for));
+                }
             }
         }
     }
-    Ok((restatements, constructs))
+    Ok((restatements, Constructs::new(parts)))
 }
 
 /// The syntax errors of a carrier's script blocks and `generic` attribute, in
