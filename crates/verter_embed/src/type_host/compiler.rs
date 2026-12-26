@@ -184,8 +184,18 @@ impl Installation {
         })
     }
 
-    /// Refuse a compiler that was started from other files than those that
-    /// were checked. To be asked when the last of its processes has loaded.
+    /// Refuse a compiler whose files are no longer the ones that were checked.
+    /// Asked directly before each of its processes starts, and once more when
+    /// the last of them has loaded.
+    ///
+    /// This is a guard against an update in the middle of a start. The policy
+    /// keeps a compiler out that lies in, or is reached through, the workspace.
+    /// Whoever can write outside the workspace, where the compiler lies, could
+    /// replace it before the check as well: a swap by them is not something
+    /// this protects from, and no portable start can rule it out. Nor does it
+    /// see a file that was put back before it looks, or one that takes another's
+    /// place with the same length and times where the system gives files no
+    /// number (Windows).
     pub(super) fn ensure_unchanged(&self) -> Result<(), TypeHostError> {
         let replaced =
             |(path, stamp): &&(PathBuf, Stamp)| Stamp::of(path).map_or(true, |now| now != *stamp);
@@ -193,19 +203,25 @@ impl Installation {
             None => Ok(()),
             Some((path, _)) => Err(TypeHostError::StartFailed {
                 program: self.program.display().to_string(),
-                message: format!("`{}` was replaced while it started", path.display()),
+                message: format!("`{}` was replaced after it was checked", path.display()),
             }),
         }
     }
 
-    /// How to start the compiler with `args`.
-    pub(super) fn spec(&self, args: Vec<String>, env: &BTreeMap<String, String>) -> ProcessSpec {
-        ProcessSpec {
+    /// How to start the compiler with `args`, at once: its files were still
+    /// the checked ones just now. Every start goes through here.
+    pub(super) fn spec(
+        &self,
+        args: Vec<String>,
+        env: &BTreeMap<String, String>,
+    ) -> Result<ProcessSpec, TypeHostError> {
+        self.ensure_unchanged()?;
+        Ok(ProcessSpec {
             program: self.program.clone(),
             args,
             env: env.clone(),
             cwd: self.directory.clone(),
-        }
+        })
     }
 
     /// The version a native binary says it has, when it is a supported one.
@@ -214,7 +230,7 @@ impl Installation {
         processes: &Processes,
         env: &BTreeMap<String, String>,
     ) -> Result<String, TypeHostError> {
-        let spec = self.spec(vec!["--version".to_owned()], env);
+        let spec = self.spec(vec!["--version".to_owned()], env)?;
         let (written, _) = processes.run(&spec)?;
         let written = String::from_utf8_lossy(&written);
         match written.trim().strip_prefix("Version ") {

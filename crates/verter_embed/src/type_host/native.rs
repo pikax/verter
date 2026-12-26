@@ -90,7 +90,7 @@ impl Native {
         } = start;
         let version = installation.native_version(processes, env)?;
         let arguments = build_sync_api_args(&sources.root.root, true, true);
-        let pipes = processes.start(&installation.spec(arguments, env))?;
+        let pipes = processes.start(&installation.spec(arguments, env)?)?;
         let mut client = BlockingClient::new(pipes.from, pipes.to);
         let answered = client.request(*sources, "initialize", &Value::Null);
         if processes.is_stopped() {

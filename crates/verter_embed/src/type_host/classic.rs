@@ -39,7 +39,7 @@ impl Classic {
         let arguments = vec!["-e".to_owned(), BOOTSTRAP.to_owned()];
         let pipes = start
             .processes
-            .start(&installation.spec(arguments, start.env))?;
+            .start(&installation.spec(arguments, start.env)?)?;
         let mut wire = Wire::new(pipes);
         let options = json!({
             "typescript": installation.compiler,

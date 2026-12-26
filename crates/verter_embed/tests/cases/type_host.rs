@@ -13,7 +13,7 @@ use verter_embed::{
 };
 
 use super::processes::{files, Told, Watch, ROOT};
-use super::support::{node, options, spelled};
+use super::support::{node, options, spelled, Overlay};
 
 /// A package at `base/name` that looks like a supported TypeScript.
 fn package(base: &Path, name: impl AsRef<Path>) -> PathBuf {
@@ -302,7 +302,8 @@ fn the_compiler_that_was_checked_is_the_one_that_is_loaded() {
 }
 
 /// The program that is started is the one that was checked, at every start of
-/// it. What takes the place of the file itself is noticed after the start.
+/// it. What takes the place of the file itself during a start is noticed after
+/// it.
 #[cfg(unix)]
 #[test]
 fn the_program_that_was_checked_is_the_one_that_is_started() {
@@ -353,6 +354,60 @@ fn the_program_that_was_checked_is_the_one_that_is_started() {
                 "{host}, {replaced}: {error}"
             );
         }
+    }
+}
+
+/// An update may write the compiler's files at any time after the check: while
+/// a package script runs, or while the compiler says its version.
+#[test]
+fn a_compiler_that_changed_after_the_check_is_not_started() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let base = directory.path().canonicalize().expect("it exists");
+    for (case, native, scripted, changed) in [
+        ("classic-program", false, true, "program"),
+        (
+            "classic-library",
+            false,
+            true,
+            "typescript/lib/typescript.js",
+        ),
+        ("native-program", true, true, "program"),
+        ("native-version", true, false, "program"),
+    ] {
+        let case_base = base.join(case);
+        let typescript = package(&case_base, "typescript");
+        let program = case_base.join("program");
+        std::fs::write(&program, "checked").expect("a file");
+        let compiler = if native {
+            Compiler::native(&program)
+        } else {
+            Compiler::classic(typescript, &program)
+        };
+        let started = Arc::new(Mutex::new(0));
+        let (count, changed) = (Arc::clone(&started), case_base.join(changed));
+        // Every process says a version and ends well, whatever it stands for.
+        let update = move |_: &ProcessSpec| -> io::Result<Box<dyn HostProcess>> {
+            *count.lock().expect("no panic") += 1;
+            std::fs::write(&changed, "another one")?;
+            let child = Command::new(node())
+                .args(["-e", "console.log('Version 7.1.0-beta')"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()?;
+            Ok(Box::new(child))
+        };
+        let mut options = options(ROOT, compiler).start_process(update);
+        if scripted {
+            options = options.run_package_script("prepare").env("ComSpec", "cmd");
+        }
+        let manifest = r#"{ "scripts": { "prepare": "update" } }"#;
+        let files = Overlay::new(ROOT, [("package.json", manifest)]);
+        let error = TypeHost::start(options, files).expect_err("it changed");
+        assert!(
+            error.to_string().contains("was replaced"),
+            "{case}: {error}"
+        );
+        assert_eq!(*started.lock().expect("no panic"), 1, "{case}");
     }
 }
 

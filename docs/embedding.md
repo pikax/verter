@@ -365,10 +365,10 @@ error that names it, and no process is left.
 the queries answered for each type of file, and which of the options below are
 on. A query for a type of file that is not listed is answered `Unsupported`.
 
-The files that were checked are the ones that run. Links are followed once, when
-the compiler is checked, and a program or compiler that is replaced by another
-file while it starts is refused. One that is rewritten in place to the same length
-and given its old time back is not noticed.
+Links are followed once, when the compiler is checked, and the files found then
+are the ones that are started. Whether they are still the same is looked at again
+before each process starts and after the last one has loaded; see
+[Limits](#limits) for what that does not cover.
 
 So the runtime has to be the Node.js binary itself: the shim of a version manager,
 which chooses a binary by the name it is called by, does not work.
@@ -480,6 +480,14 @@ hosts share nothing and can run side by side.
 - `analyze` resolves the imports of each file with the configuration nearest to
   that file. A virtual program resolves all of them with its own configuration,
   as TypeScript does, so the two can differ for a file of another project.
+- A compiler that lies in the root, or is reached through it, is kept out.
+  Whoever can write outside the root, where the compiler lies, could replace it
+  before the check as well: a swap by them is not something the check protects
+  from, and no portable start can rule it out. Looking at the files again before
+  each process starts and after loading is a guard against an update in the middle
+  of a start. It does not notice a file that was put back before it looks, one
+  rewritten in place to the same length and given its old time back, or, on Windows,
+  where files have no number to compare, another file of the same length and times.
 - `typesVersions` in a `package.json` and `${configDir}` in a `tsconfig.json` are
   not read.
 - The `exports` of a package are followed under every `moduleResolution`, and their
