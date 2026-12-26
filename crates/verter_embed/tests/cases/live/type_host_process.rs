@@ -157,37 +157,28 @@ fn a_request_can_be_given_up_on() {
 }
 
 /// Ask `host` about `b.ts`, whose file is held until `release` is used or gone,
-/// and at the same time about `a.ts` with a token that is not cancelled, which is
-/// in the queue or on its way there when `end` is called. The answers both have
-/// after `end`, while the file is held as `end` left it.
-fn answers_after(
+/// and call `end` while the compiler waits for that file. The answer the request
+/// has after `end`, while the file is held as `end` left it; none when it is not
+/// answered.
+///
+/// That a request in the queue behind it ends too is seen in the unit tests of
+/// the worker: from here nobody can tell when one is in the queue.
+fn answer_after(
     host: &TypeHost,
     reached: &Receiver<()>,
     release: Sender<()>,
     end: impl FnOnce(&Sender<()>),
-) -> Vec<Result<Answer, TypeHostError>> {
-    let token = CancelToken::new();
-    let (answered, answers) = channel();
+) -> Option<Result<Answer, TypeHostError>> {
+    let (answered, answer) = channel();
     thread::scope(|scope| {
+        // Goes before the scope waits, which lets go of the file.
         let release = release;
-        let (first, second) = (answered.clone(), answered);
         scope.spawn(move || {
-            let _ = first.send(type_of(host, "b.ts", &RequestOptions::new()));
+            let _ = answered.send(type_of(host, "b.ts", &RequestOptions::new()));
         });
         reached.recv().expect("the file was asked for");
-        let (asks, asking) = channel();
-        let behind = RequestOptions::new().cancel(&token);
-        scope.spawn(move || {
-            let _ = asks.send(());
-            let _ = second.send(type_of(host, "a.ts", &behind));
-        });
-        asking.recv().expect("no panic");
         end(&release);
-        let given = (0..2).map_while(|_| answers.recv_timeout(FOR_EVER).ok());
-        let given = given.collect();
-        // Lets go of a caller nobody answered.
-        token.cancel();
-        given
+        answer.recv_timeout(FOR_EVER).ok()
     })
 }
 
@@ -211,7 +202,7 @@ fn requests_end_with_the_compiler() {
         };
         let files = Told(files(), "/b.ts", read);
         let mut host = TypeHost::start(options, files).expect("it starts");
-        let mut answers = answers_after(&host, &wait, release, |release| {
+        let under_way = answer_after(&host, &wait, release, |release| {
             if stays_held {
                 watch.kill_all();
             } else {
@@ -219,18 +210,13 @@ fn requests_end_with_the_compiler() {
             }
         });
         assert_eq!(watch.left(), 0, "what crashed is cleared away");
-        answers.push(type_of(&host, "b.ts", &RequestOptions::new()));
-        assert!(
-            matches!(
-                &answers[..],
-                [
-                    Err(TypeHostError::Crashed { .. }),
-                    Err(TypeHostError::Crashed { .. }),
-                    Err(TypeHostError::Crashed { .. })
-                ]
-            ),
-            "{kind:?}, held {stays_held}: under way, behind it and later: {answers:?}"
-        );
+        let later = Some(type_of(&host, "b.ts", &RequestOptions::new()));
+        for answer in [under_way, later] {
+            assert!(
+                matches!(answer, Some(Err(TypeHostError::Crashed { .. }))),
+                "{kind:?}, held {stays_held}: {answer:?}"
+            );
+        }
         host.restart().expect("it starts again");
         let answer = type_of(&host, "b.ts", &RequestOptions::new());
         assert_eq!(answer, text("string"));
@@ -248,10 +234,9 @@ fn shutting_down_ends_requests_while_a_file_is_held() {
             let _ = held.lock().expect("no panic").recv();
         };
         let host = TypeHost::start(options, Told(files(), "/b.ts", read)).expect("it starts");
-        let answers = answers_after(&host, &wait, release, |_| host.shutdown());
+        let answer = answer_after(&host, &wait, release, |_| host.shutdown());
         assert_eq!(watch.left(), 0, "{kind:?}");
-        let stopped = Err(TypeHostError::Stopped);
-        assert_eq!(answers, [stopped.clone(), stopped], "{kind:?}");
+        assert_eq!(answer, Some(Err(TypeHostError::Stopped)), "{kind:?}");
     });
 }
 

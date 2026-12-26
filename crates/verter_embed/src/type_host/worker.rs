@@ -660,21 +660,21 @@ mod tests {
     }
 
     /// Two requests are in the queue of a worker that can see nothing: the one
-    /// under way and the one behind it.
+    /// under way and the one behind it, which could also be given up on.
     #[test]
     fn requests_in_the_queue_end_with_the_compiler() {
         let process = Pretended::default();
         let (instance, queue) = held(&process);
         // The deadline decides nothing: it keeps a lost request from hanging.
         let options = RequestOptions::new().deadline(Instant::now() + Duration::from_secs(5));
-        let ask = || instance.query(&[], &options);
+        let cancellable = options.clone().cancel(&CancelToken::new());
         let gone = Some(TypeHostError::Crashed {
             message: ENDED.to_owned(),
         });
         std::thread::scope(|scope| {
             // A job is in the queue only after its request waits.
-            let asked = [(); 2].map(|()| {
-                let asked = scope.spawn(ask);
+            let asked = [&options, &cancellable].map(|options| {
+                let asked = scope.spawn(|| instance.query(&[], options));
                 (asked, queue.recv().expect("it is asked"))
             });
             assert_eq!(instance.requests.lock().requests.len(), 2);
@@ -685,7 +685,8 @@ mod tests {
             }
         });
         assert!(process.cleared.load(Ordering::SeqCst));
-        assert_eq!(ask().err(), gone, "a later request");
+        let later = instance.query(&[], &options);
+        assert_eq!(later.err(), gone, "a later request");
         assert!(queue.try_recv().is_err(), "it was not asked");
     }
 
