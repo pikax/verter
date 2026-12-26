@@ -120,13 +120,15 @@ fn a_use_of_each_part_of_a_component_leads_to_what_declares_it() {
         focus: written focus
         ",
     );
-    let inside: BTreeSet<String> = inside.iter().map(line).collect();
+    // What the generator calls these is its own affair.
+    let told = |led: &Led<'_>| told(form, FORM, led.declared);
+    let inside: BTreeSet<String> = inside.iter().map(told).collect();
     for expected in [
-        "Item: GenericParameter Item extends string",
-        "__VerterExposedValue: Exposed defineExpose({ focus })",
-        "__VerterExposed: Helper",
-        "__VerterRef_0: TemplateRef field",
-        "emit: ScriptBinding emit",
+        "GenericParameter Item extends string",
+        "Exposed defineExpose({ focus })",
+        "Helper",
+        "TemplateRef field",
+        "ScriptBinding emit",
     ] {
         assert!(
             inside.contains(expected),
@@ -167,46 +169,39 @@ fn declared(documents: &[&VirtualDocument]) -> Vec<Vec<ByteRange>> {
 }
 
 /// Components that between them take the generator to every place where it
-/// writes a declaration. After each: what it declares beside the author's own
-/// text and the helpers that are the same in every document, and what every
-/// copy of that is told to stand for.
+/// writes a declaration. After each: what is told of the declarations beside
+/// the author's own text and the helpers that are the same in every document.
+/// A line has how many are told the same, the kind, and where in the source the
+/// construct starts, with its text.
 ///
 /// A document that leaves a part of the template out is `not complete`.
 ///
 /// A place that says nothing answers `Unknown`, and one that says something
-/// else than its neighbour adds a line.
+/// else than it should changes two numbers. What the generator calls its
+/// declarations is its own affair, and only a failure shows it.
 const DECLARING: &[(&str, &str, &str)] = &[
     (
         "Form.vue",
         FORM,
-        r#"
-        "onInput": Element input
-        "onUpdate:open": Model defineModel<boolean>('open')
-        "open": Model defineModel<boolean>('open')
-        $attrs: Component, the whole file
-        $emit: Emits defineEmits<{ save: [id: number] }>()
-        $event: EventHandler emit('save', 1)
-        $props: Props defineProps<{ title: string; pick?: Item }>()
-        $slots: Slots defineSlots<{ footer(props: { total: number }): unknown }>()
-        Item: GenericParameter Item extends string
-        __VerterElement_3b540eea7370280d3ed15de7ff0bf98d512bf005080c5b8e0989ce47b4c0ae17: Element input
-        __VerterExposedValue: Exposed defineExpose({ focus })
-        __VerterPublicComponent: Component, the whole file
-        __VerterPublicInstance: Component, the whole file
-        __VerterPublicProps: Props defineProps<{ title: string; pick?: Item }>()
-        __VerterRef_0: TemplateRef field
-        emit: ScriptBinding emit
-        event: Model defineModel<boolean>('open')
-        footer: Slots footer
-        openModifiers: Model defineModel<boolean>('open')
-        pick: Props pick
-        props: Props defineProps<{ title: string; pick?: Item }>()
-        props: Slots props
-        save: Emits save
-        title: Props title
-        total: Slots total
-        value: Model defineModel<boolean>('open')
-        "#,
+        "
+        3 at 0: Component, the whole file
+        4 at 33: GenericParameter Item extends string
+        3 at 95: Props defineProps<{ title: string; pick?: Item }>()
+        2 at 109: Props title
+        2 at 124: Props pick
+        1 at 147: ScriptBinding emit
+        1 at 154: Emits defineEmits<{ save: [id: number] }>()
+        3 at 168: Emits save
+        1 at 206: Slots defineSlots<{ footer(props: { total: number }): unknown }>()
+        1 at 220: Slots footer
+        1 at 227: Slots props
+        1 at 236: Slots total
+        10 at 280: Model defineModel<boolean>('open')
+        1 at 315: TemplateRef field
+        1 at 388: Exposed defineExpose({ focus })
+        2 at 436: Element input
+        1 at 462: EventHandler emit('save', 1)
+        ",
     ),
     (
         "Runtime.vue",
@@ -216,26 +211,18 @@ const emit = defineEmits({ save: (id: number) => id > 0 })
 </script>
 <template><p :id="String(size)" @click="emit('save', 1)">{{ dataMark }}</p></template>
 "#,
-        r#"
-        "onClick": Element p
-        $attrs: Component, the whole file
-        $emit: Emits defineEmits({ save: (id: number) => id > 0 })
-        $event: EventHandler emit('save', 1)
-        $props: Props defineProps({ size: Number, 'data-mark': String })
-        $slots: Component, the whole file
-        'data-mark': Props 'data-mark'
-        __VerterElement_5939e7feaf3092475f895d7f60cfc33265bc9481ab412ada2b97e249013f09dc: Element p
-        __VerterPublicComponent: Component, the whole file
-        __VerterPublicInstance: Component, the whole file
-        __VerterPublicProps: Props defineProps({ size: Number, 'data-mark': String })
-        __VerterRuntimeEmits: Emits defineEmits({ save: (id: number) => id > 0 })
-        __VerterRuntimeProps: Props defineProps({ size: Number, 'data-mark': String })
-        args: Props defineProps({ size: Number, 'data-mark': String })
-        emit: ScriptBinding emit
-        id: Emits id
-        save: Emits save
-        size: Props size
-        "#,
+        "
+        4 at 0: Component, the whole file
+        4 at 25: Props defineProps({ size: Number, 'data-mark': String })
+        1 at 39: Props size
+        1 at 53: Props 'data-mark'
+        1 at 82: ScriptBinding emit
+        2 at 89: Emits defineEmits({ save: (id: number) => id > 0 })
+        1 at 103: Emits save
+        1 at 110: Emits id
+        2 at 156: Element p
+        1 at 185: EventHandler emit('save', 1)
+        ",
     ),
     (
         "Names.vue",
@@ -246,22 +233,16 @@ const local = 1
 </script>
 <template><p @click="emit('save')">{{ size }}{{ local }}</p></template>
 "#,
-        r#"
-        "onClick": Element p
-        "size": Props 'size'
-        $attrs: Component, the whole file
-        $emit: Emits defineEmits(['save'])
-        $event: EventHandler emit('save')
-        $props: Props defineProps(['size'])
-        $slots: Component, the whole file
-        __VerterElement_594aa23db58c599439b223feda1e609cd8fcca1491772873cc2105e7ab88b072: Element p
-        __VerterPublicComponent: Component, the whole file
-        __VerterPublicInstance: Component, the whole file
-        __VerterPublicProps: Props defineProps(['size'])
-        emit: ScriptBinding emit
-        local: ScriptBinding local
-        props: Props defineProps(['size'])
-        "#,
+        "
+        4 at 0: Component, the whole file
+        3 at 29: Props defineProps(['size'])
+        3 at 42: Props 'size'
+        1 at 57: ScriptBinding emit
+        1 at 64: Emits defineEmits(['save'])
+        1 at 92: ScriptBinding local
+        2 at 123: Element p
+        1 at 133: EventHandler emit('save')
+        ",
     ),
     (
         "Events.vue",
@@ -270,18 +251,13 @@ defineEmits<{ (event: 'save', id: number): void; (event: 'close'): void }>()
 </script>
 <template><a href="/">x</a></template>
 "#,
-        r"
-        $attrs: Component, the whole file
-        $emit: Emits defineEmits<{ (event: 'save', id: number): void; (event: 'close'): void }>()
-        $props: Component, the whole file
-        $slots: Component, the whole file
-        __VerterElement_2f9a5f21bba158d673f85be7dd0ee8678ebf6d1cbc2ceb0dd1a33a0dd2fe4c03: Element a
-        __VerterPublicComponent: Component, the whole file
-        __VerterPublicInstance: Component, the whole file
-        __VerterPublicProps: Component, the whole file
-        event: Emits event
-        id: Emits id
-        props: Component, the whole file
+        "
+        7 at 0: Component, the whole file
+        1 at 25: Emits defineEmits<{ (event: 'save', id: number): void; (event: 'close'): void }>()
+        4 at 40: Emits event
+        4 at 55: Emits id
+        4 at 75: Emits event
+        1 at 123: Element a
         ",
     ),
     (
@@ -292,20 +268,15 @@ defineEmits<{ save: [id: number] }>()
 </script>
 <template><p v-if="size">{{ kind }}</p><a v-else>x</a></template>
 "#,
-        r"
-        $attrs: Component, the whole file
-        $emit: Emits defineEmits<{ save: [id: number] }>()
-        $props: Props defineProps<{ size?: number; kind?: string }>()
-        $slots: Component, the whole file
-        __VerterPublicComponent: Component, the whole file
-        __VerterPublicInstance: Component, the whole file
-        __VerterPublicProps: Props defineProps<{ size?: number; kind?: string }>()
-        kind: Props kind
-        kind: ScriptBinding kind
-        props: Props defineProps<{ size?: number; kind?: string }>()
-        save: Emits save
-        size: Props size
-        size: ScriptBinding size
+        "
+        4 at 0: Component, the whole file
+        1 at 33: ScriptBinding size
+        1 at 39: ScriptBinding kind
+        3 at 67: Props defineProps<{ size?: number; kind?: string }>()
+        3 at 81: Props size
+        3 at 96: Props kind
+        1 at 129: Emits defineEmits<{ save: [id: number] }>()
+        4 at 143: Emits save
         ",
     ),
     (
@@ -319,44 +290,18 @@ defineExpose()
 </script>
 <template><input v-model.trim="value"><i>{{ open }}{{ marks }}{{ late }}</i></template>
 "#,
-        r#"
-        "modelValue": Model defineModel(name)
-        "modelValue": Model defineModel<string, 'trim'>()
-        "onUpdate:modelValue": Model defineModel(name)
-        "onUpdate:modelValue": Model defineModel<string, 'trim'>()
-        "onUpdate:open": Model defineModel('open', { type: Boolean })
-        "open": Model defineModel('open', { type: Boolean })
-        $attrs: Component, the whole file
-        $emit: Component, the whole file
-        $props: Component, the whole file
-        $slots: Component, the whole file
-        __VerterElement_b1f86f574f5002dfe6b0b24894062e64d6fbc14b1e53e68477f33ce8d35714af: Element input
-        __VerterModelOptions2: Model defineModel(name)
-        __VerterNativeModel_b1f86f574f5002dfe6b0b24894062e64d6fbc14b1e53e68477f33ce8d35714af_0: Element input
-        __VerterPublicComponent: Component, the whole file
-        __VerterPublicInstance: Component, the whole file
-        __VerterPublicProps: Component, the whole file
-        args: Component, the whole file
-        event: Model defineModel('open', { type: Boolean })
-        event: Model defineModel(name)
-        event: Model defineModel<string, 'trim'>()
-        late: ScriptBinding late
-        lazy: Element input
-        marks: ScriptBinding marks
-        modelModifiers: Model defineModel(name)
-        modelModifiers: Model defineModel<string, 'trim'>()
-        multiple: Element input
-        name: ScriptBinding name
-        number: Element input
-        open: ScriptBinding open
-        openModifiers: Model defineModel('open', { type: Boolean })
-        required: Component, the whole file
-        trim: Element input
-        value: Model defineModel('open', { type: Boolean })
-        value: Model defineModel(name)
-        value: Model defineModel<string, 'trim'>()
-        value: ScriptBinding value
-        "#,
+        "
+        10 at 0: Component, the whole file
+        1 at 31: ScriptBinding name
+        1 at 51: ScriptBinding value
+        10 at 59: Model defineModel<string, 'trim'>()
+        1 at 96: ScriptBinding open
+        1 at 102: ScriptBinding marks
+        10 at 111: Model defineModel('open', { type: Boolean })
+        1 at 156: ScriptBinding late
+        13 at 163: Model defineModel(name)
+        6 at 217: Element input
+        ",
     ),
     (
         "Waits.vue",
@@ -370,22 +315,13 @@ defineExpose({ data })
 </script>
 <template><p ref="box" v-bind="attrs">{{ data }}</p></template>
 "#,
-        r"
-        $attrs: Component, the whole file
-        $emit: Component, the whole file
-        $props: Component, the whole file
-        $slots: Component, the whole file
-        __VerterElement_7ae3f377a257c16a38637ccd2f49d7e8891378fdb51389577820ae388b79d3e5: Element p
-        __VerterExposedValue: Exposed defineExpose({ data })
-        __VerterPublicComponent: Component, the whole file
-        __VerterPublicInstance: Component, the whole file
-        __VerterPublicProps: Component, the whole file
-        __VerterRef_0: TemplateRef box
-        attrs: ScriptBinding attrs
-        data: ScriptBinding data
-        inheritAttrs: Component, the whole file
-        name: Component, the whole file
-        props: Component, the whole file
+        "
+        10 at 0: Component, the whole file
+        1 at 132: ScriptBinding attrs
+        1 at 157: TemplateRef box
+        1 at 191: ScriptBinding data
+        1 at 223: Exposed defineExpose({ data })
+        1 at 267: Element p
         ",
     ),
     (
@@ -396,20 +332,11 @@ export default defineComponent({ props: { size: Number }, emits: ['save'], data:
 </script>
 <template><p @click="count++">{{ size }}</p></template>
 "#,
-        r#"
-        "onClick": Element p
-        $attrs: Component export default defineComponent({ props: { size: Number }, emits: ['save'], data: () => ({ count: 1 }) })
-        $event: EventHandler count++
-        $props: Component export default defineComponent({ props: { size: Number }, emits: ['save'], data: () => ({ count: 1 }) })
-        __VerterAuthoredDefault: Component export default defineComponent({ props: { size: Number }, emits: ['save'], data: () => ({ count: 1 }) })
-        __VerterElement_745eec00d32aaf2a941e512513cfb2aecd09a874d90966544ea5d1c212eff3e7: Element p
-        __VerterOptionsComponent: Component export default defineComponent({ props: { size: Number }, emits: ['save'], data: () => ({ count: 1 }) })
-        __VerterOptionsConstructor: Component export default defineComponent({ props: { size: Number }, emits: ['save'], data: () => ({ count: 1 }) })
-        __VerterPublicComponent: Component export default defineComponent({ props: { size: Number }, emits: ['save'], data: () => ({ count: 1 }) })
-        __VerterPublicInstance: Component export default defineComponent({ props: { size: Number }, emits: ['save'], data: () => ({ count: 1 }) })
-        __VerterPublicProps: Component export default defineComponent({ props: { size: Number }, emits: ['save'], data: () => ({ count: 1 }) })
-        args: Component export default defineComponent({ props: { size: Number }, emits: ['save'], data: () => ({ count: 1 }) })
-        "#,
+        "
+        10 at 57: Component export default defineComponent({ props: { size: Number }, emits: ['save'], data: () => ({ count: 1 }) })
+        2 at 183: Element p
+        1 at 193: EventHandler count++
+        ",
     ),
     (
         "Object.vue",
@@ -419,15 +346,8 @@ export default { props: { size: Number } }
 </script>
 <template><p>{{ size }}</p></template>
 "#,
-        r"
-        $attrs: Component export default { props: { size: Number } }
-        $props: Component export default { props: { size: Number } }
-        __VerterOptionsComponent: Component export default { props: { size: Number } }
-        __VerterOptionsConstructor: Component export default { props: { size: Number } }
-        __VerterPublicComponent: Component export default { props: { size: Number } }
-        __VerterPublicInstance: Component export default { props: { size: Number } }
-        __VerterPublicProps: Component export default { props: { size: Number } }
-        args: Component export default { props: { size: Number } }
+        "
+        9 at 33: Component export default { props: { size: Number } }
         ",
     ),
     (
@@ -438,16 +358,8 @@ export { Named as default }
 </script>
 <template><p>{{ size }}</p></template>
 "#,
-        r"
-        $attrs: Component Named
-        $props: Component Named
-        __VerterAuthoredDefault: Component Named
-        __VerterOptionsComponent: Component Named
-        __VerterOptionsConstructor: Component Named
-        __VerterPublicComponent: Component Named
-        __VerterPublicInstance: Component Named
-        __VerterPublicProps: Component Named
-        args: Component Named
+        "
+        10 at 70: Component Named
         ",
     ),
     (
@@ -457,16 +369,8 @@ export default class Classed { size = 1 }
 </script>
 <template><p>{{ size }}</p></template>
 "#,
-        r"
-        $attrs: Component export default class Classed { size = 1 }
-        $props: Component export default class Classed { size = 1 }
-        __VerterAuthoredDefault: Component export default class Classed { size = 1 }
-        __VerterOptionsComponent: Component export default class Classed { size = 1 }
-        __VerterOptionsConstructor: Component export default class Classed { size = 1 }
-        __VerterPublicComponent: Component export default class Classed { size = 1 }
-        __VerterPublicInstance: Component export default class Classed { size = 1 }
-        __VerterPublicProps: Component export default class Classed { size = 1 }
-        args: Component export default class Classed { size = 1 }
+        "
+        10 at 19: Component export default class Classed { size = 1 }
         ",
     ),
     (
@@ -476,15 +380,8 @@ export { default } from './Object.vue'
 </script>
 <template><p>x</p></template>
 "#,
-        r"
-        $attrs: Component default
-        $props: Component default
-        __VerterOptionsComponent: Component default
-        __VerterOptionsConstructor: Component default
-        __VerterPublicComponent: Component default
-        __VerterPublicInstance: Component default
-        __VerterPublicProps: Component default
-        args: Component default
+        "
+        9 at 28: Component default
         ",
     ),
     (
@@ -498,34 +395,19 @@ defineProps<{ row: Row }>()
 </script>
 <template><p>{{ row.id }}</p></template>
 "#,
-        r"
-        $attrs: Component, the whole file
-        $emit: Component, the whole file
-        $props: Props defineProps<{ row: Row }>()
-        $slots: Component, the whole file
-        __VerterOptionsComponent: Component export default { inheritAttrs: true, props: { legacy: String } }
-        __VerterOptionsConstructor: Component export default { inheritAttrs: true, props: { legacy: String } }
-        __VerterPublicComponent: Component, the whole file
-        __VerterPublicInstance: Component, the whole file
-        __VerterPublicProps: Props defineProps<{ row: Row }>()
-        inheritAttrs: Component, the whole file
-        props: Props defineProps<{ row: Row }>()
-        row: Props row
+        "
+        6 at 0: Component, the whole file
+        2 at 55: Component export default { inheritAttrs: true, props: { legacy: String } }
+        3 at 155: Props defineProps<{ row: Row }>()
+        3 at 169: Props row
         ",
     ),
     (
         "Bare.vue",
         "<template><p>x</p></template>
 ",
-        r"
-        $attrs: Component, the whole file
-        $emit: Component, the whole file
-        $props: Component, the whole file
-        $slots: Component, the whole file
-        __VerterPublicComponent: Component, the whole file
-        __VerterPublicInstance: Component, the whole file
-        __VerterPublicProps: Component, the whole file
-        props: Component, the whole file
+        "
+        8 at 0: Component, the whole file
         ",
     ),
     (
@@ -554,50 +436,27 @@ const vFocus = { mounted(el: HTMLElement) { el.focus() } }
   <slot name="head" :rows /><slot :name="slot" v-bind="{ id: 1 }"><b>{{ shown }}</b></slot>
 </template>
 "#,
-        r#"
-        "lazy": ComponentUse Child
-        "modelValue": ComponentUse Child
-        "onInput": Element input
-        "onKeyup": Element input
-        $attrs: Component, the whole file
-        $emit: Component, the whole file
-        $event: EventHandler shown = !shown
-        $event: EventHandler shown = $event.repeat
-        $event: EventHandler shown = false
-        $props: Component, the whole file
-        $slots: Component, the whole file
-        Child: ScriptBinding Child
-        Missing: ComponentUse Missing
-        __VerterBuiltin_9695dda43c5192aa: ComponentUse Transition
-        __VerterCtx: Element input
-        __VerterDirectiveCheck0: Element li
-        __VerterDirectiveCheck1: Element li
-        __VerterEach6: TemplateExpression rows
-        __VerterElement_7730c8ede1e7cea6aecf645c1109fb0796251fa844a076b7a21ea781b9456d5a: Element li
-        __VerterElement_8a336e1cb31feb7512fd50a719b0d2ec0bf2775c6ff71c1602bb2054136b393a: Element input
-        __VerterNativeModel_8a336e1cb31feb7512fd50a719b0d2ec0bf2775c6ff71c1602bb2054136b393a_0: Element input
-        __VerterPublicComponent: Component, the whole file
-        __VerterPublicInstance: Component, the whole file
-        __VerterPublicProps: Component, the whole file
-        __VerterRef_0: TemplateRef child
-        __VerterRef_1: TemplateRef items
-        __VerterSlotKey_2: ProvidedSlot slot
-        __VerterUse_50de62670406da86: ComponentUse Child
-        __VerterUse_7c880b737d861302: ComponentUse Child
-        __VerterUse_9695dda43c5192aa: ComponentUse Transition
-        __VerterUse_a158e61ef0e37c81: ComponentUse Missing
-        __VerterUse_a158e61ef0e37c81_check0: ComponentUse Missing
-        __VerterUse_d90c7563b6062c6b: ComponentUse shown ? Child : 'p'
-        __VerterUse_d90c7563b6062c6b_check0: ComponentUse shown ? Child : 'p'
-        lazy: Element input
-        multiple: Element input
-        number: Element input
-        props: Component, the whole file
-        rows: ScriptBinding rows
-        shown: ScriptBinding shown
-        slot: ScriptBinding slot
-        trim: Element input
-        "#,
+        "
+        8 at 0: Component, the whole file
+        1 at 58: ScriptBinding Child
+        1 at 89: ScriptBinding rows
+        1 at 114: ScriptBinding shown
+        1 at 138: ScriptBinding slot
+        1 at 158: TemplateRef items
+        1 at 180: TemplateRef child
+        3 at 277: ComponentUse Child
+        1 at 463: ProvidedSlot slot
+        1 at 512: ComponentUse Child
+        2 at 571: ComponentUse shown ? Child : 'p'
+        1 at 600: EventHandler shown = !shown
+        3 at 622: ComponentUse Missing
+        1 at 647: EventHandler shown = false
+        2 at 668: ComponentUse Transition
+        3 at 750: Element li
+        1 at 773: TemplateExpression rows
+        9 at 855: Element input
+        1 at 916: EventHandler shown = $event.repeat
+        ",
     ),
     (
         "Wraps.vue",
@@ -608,23 +467,13 @@ defineEmits<{ save: [id: number] }>()
 </script>
 <template><Child :title /></template>
 "#,
-        r"
-        $attrs: Component, the whole file
-        $emit: Emits defineEmits<{ save: [id: number] }>()
-        $props: ComponentUse Child
-        $props: Props defineProps<{ title: string }>()
-        $slots: Component, the whole file
-        P: ComponentUse Child
-        __VerterPublicComponent: Component, the whole file
-        __VerterPublicInstance: Component, the whole file
-        __VerterPublicProps: Props defineProps<{ title: string }>()
-        __VerterTemplateInstance: Component, the whole file
-        __VerterTemplateProps: Props defineProps<{ title: string }>()
-        __VerterUse_4471ac3252e8db7a: ComponentUse Child
-        __verterRootArm: Component, the whole file
-        props: Props defineProps<{ title: string }>()
-        save: Emits save
-        title: Props title
+        "
+        8 at 0: Component, the whole file
+        5 at 57: Props defineProps<{ title: string }>()
+        3 at 71: Props title
+        2 at 90: Emits defineEmits<{ save: [id: number] }>()
+        5 at 104: Emits save
+        4 at 149: ComponentUse Child
         ",
     ),
     (
@@ -652,20 +501,15 @@ export const shared = 1
 {#await load}wait{:then value}{value}{:catch problem}{problem}{/await}
 {#key depth}<svelte:element this={depth ? 'p' : 'a'} bind:clientWidth={width} />{/key}
 "#,
-        r#"
-        "data-id": ComponentUse Field
-        $props: Props { depth: number; pick?: Item }
-        __VerterPublicComponent: Component, the whole file
-        __VerterSelfProps: Props { depth: number; pick?: Item }
-        __verter_self: Component, the whole file
-        args: Component, the whole file
-        copied: TemplateExpression (copied) => copied
-        depth: Props { depth: number; pick?: Item }
-        pick: Props { depth: number; pick?: Item }
-        text: TemplateExpression text = $count
-        title: TemplateExpression title
-        twice: TemplateExpression twice = $count * 2
-        "#,
+        "
+        3 at 0: Component, the whole file
+        4 at 177: Props { depth: number; pick?: Item }
+        1 at 403: TemplateExpression twice = $count * 2
+        1 at 535: ComponentUse Field
+        1 at 548: TemplateExpression (copied) => copied
+        1 at 639: TemplateExpression title
+        1 at 645: TemplateExpression text = $count
+        ",
     ),
     (
         "Legacy.svelte",
@@ -682,8 +526,8 @@ export const shared = 1
 {#each rows as row (row.id)}<p animate:flip={{ delay: 1 }}>{row}</p>{/each}
 <slot name="cell" item={size} />
 "#,
-        r"
-        __VerterPublicComponent: Component, the whole file
+        "
+        1 at 0: Component, the whole file
         ",
     ),
     (
@@ -695,20 +539,8 @@ export default { components: { Child }, props: { size: Number } }
 <template><Child :size /></template>
 "#,
         "
-        $attrs: Component export default { components: { Child }, props: { size: Number } }
-        $props: Component export default { components: { Child }, props: { size: Number } }
-        $props: ComponentUse Child
-        P: ComponentUse Child
-        __VerterOptionsComponent: Component export default { components: { Child }, props: { size: Number } }
-        __VerterOptionsConstructor: Component export default { components: { Child }, props: { size: Number } }
-        __VerterPublicComponent: Component export default { components: { Child }, props: { size: Number } }
-        __VerterPublicInstance: Component export default { components: { Child }, props: { size: Number } }
-        __VerterPublicProps: Component export default { components: { Child }, props: { size: Number } }
-        __VerterTemplateInstance: Component export default { components: { Child }, props: { size: Number } }
-        __VerterTemplateProps: Component export default { components: { Child }, props: { size: Number } }
-        __VerterUse_f7ac3e455e6ce3ac: ComponentUse Child
-        __verterRootArm: Component export default { components: { Child }, props: { size: Number } }
-        args: Component export default { components: { Child }, props: { size: Number } }
+        14 at 51: Component export default { components: { Child }, props: { size: Number } }
+        4 at 138: ComponentUse Child
         ",
     ),
     (
@@ -722,26 +554,14 @@ const data = await Promise.resolve(1)
 <template><Child :size="data" /></template>
 "#,
         "
-        $attrs: Component, the whole file
-        $emit: Component, the whole file
-        $props: ComponentUse Child
-        $props: Props defineProps({ size: { type: Number, default: 1 } })
-        $slots: Component, the whole file
-        Item: GenericParameter Item extends string
-        P: ComponentUse Child
-        __VerterPublicComponent: Component, the whole file
-        __VerterPublicInstance: Component, the whole file
-        __VerterPublicProps: Props defineProps({ size: { type: Number, default: 1 } })
-        __VerterRuntimeProps: Props defineProps({ size: { type: Number, default: 1 } })
-        __VerterTemplateInstance: Component, the whole file
-        __VerterTemplateProps: Props defineProps({ size: { type: Number, default: 1 } })
-        __VerterUse_a2a391bba4a299d5: ComponentUse Child
-        __verterRootArm: Component, the whole file
-        data: ScriptBinding data
-        default: Props default
-        props: Props defineProps({ size: { type: Number, default: 1 } })
-        size: Props size
-        type: Props type
+        11 at 0: Component, the whole file
+        6 at 33: GenericParameter Item extends string
+        6 at 101: Props defineProps({ size: { type: Number, default: 1 } })
+        1 at 115: Props size
+        1 at 123: Props type
+        1 at 137: Props default
+        1 at 199: ScriptBinding data
+        4 at 252: ComponentUse Child
         ",
     ),
     (
@@ -752,15 +572,7 @@ export default class { size = 1 }
 <template><p>x</p></template>
 "#,
         "
-        $attrs: Component export default class { size = 1 }
-        $props: Component export default class { size = 1 }
-        __VerterAuthoredDefault: Component export default class { size = 1 }
-        __VerterOptionsComponent: Component export default class { size = 1 }
-        __VerterOptionsConstructor: Component export default class { size = 1 }
-        __VerterPublicComponent: Component export default class { size = 1 }
-        __VerterPublicInstance: Component export default class { size = 1 }
-        __VerterPublicProps: Component export default class { size = 1 }
-        args: Component export default class { size = 1 }
+        10 at 19: Component export default class { size = 1 }
         ",
     ),
     (
@@ -771,15 +583,7 @@ export default function () {}
 <template><p>x</p></template>
 "#,
         "
-        $attrs: Component export default function () {}
-        $props: Component export default function () {}
-        __VerterAuthoredDefault: Component export default function () {}
-        __VerterOptionsComponent: Component export default function () {}
-        __VerterOptionsConstructor: Component export default function () {}
-        __VerterPublicComponent: Component export default function () {}
-        __VerterPublicInstance: Component export default function () {}
-        __VerterPublicProps: Component export default function () {}
-        args: Component export default function () {}
+        10 at 19: Component export default function () {}
         ",
     ),
     (
@@ -793,32 +597,16 @@ defineExpose({ open })
 </script>
 <template><Child v-model="open" @done="(n) => n"><template #head="{ text }">{{ text }}</template></Child></template>
 "#,
-        r#"
-        "modelValue": ComponentUse Child
-        "onUpdate:open": Model defineModel('open')
-        "open": Model defineModel('open')
-        $attrs: Component, the whole file
-        $emit: Component, the whole file
-        $props: ComponentUse Child
-        $props: Props defineProps({ size: Number })
-        $slots: Slots defineSlots()
-        P: ComponentUse Child
-        __VerterExposedValue: Exposed defineExpose({ open })
-        __VerterPublicComponent: Component, the whole file
-        __VerterPublicInstance: Component, the whole file
-        __VerterPublicProps: Props defineProps({ size: Number })
-        __VerterRuntimeProps: Props defineProps({ size: Number })
-        __VerterTemplateInstance: Component, the whole file
-        __VerterTemplateProps: Props defineProps({ size: Number })
-        __VerterUse_991cd2a6b94efed9: ComponentUse Child
-        __verterRootArm: Component, the whole file
-        args: Props defineProps({ size: Number })
-        event: Model defineModel('open')
-        open: ScriptBinding open
-        openModifiers: Model defineModel('open')
-        size: Props size
-        value: Model defineModel('open')
-        "#,
+        "
+        9 at 0: Component, the whole file
+        6 at 74: Props defineProps({ size: Number })
+        1 at 88: Props size
+        2 at 132: Slots defineSlots()
+        1 at 152: ScriptBinding open
+        16 at 159: Model defineModel('open')
+        1 at 179: Exposed defineExpose({ open })
+        5 at 223: ComponentUse Child
+        ",
     ),
     (
         "Dynamic.vue",
@@ -828,17 +616,10 @@ const steps = [{ component: 'p', props: { id: 'a' } }]
 <template><component :is="step.component" v-for="step in steps" v-bind="step.props" /></template>
 "#,
         "
-        $attrs: Component, the whole file
-        $emit: Component, the whole file
-        $props: Component, the whole file
-        $slots: Component, the whole file
-        __VerterEach1: TemplateExpression steps
-        __VerterPublicComponent: Component, the whole file
-        __VerterPublicInstance: Component, the whole file
-        __VerterPublicProps: Component, the whole file
         not complete
-        props: Component, the whole file
-        steps: ScriptBinding steps
+        8 at 0: Component, the whole file
+        1 at 31: ScriptBinding steps
+        1 at 147: TemplateExpression steps
         ",
     ),
     (
@@ -851,18 +632,12 @@ const size = 1
 <template><component :is="size > 1 ? Child : Other" /></template>
 "#,
         "
-        $emit: Component, the whole file
-        $props: Component, the whole file
-        $slots: Component, the whole file
-        Child: ScriptBinding Child
-        Other: ScriptBinding Other
-        __VerterPublicComponent: Component, the whole file
-        __VerterPublicInstance: Component, the whole file
-        __VerterPublicProps: Component, the whole file
-        __VerterUse_3753d064df0e3056: ComponentUse size > 1 ? Child : Other
         not complete
-        props: Component, the whole file
-        size: ScriptBinding size
+        7 at 0: Component, the whole file
+        1 at 32: ScriptBinding Child
+        1 at 64: ScriptBinding Other
+        1 at 95: ScriptBinding size
+        1 at 140: ComponentUse size > 1 ? Child : Other
         ",
     ),
     (
@@ -874,18 +649,11 @@ const keep = (el: unknown) => el
 <template><p v-for="(value, key, at) in table" :ref="keep" :key="key">{{ value }}{{ at }}</p></template>
 "#,
         "
-        $attrs: Component, the whole file
-        $emit: Component, the whole file
-        $props: Component, the whole file
-        $slots: Component, the whole file
-        __VerterEach1: TemplateExpression table
-        __VerterElement_4d1a150f60dcd7d6070f6895e1ddd75360f9ef9fe52be92fd3739f4c42fabf6e: Element p
-        __VerterPublicComponent: Component, the whole file
-        __VerterPublicInstance: Component, the whole file
-        __VerterPublicProps: Component, the whole file
-        keep: ScriptBinding keep
-        props: Component, the whole file
-        table: ScriptBinding table
+        8 at 0: Component, the whole file
+        1 at 31: ScriptBinding table
+        1 at 54: ScriptBinding keep
+        1 at 102: Element p
+        1 at 131: TemplateExpression table
         ",
     ),
     (
@@ -896,17 +664,10 @@ const name = 'title'
 <template><p :[name]="1">x</p></template>
 "#,
         "
-        $attrs: Component, the whole file
-        $emit: Component, the whole file
-        $props: Component, the whole file
-        $slots: Component, the whole file
-        __VerterElement_e107ce40b196a3e253f098e726dc1dafe44c80064af43c72e1e9b9ee8a3bb20e: Element p
-        __VerterPublicComponent: Component, the whole file
-        __VerterPublicInstance: Component, the whole file
-        __VerterPublicProps: Component, the whole file
-        name: ScriptBinding name
         not complete
-        props: Component, the whole file
+        8 at 0: Component, the whole file
+        1 at 31: ScriptBinding name
+        1 at 67: Element p
         ",
     ),
     (
@@ -917,17 +678,10 @@ const name = 'title'
 <template><p @[name]="(event) => event">x</p></template>
 "#,
         "
-        $attrs: Component, the whole file
-        $emit: Component, the whole file
-        $props: Component, the whole file
-        $slots: Component, the whole file
-        __VerterElement_e0298627fd0bfd4160d35696ac6c4181aeab0f10a6d4842f584287b040f4d4a8: Element p
-        __VerterPublicComponent: Component, the whole file
-        __VerterPublicInstance: Component, the whole file
-        __VerterPublicProps: Component, the whole file
-        name: ScriptBinding name
         not complete
-        props: Component, the whole file
+        8 at 0: Component, the whole file
+        1 at 31: ScriptBinding name
+        1 at 67: Element p
         ",
     ),
     (
@@ -940,23 +694,12 @@ const name = 'title'
 </template>
 "#,
         "
-        $attrs: Component, the whole file
-        $emit: Component, the whole file
-        $props: Component, the whole file
-        $slots: Component, the whole file
-        __VerterBuiltin_35a2c6a4d2bc2cc7: ComponentUse Suspense
-        __VerterBuiltin_85649efec21f6112: ComponentUse TransitionGroup
-        __VerterBuiltin_967875f9ba8f8f80: ComponentUse Teleport
-        __VerterBuiltin_a721cf11480310fd: ComponentUse KeepAlive
-        __VerterElement_467809da42023044d11e7f110e7f3a5c875ca14ee59b7d76c6edceefd8498632: Element li
-        __VerterPublicComponent: Component, the whole file
-        __VerterPublicInstance: Component, the whole file
-        __VerterPublicProps: Component, the whole file
-        __VerterUse_35a2c6a4d2bc2cc7: ComponentUse Suspense
-        __VerterUse_85649efec21f6112: ComponentUse TransitionGroup
-        __VerterUse_967875f9ba8f8f80: ComponentUse Teleport
-        __VerterUse_a721cf11480310fd: ComponentUse KeepAlive
-        props: Component, the whole file
+        8 at 0: Component, the whole file
+        2 at 14: ComponentUse KeepAlive
+        2 at 48: ComponentUse Teleport
+        2 at 90: ComponentUse Suspense
+        2 at 154: ComponentUse TransitionGroup
+        1 at 180: Element li
         ",
     ),
     (
@@ -967,20 +710,8 @@ import Child from './Child.vue'
 <template><Child v-slot="{ text = 'a', ...others }">{{ text }}{{ others }}</Child></template>
 "#,
         "
-        $attrs: Component, the whole file
-        $emit: Component, the whole file
-        $props: Component, the whole file
-        $props: ComponentUse Child
-        $slots: Component, the whole file
-        P: ComponentUse Child
-        __VerterPublicComponent: Component, the whole file
-        __VerterPublicInstance: Component, the whole file
-        __VerterPublicProps: Component, the whole file
-        __VerterTemplateInstance: Component, the whole file
-        __VerterTemplateProps: Component, the whole file
-        __VerterUse_300711a6f646c4d7: ComponentUse Child
-        __verterRootArm: Component, the whole file
-        props: Component, the whole file
+        15 at 0: Component, the whole file
+        4 at 78: ComponentUse Child
         ",
     ),
     (
@@ -995,8 +726,9 @@ import Child from './Child.vue'
 {#await load catch problem}{problem}{/await}
 "#,
         "
-        __VerterPublicComponent: Component, the whole file
-        value: TemplateExpression value
+        1 at 0: Component, the whole file
+        1 at 99: TemplateExpression value
+        1 at 117: TemplateExpression value
         ",
     ),
     (
@@ -1009,12 +741,8 @@ import Child from './Child.vue'
 <Card>{#snippet title()}x{/snippet}</Card>
 "#,
         "
-        $props: Component, the whole file
-        __VerterPublicComponent: Component, the whole file
-        __VerterSelfProps: Component, the whole file
-        __verter_self: Component, the whole file
-        args: Component, the whole file
-        title: TemplateExpression title
+        5 at 0: Component, the whole file
+        1 at 123: TemplateExpression title
         ",
     ),
 ];
@@ -1033,24 +761,40 @@ fn every_place_that_writes_a_declaration_says_what_it_stands_for() {
     for ((document, names), (name, source, expected)) in
         made.iter().zip(declared(&documents)).zip(DECLARING)
     {
-        let mut lines: BTreeSet<String> = names
+        let mut constructs: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+        for declared in names {
+            let stands_for = match document.stands_for(declared) {
+                Some(StandsFor::Helper) => continue,
+                Some(StandsFor::Construct { range, .. }) => {
+                    let start = range.start;
+                    format!("{start}: {}", told(document, source, declared))
+                }
+                Some(other) => format!("{other:?}"),
+                None => {
+                    assert!(document.to_original(declared).is_some(), "no answer at all");
+                    continue;
+                }
+            };
+            let written = declared.slice(&document.text);
+            constructs.entry(stands_for).or_default().push(written);
+        }
+        let mut lines: BTreeMap<String, Vec<&str>> = constructs
             .into_iter()
-            .filter(|declared| document.to_original(*declared).is_none())
-            .filter(|declared| document.stands_for(*declared) != Some(StandsFor::Helper))
-            .map(|declared| {
-                let written = declared.slice(&document.text);
-                format!("{written}: {}", told(document, source, declared))
-            })
+            .map(|(stands_for, written)| (format!("{} at {stands_for}", written.len()), written))
             .collect();
         if !document.complete {
-            lines.insert("not complete".to_owned());
+            lines.insert("not complete".to_owned(), Vec::new());
         }
-        let expected: BTreeSet<String> = expected.trim().lines().map(|l| l.trim().into()).collect();
-        for line in lines.difference(&expected) {
-            wrong += &format!("{name} also has {line}\n");
+        let expected: BTreeSet<&str> = expected.trim().lines().map(str::trim).collect();
+        for (line, written) in &lines {
+            if !expected.contains(&**line) {
+                wrong += &format!("{name} also has {line}, written as {written:?}\n");
+            }
         }
-        for line in expected.difference(&lines) {
-            wrong += &format!("{name} is without {line}\n");
+        for line in expected {
+            if !lines.contains_key(line) {
+                wrong += &format!("{name} is without {line}\n");
+            }
         }
     }
     assert!(wrong.is_empty(), "\n{wrong}");
