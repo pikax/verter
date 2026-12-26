@@ -1,0 +1,20 @@
+{
+  "name": "@verter-examples/building-app",
+  "version": "0.0.0",
+  "private": true,
+  "description": "An application whose only Vue compiler is Verter",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build"
+  },
+  "dependencies": {
+    "vue": "3.6.0-rc.15"
+  },
+  "devDependencies": {
+    "@verter/unplugin": "workspace:*",
+    "typescript": "7.1.0-beta",
+    "verter-tsc": "workspace:*",
+    "vite": "^8.3.5"
+  }
+}

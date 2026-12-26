@@ -1,0 +1,19 @@
+{
+  "name": "@verter-examples/building-host",
+  "version": "0.0.0",
+  "private": true,
+  "description": "A plain TypeScript application that uses the component package without a Vue compiler",
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "@verter-examples/building-component-package": "workspace:*",
+    "vue": "3.6.0-rc.15"
+  },
+  "devDependencies": {
+    "typescript": "^6.0.3",
+    "vite": "^8.3.5"
+  }
+}

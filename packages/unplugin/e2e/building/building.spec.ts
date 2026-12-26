@@ -1,0 +1,183 @@
+import { spawn } from "node:child_process";
+import {
+  cpSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { decode } from "@jridgewell/sourcemap-codec";
+import ts from "typescript";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+const fixtures = fileURLToPath(new URL("../../../../examples/building", import.meta.url));
+const app = join(fixtures, "app");
+const componentPackage = join(fixtures, "component-package");
+const host = join(fixtures, "host");
+
+const read = (...path: string[]) => readFileSync(join(...path), "utf8");
+
+function run(cwd: string, command: string): Promise<{ status: number | null; output: string }> {
+  return new Promise((done, fail) => {
+    const child = spawn(command, { cwd, shell: true });
+    let output = "";
+    child.stdout.setEncoding("utf8").on("data", (text: string) => (output += text));
+    child.stderr.setEncoding("utf8").on("data", (text: string) => (output += text));
+    child.once("error", fail);
+    child.once("close", (status) => done({ status, output }));
+  });
+}
+
+/** Runs a script of the project in `cwd` the way its reader would. */
+async function succeeds(cwd: string, script: string): Promise<void> {
+  const { status, output } = await run(cwd, `pnpm run ${script}`);
+  if (status !== 0) throw new Error(`"${script}" of ${cwd} ended with ${status}:\n${output}`);
+}
+
+/** The place in the original source `needle` of the built module comes from. */
+function origin(directory: string, file: string, needle: string) {
+  const lines = read(directory, file).split("\n");
+  const row = lines.findIndex((line) => line.includes(needle));
+  expect(row, `${needle} in ${file}`).toBeGreaterThanOrEqual(0);
+  const column = lines[row].indexOf(needle);
+  const map = JSON.parse(read(directory, `${file}.map`));
+  const segment = decode(map.mappings)[row].findLast(([generated]) => generated <= column);
+  if (segment === undefined || segment.length === 1) throw new Error(`${needle} is not mapped`);
+  const [, source, line, start] = segment;
+  return {
+    source: map.sources[source].replace(/^(?:\.\.\/)+/, ""),
+    text: map.sourcesContent[source].split(/\r?\n/)[line].slice(start),
+    original: map.sourcesContent[source].replaceAll("\r\n", "\n"),
+  };
+}
+
+beforeAll(async () => {
+  await succeeds(componentPackage, "build");
+  await Promise.all([succeeds(app, "build"), succeeds(host, "build")]);
+}, 180_000);
+
+describe("the application", () => {
+  const assets = join(app, "dist/assets");
+  const asset = (extension: string) =>
+    readdirSync(assets).find((name) => name.endsWith(extension)) ?? `no ${extension}`;
+
+  it("ships compiled templates and its scoped styles", () => {
+    const code = read(assets, asset(".js"));
+    const css = read(assets, asset(".css"));
+    const [, scope] = /\.board\[(data-v-[\w-]+)\]/.exec(css) ?? [];
+    expect(scope).toBeDefined();
+    expect(code).toContain(scope);
+    expect(code).toContain("left to do");
+    expect(code).not.toContain("<TaskItem");
+  });
+
+  it("maps a template expression of the bundle to its component", () => {
+    const place = origin(assets, asset(".js"), ".title");
+    expect(place.source).toBe("src/TaskItem.vue");
+    expect(place.text).toMatch(/^(?:task)?\.?title \}\}/);
+    expect(place.original).toBe(read(app, "src/TaskItem.vue").replaceAll("\r\n", "\n"));
+  });
+});
+
+describe("the component package", () => {
+  const dist = join(componentPackage, "dist");
+
+  it("holds render functions that import only Vue, its styles and a declaration per component", () => {
+    const code = read(dist, "index.js");
+    const imported = [...code.matchAll(/\bfrom\s*["']([^"']+)["']/g)].map(([, name]) => name);
+    expect(new Set(imported)).toEqual(new Set(["vue"]));
+    expect(code).toMatch(/\bcreateElementBlock\b/);
+    expect(code).not.toMatch(/\btemplate:/);
+    expect(read(dist, "style.css")).toMatch(/\.number-field\[data-v-[\w-]+\]/);
+    expect(readdirSync(dist).filter((name) => name.endsWith(".ts"))).toEqual(
+      expect.arrayContaining([
+        "ChoiceList.d.vue.ts",
+        "NumberField.d.vue.ts",
+        "index.d.ts",
+        "types.d.ts",
+      ]),
+    );
+  });
+
+  it("maps a line of a script to its component", () => {
+    const place = origin(dist, "index.js", "previous:");
+    expect(place.source).toBe("src/NumberField.vue");
+    expect(place.text.trimStart()).toMatch(/^emit\("change", \{ previous: value/);
+  });
+
+  it("maps the expression of an attribute to the element that has it", () => {
+    const place = origin(dist, "index.js", "selected?.id");
+    expect(place.source).toBe("src/ChoiceList.vue");
+    expect(place.text).toBe("<li");
+  });
+});
+
+describe("the host", () => {
+  it("has no Vue compiler and no part of Verter among its dependencies", () => {
+    const { dependencies, devDependencies } = JSON.parse(read(host, "package.json"));
+    expect(Object.keys({ ...dependencies, ...devDependencies }).sort()).toEqual([
+      "@verter-examples/building-component-package",
+      "typescript",
+      "vite",
+      "vue",
+    ]);
+  });
+
+  it("type-checks with plain TypeScript", async () => {
+    await succeeds(host, "typecheck");
+  }, 60_000);
+
+  it("reports every wrong use of a component, at the use", () => {
+    const { config } = ts.readConfigFile(join(host, "tsconfig.json"), ts.sys.readFile);
+    const { options } = ts.parseJsonConfigFileContent(config, ts.sys, host);
+    const contract = join(host, "src/contract.ts");
+    // The contract file expects its errors; without the directives they show.
+    const source = read(contract).replaceAll("// @ts-expect-error", "// wrong:");
+    const wrong = source
+      .split("\n")
+      .flatMap((line, row) => (line.includes("// wrong:") ? [row] : []));
+    expect(wrong).toHaveLength(5);
+
+    const compilerHost = ts.createCompilerHost(options);
+    const readSource = compilerHost.getSourceFile;
+    compilerHost.getSourceFile = (name, target) =>
+      resolve(name) === contract
+        ? ts.createSourceFile(name, source, target)
+        : readSource(name, target);
+    const program = ts.createProgram([contract], options, compilerHost);
+    const file = program.getSourceFiles().find(({ fileName }) => resolve(fileName) === contract);
+    const reported = program.getSemanticDiagnostics(file).map(({ start = 0 }) => {
+      return file?.getLineAndCharacterOfPosition(start).line;
+    });
+    expect(reported).toEqual(wrong.map((row) => row + 1));
+  }, 60_000);
+});
+
+describe("type checking in the build", () => {
+  const directory = realpathSync.native(mkdtempSync(join(tmpdir(), "verter-building-")));
+  afterAll(() => rmSync(directory, { recursive: true, force: true }));
+
+  it("fails on a wrong template expression at its place in the component", async () => {
+    for (const name of ["index.html", "package.json", "src", "tsconfig.json", "vite.config.ts"]) {
+      cpSync(join(app, name), join(directory, name), { recursive: true });
+    }
+    symlinkSync(join(app, "node_modules"), join(directory, "node_modules"), "junction");
+    const component = join(directory, "src/TaskItem.vue");
+    const source = read(component).replace("{{ task.title }}", "{{ task.titel }}");
+    writeFileSync(component, source);
+    const before = source.slice(0, source.indexOf("task.titel")).split("\n");
+
+    const { status, output } = await run(directory, "node node_modules/vite/bin/vite.js build");
+    expect(status).not.toBe(0);
+    expect(output).toContain(
+      `TaskItem.vue:${before.length}:${(before.at(-1) ?? "").length + 1}: TS2551`,
+    );
+    expect(readdirSync(directory)).not.toContain("dist");
+  }, 60_000);
+});

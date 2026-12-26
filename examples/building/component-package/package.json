@@ -1,0 +1,34 @@
+{
+  "name": "@verter-examples/building-component-package",
+  "version": "0.0.0",
+  "private": true,
+  "description": "A Vue component package compiled ahead of time by Verter",
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "sideEffects": [
+    "**/*.css"
+  ],
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./style.css": "./dist/style.css"
+  },
+  "scripts": {
+    "build": "vite build && tsc -p tsconfig.build.json"
+  },
+  "devDependencies": {
+    "@verter/unplugin": "workspace:*",
+    "typescript": "7.1.0-beta",
+    "verter-tsc": "workspace:*",
+    "vite": "^8.3.5",
+    "vue": "3.6.0-rc.15"
+  },
+  "peerDependencies": {
+    "vue": "^3.5.0 || ^3.6.0-rc.0"
+  }
+}

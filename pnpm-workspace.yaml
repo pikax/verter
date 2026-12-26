@@ -5,6 +5,7 @@ packages:
   - "packages/verter-mcp/npm/*"
   - "packages/verter-tsc/npm/*"
   - "docs"
+  - "examples/building/*"
 
 onlyBuiltDependencies:
   - "@swc/core"

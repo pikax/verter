@@ -66,6 +66,10 @@
         "link": "/guide/advanced/template-compilation"
       },
       {
+        "text": "Building with Verter",
+        "link": "/building"
+      },
+      {
         "text": "Embedding Verter",
         "link": "/embedding"
       }

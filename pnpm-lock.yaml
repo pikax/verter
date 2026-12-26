@@ -100,6 +100,59 @@ importers:
         specifier: 3.6.0-rc.15
         version: 3.6.0-rc.15(typescript@7.1.0-beta)
 
+  examples/building/app:
+    dependencies:
+      vue:
+        specifier: 3.6.0-rc.15
+        version: 3.6.0-rc.15(typescript@7.1.0-beta)
+    devDependencies:
+      '@verter/unplugin':
+        specifier: workspace:*
+        version: link:../../../packages/unplugin
+      typescript:
+        specifier: 7.1.0-beta
+        version: 7.1.0-beta
+      verter-tsc:
+        specifier: workspace:*
+        version: link:../../../packages/verter-tsc
+      vite:
+        specifier: ^8.3.5
+        version: 8.3.5(@types/node@26.6.5)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1)(sass-embedded@1.106.1)(sass@1.106.1)(terser@5.51.2)(tsx@4.23.15)(yaml@2.8.2)
+
+  examples/building/component-package:
+    devDependencies:
+      '@verter/unplugin':
+        specifier: workspace:*
+        version: link:../../../packages/unplugin
+      typescript:
+        specifier: 7.1.0-beta
+        version: 7.1.0-beta
+      verter-tsc:
+        specifier: workspace:*
+        version: link:../../../packages/verter-tsc
+      vite:
+        specifier: ^8.3.5
+        version: 8.3.5(@types/node@26.6.5)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1)(sass-embedded@1.106.1)(sass@1.106.1)(terser@5.51.2)(tsx@4.23.15)(yaml@2.8.2)
+      vue:
+        specifier: 3.6.0-rc.15
+        version: 3.6.0-rc.15(typescript@7.1.0-beta)
+
+  examples/building/host:
+    dependencies:
+      '@verter-examples/building-component-package':
+        specifier: workspace:*
+        version: link:../component-package
+      vue:
+        specifier: 3.6.0-rc.15
+        version: 3.6.0-rc.15(typescript@6.0.3)
+    devDependencies:
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vite:
+        specifier: ^8.3.5
+        version: 8.3.5(@types/node@26.6.5)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1)(sass-embedded@1.106.1)(sass@1.106.1)(terser@5.51.2)(tsx@4.23.15)(yaml@2.8.2)
+
   packages/benchmark:
     dependencies:
       '@verter/component-meta':
@@ -548,6 +601,9 @@ importers:
       unplugin:
         specifier: ^3.4.0
         version: 3.4.0(@farmfe/core@1.7.11(@types/node@26.6.5))(@rspack/core@2.2.9(@swc/helpers@0.5.23))(esbuild@0.28.2)(rolldown@1.2.15)(rollup@4.65.0)(vite@8.3.5(@types/node@26.6.5)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1)(sass-embedded@1.106.1)(sass@1.106.1)(terser@5.51.2)(tsx@4.23.15)(yaml@2.8.2))(webpack@5.112.2)
+      verter-tsc:
+        specifier: workspace:^
+        version: link:../verter-tsc
     devDependencies:
       '@farmfe/cli':
         specifier: ^1.0.5
