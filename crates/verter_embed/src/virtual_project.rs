@@ -410,7 +410,7 @@ impl Walk {
     fn ambient(&mut self, ambient: Ambient) -> Result<Vec<String>, AnalyzeError> {
         let scope = self.program.scope(&ambient.config);
         let Scope {
-            workspace, project, ..
+            workspace, root, ..
         } = &*scope;
         let mut ids = ambient.declarations;
         let importer = self.paths.external(&ambient.config).map(str::to_owned);
@@ -419,7 +419,7 @@ impl Walk {
         for specifier in ambient.packages.into_iter().filter(|name| name != "*") {
             let found = ambient
                 .references
-                .resolve_entry(workspace, project, &specifier);
+                .resolve_entry(workspace, root, &specifier);
             let (target, id) = found.and_then(|id| self.target(workspace, id)).unzip();
             ids.extend(id);
             self.imports
@@ -495,12 +495,12 @@ impl Walk {
         specifier: &str,
     ) -> Option<(ImportTarget, String)> {
         let Scope {
-            workspace, project, ..
+            workspace, root, ..
         } = scope;
         let id = match kind {
             ImportKind::TypeReference => self
                 .references
-                .resolve(workspace, project, importer, specifier),
+                .resolve(workspace, root, importer, specifier),
             ImportKind::Module => scope.resolve(importer, specifier),
         }?;
         self.target(workspace, id)
@@ -533,10 +533,7 @@ impl Walk {
 /// takes a package's types, never its JavaScript.
 fn in_program(workspace: &MemoryWorkspace, id: &str) -> bool {
     match script(id) {
-        Some(ScriptSourceType::Js(_) | ScriptSourceType::Jsx(_)) => {
-            !workspace.is_package_backed(id)
-        }
-        Some(_) => true,
+        Some(_) => !is_javascript(id) || !workspace.is_package_backed(id),
         None => is_json(id),
     }
 }
@@ -546,6 +543,14 @@ fn script(id: &str) -> Option<ScriptSourceType> {
         StaticClassification::Resolved(language) => language.script_source_type(),
         StaticClassification::Gated(_) | StaticClassification::Unknown => None,
     }
+}
+
+pub(crate) fn is_javascript(id: &str) -> bool {
+    let script = script(id);
+    matches!(
+        script,
+        Some(ScriptSourceType::Js(_) | ScriptSourceType::Jsx(_))
+    )
 }
 
 fn is_script(id: &str) -> bool {

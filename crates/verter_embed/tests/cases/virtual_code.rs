@@ -448,6 +448,71 @@ fn type_references_are_found_in_the_configured_type_roots() {
     );
 }
 
+/// TypeScript looks everywhere for declarations before it takes code, so those
+/// another package has for this one count, and code is never part of a program.
+#[test]
+fn an_import_of_a_package_leads_to_its_declarations_before_its_code() {
+    let main = r#"{ "main": "main.js" }"#;
+    let files = Files::new([
+        (
+            "/w/app/tsconfig.json",
+            r#"{ "compilerOptions": { "paths": { "mapped": ["./own.js"] } } }"#,
+        ),
+        ("/w/app/own.js", "export {}\n"),
+        ("/w/app/node_modules/declared/package.json", main),
+        ("/w/app/node_modules/declared/main.js", "export {}\n"),
+        (
+            "/w/app/node_modules/@types/declared/index.d.ts",
+            "export {}\n",
+        ),
+        (
+            "/w/app/node_modules/@types/declared/sub.d.ts",
+            "export {}\n",
+        ),
+        (
+            "/w/app/node_modules/@types/scope__name/index.d.ts",
+            "export {}\n",
+        ),
+        (
+            "/w/app/node_modules/@types/mapped/index.d.ts",
+            "export {}\n",
+        ),
+        ("/w/app/node_modules/above/package.json", main),
+        ("/w/app/node_modules/above/main.js", "export {}\n"),
+        ("/w/node_modules/above/index.d.ts", "export {}\n"),
+        ("/w/app/node_modules/code/package.json", main),
+        ("/w/app/node_modules/code/main.js", "export {}\n"),
+    ]);
+    let text = "import 'declared'\nimport 'declared/sub'\nimport '@scope/name'\nimport 'mapped'\nimport 'above'\nimport 'code'\nimport './own.js'\n";
+    let main = ComponentInput::new("/w/app/main.ts", text).with_root("/w");
+    let project = virtual_project(&[main], files).expect("a project");
+    assert_lines(
+        &imports(&project),
+        "
+        /w/app/main.ts declared -> /w/app/node_modules/@types/declared/index.d.ts (package)
+        /w/app/main.ts declared/sub -> /w/app/node_modules/@types/declared/sub.d.ts (package)
+        /w/app/main.ts @scope/name -> /w/app/node_modules/@types/scope__name/index.d.ts (package)
+        /w/app/main.ts mapped -> /w/app/node_modules/@types/mapped/index.d.ts (package)
+        /w/app/main.ts above -> /w/node_modules/above/index.d.ts (package)
+        /w/app/main.ts code -> /w/app/node_modules/code/main.js (package)
+        /w/app/main.ts ./own.js -> /w/app/own.js
+        ",
+    );
+    let held: Vec<_> = project.files.iter().map(|file| &*file.path).collect();
+    assert_eq!(
+        held,
+        [
+            "/w/app/main.ts",
+            "/w/app/node_modules/@types/declared/index.d.ts",
+            "/w/app/node_modules/@types/declared/sub.d.ts",
+            "/w/app/node_modules/@types/mapped/index.d.ts",
+            "/w/app/node_modules/@types/scope__name/index.d.ts",
+            "/w/app/own.js",
+            "/w/node_modules/above/index.d.ts",
+        ]
+    );
+}
+
 /// A program has one set of options, and TypeScript resolves everything in it
 /// with those. So which configuration lies nearest to a file, and which input
 /// leads to it, decide nothing: here each configuration in the way gives `@` a
@@ -544,13 +609,13 @@ fn every_import_of_a_program_is_resolved_with_the_configuration_of_the_program()
         /w/app/A.vue.ts @/leaf -> /w/app/right/leaf.ts
         /w/app/deep/B.vue.ts @/leaf -> /w/app/right/leaf.ts
         /w/app/deep/Part.vue.ts @/leaf -> /w/app/right/leaf.ts
-        /w/app/deep/helper.ts @/ambient -> /w/app/right/ambient.d.ts
+        /w/app/deep/helper.ts @/ambient -> -
         /w/app/deep/helper.ts @/leaf -> /w/app/right/leaf.ts
         /w/app/node_modules/dep/index.d.ts @/leaf -> /w/app/right/leaf.ts
         /w/app/right/leaf.ts @/next -> /w/app/right/next.ts
         /w/app/right/leaf.ts @ref/leaf -> -
         /w/lib/Part.vue.ts @/leaf -> /w/app/right/leaf.ts
-        /w/lib/helper.ts @/ambient -> /w/app/right/ambient.d.ts
+        /w/lib/helper.ts @/ambient -> -
         /w/lib/helper.ts @/leaf -> /w/app/right/leaf.ts
         ",
     );

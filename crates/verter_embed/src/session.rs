@@ -24,7 +24,7 @@ use verter_workspace::resolver::ide_project_config;
 use verter_workspace::snapshot_builder::{
     build_selected_projects_snapshot, configured_ide_project,
 };
-use verter_workspace::type_references::TypeReferences;
+use verter_workspace::type_references::{installed_declarations, TypeReferences};
 use verter_workspace::workspace_snapshot::SnapshotGeneration;
 use verter_workspace::{
     CanonicalPath, MemoryOptions, MemoryWorkspace, SuppliedFileSource, SuppliedFiles,
@@ -34,6 +34,7 @@ use verter_workspace::{
 use crate::input::{AnalyzeError, ComponentInput, FileAccess, RequestOutcome, RequestedFile};
 use crate::model::{ByteRange, Location};
 use crate::paths::{is_inside, join, parent, ProjectPaths};
+use crate::virtual_project::is_javascript;
 
 /// One component, its project configuration and the caller's files, in an
 /// engine instance of its own.
@@ -336,7 +337,7 @@ impl Program {
 
 /// The part of a program below one root.
 pub(crate) struct Scope {
-    root: String,
+    pub(crate) root: String,
     pub(crate) workspace: MemoryWorkspace,
     /// The project the program is.
     pub(crate) project: ProjectOwnership,
@@ -376,7 +377,12 @@ impl Scope {
             specifier,
             context,
         );
-        Some(found.into_transient_result()?.source_id)
+        let found = found.into_transient_result().map(|found| found.source_id);
+        if found.as_deref().is_some_and(|id| !is_javascript(id)) || specifier.starts_with('#') {
+            return found;
+        }
+        // Whatever declares a package anywhere comes before its code.
+        installed_declarations(&self.workspace, &self.root, importer, specifier).or(found)
     }
 }
 
