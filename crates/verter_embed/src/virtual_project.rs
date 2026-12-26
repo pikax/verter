@@ -1,6 +1,7 @@
 //! Everything an external TypeScript program needs to check components.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use verter_language::{LanguageRegistry, ScriptSourceType, StaticClassification};
@@ -319,13 +320,16 @@ impl Group {
             documents: BTreeMap::new(),
             files: BTreeMap::new(),
             imports: Vec::new(),
+            generated: HashMap::new(),
+            named: HashMap::new(),
         };
-        for input in &self.inputs {
-            walk.follow(&input.file)?;
-        }
+        let declared = ambient.map(|ambient| walk.ambient(ambient));
+        let declared = declared.unwrap_or_default();
+        walk.settle(&self.inputs, &declared)?;
         let mut entries: Vec<_> = self.inputs.iter().map(|p| p.file.clone()).collect();
-        if let Some(ambient) = ambient {
-            entries.extend(walk.ambient(ambient)?);
+        entries.extend(declared);
+        for id in &entries {
+            walk.follow(id, None)?;
         }
         let mut listed = BTreeSet::new();
         let entries = entries.iter().filter(|id| listed.insert(*id));
@@ -356,38 +360,71 @@ struct Walk {
     /// By canonical id.
     files: BTreeMap<String, ProjectFile>,
     imports: Vec<ResolvedImport>,
+    /// Documents of an earlier walk, for the next one that needs them.
+    generated: HashMap<String, VirtualDocument>,
+    /// What each file names, by canonical id.
+    named: HashMap<String, Rc<NamedModules>>,
 }
 
 impl Walk {
-    fn follow(&mut self, root: &str) -> Result<(), AnalyzeError> {
+    /// Find out where the files that `inputs` reach belong, when the inputs do
+    /// not agree on a root. What the configuration declares belongs to them all.
+    fn settle(&mut self, inputs: &[ProjectPaths], declared: &[String]) -> Result<(), AnalyzeError> {
+        let scopes = self.program.scopes.clone();
+        if scopes.len() < 2 {
+            return Ok(());
+        }
+        let listed = self.imports.len();
+        for scope in &scopes {
+            let own = inputs.iter().filter(|input| input.root == scope.root);
+            for id in own.map(|input| &input.file).chain(declared) {
+                self.follow(id, Some(scope))?;
+            }
+            // The next walk may lead elsewhere.
+            let documents = std::mem::take(&mut self.documents).into_iter();
+            self.generated
+                .extend(documents.map(|(id, (document, _))| (id, document)));
+            self.files.clear();
+            self.imports.truncate(listed);
+        }
+        Ok(())
+    }
+
+    /// Take in the file at `root` and all it leads to, as reached by an input of
+    /// `from` while it is not settled where they belong.
+    fn follow(&mut self, root: &str, from: Option<&Rc<Scope>>) -> Result<(), AnalyzeError> {
         let mut pending = VecDeque::from([root.to_owned()]);
         while let Some(id) = pending.pop_front() {
+            if let Some(from) = from {
+                self.program.reached(&id, from);
+            }
             let scope = self.program.scope(&id);
             let Some((importer, named)) = self.visit(&scope.workspace, &id) else {
                 continue;
             };
+            let named = named.map_err(internal)?;
             let NamedModules {
                 references,
                 augmentations,
-            } = named.map_err(internal)?;
+            } = &*named;
             for path in &references.paths {
                 pending.push_back(join_paths(parent(&id).unwrap_or("/"), path));
             }
-            let types = references.types.into_iter();
+            let types = references.types.iter();
             // An augmentation names the module it adds to. TypeScript resolves
             // the name, but only an import brings the module in.
-            let modules = references.module_names.into_iter().map(|name| (name, true));
-            let modules = modules.chain(augmentations.into_iter().map(|name| (name, false)));
+            let modules = references.module_names.iter().map(|name| (name, true));
+            let modules = modules.chain(augmentations.iter().map(|name| (name, false)));
             let names = types
                 .map(|name| (ImportKind::TypeReference, name, true))
                 .chain(modules.map(|(name, brings_in)| (ImportKind::Module, name, brings_in)));
             let mut listed = BTreeSet::new();
             for (kind, specifier, brings_in) in names {
-                if !listed.insert((kind, specifier.clone())) {
+                if !listed.insert((kind, specifier)) {
                     continue;
                 }
                 let target = self
-                    .resolve(&scope, &id, kind, &specifier)
+                    .resolve(&scope, &id, kind, specifier)
                     .map(|(target, id)| {
                         if brings_in {
                             pending.push_back(id);
@@ -397,7 +434,7 @@ impl Walk {
                 self.imports.push(ResolvedImport {
                     importer: importer.clone(),
                     kind,
-                    specifier,
+                    specifier: specifier.clone(),
                     target,
                 });
             }
@@ -405,9 +442,9 @@ impl Walk {
         Ok(())
     }
 
-    /// Take in what a configuration declares globally, and answer the canonical
-    /// ids of its files.
-    fn ambient(&mut self, ambient: Ambient) -> Result<Vec<String>, AnalyzeError> {
+    /// The canonical ids of the files in which a configuration declares what is
+    /// global.
+    fn ambient(&mut self, ambient: Ambient) -> Vec<String> {
         let scope = self.program.scope(&ambient.config);
         let Scope {
             workspace, root, ..
@@ -430,10 +467,7 @@ impl Walk {
                     target,
                 }));
         }
-        for id in &ids {
-            self.follow(id)?;
-        }
-        Ok(ids)
+        ids
     }
 
     /// What the file at `id` is called in the program, if that holds it.
@@ -451,14 +485,14 @@ impl Walk {
         &mut self,
         workspace: &MemoryWorkspace,
         id: &str,
-    ) -> Option<(String, Result<NamedModules, StackUnavailable>)> {
+    ) -> Option<(String, Result<Rc<NamedModules>, StackUnavailable>)> {
         if self.generator.accepts(id) {
             self.document(workspace, id)?;
             let (document, followed) = self.documents.get_mut(id)?;
             if std::mem::replace(followed, true) {
                 return None;
             }
-            let named = modules_named_by(&document.file_name, &document.text)?;
+            let named = named_by(&mut self.named, id, &document.file_name, &document.text)?;
             return Some((document.file_name.clone(), named));
         }
         if self.files.contains_key(id) || !in_program(workspace, id) {
@@ -466,7 +500,7 @@ impl Walk {
         }
         let path = self.paths.external(id)?.to_owned();
         let text = workspace.read_file(id)?;
-        let named = modules_named_by(&path, &text);
+        let named = named_by(&mut self.named, id, &path, &text);
         let file = ProjectFile {
             path: path.clone(),
             text,
@@ -478,9 +512,14 @@ impl Walk {
     /// The document of the component at `id`, generated when first asked for.
     fn document(&mut self, workspace: &MemoryWorkspace, id: &str) -> Option<&VirtualDocument> {
         if !self.documents.contains_key(id) {
-            self.paths.external(id)?;
-            let text = workspace.read_file(id)?;
-            let document = self.generator.document(&self.paths, id, &text);
+            let document = match self.generated.remove(id) {
+                Some(document) => document,
+                None => {
+                    self.paths.external(id)?;
+                    let text = workspace.read_file(id)?;
+                    self.generator.document(&self.paths, id, &text)
+                }
+            };
             self.documents.insert(id.to_owned(), (document, false));
         }
         self.documents.get(id).map(|(document, _)| document)
@@ -527,6 +566,23 @@ impl Walk {
         };
         Some((target, id))
     }
+}
+
+/// What the file at `id`, called `path` in the program, names in its `text`.
+fn named_by(
+    known: &mut HashMap<String, Rc<NamedModules>>,
+    id: &str,
+    path: &str,
+    text: &str,
+) -> Option<Result<Rc<NamedModules>, StackUnavailable>> {
+    if let Some(named) = known.get(id) {
+        return Some(Ok(Rc::clone(named)));
+    }
+    let named = modules_named_by(path, text)?.map(Rc::new);
+    if let Ok(named) = &named {
+        known.insert(id.to_owned(), Rc::clone(named));
+    }
+    Some(named)
 }
 
 /// Whether TypeScript reads the file at `id` when something imports it. It
@@ -590,7 +646,7 @@ mod tests {
         };
         assert_eq!(group.inputs.len(), paths.len());
         let program = group.program(&files.expect("files for the inputs"));
-        assert_eq!(program.scopes(), 1);
+        assert_eq!(program.scopes.len(), 1);
     }
 
     /// Nearly every component of a directory imports the same few modules, and

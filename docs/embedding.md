@@ -79,8 +79,10 @@ asks the `FileAccess` you pass for each file it needs: imported modules, `tsconf
   so keep `read_file` cheap.
 - Lookups for configuration and packages go up to the root of the file system,
   or up to the directory you pass to `ComponentInput::with_root`. In a project of
-  several inputs each keeps its own root, and a file that is no input has the
-  narrowest of their roots around it.
+  several inputs each keeps its own root. If several of them lead to the same
+  file, that file has one answer in the project: the one of the widest of their
+  roots around it. The declarations a configuration makes global belong to all
+  its inputs.
 - A path is what you say it is. If packages are installed as symbolic links, as
   pnpm does, implement `real_path` as well and return where a file is really
   stored: a linked package's own dependencies are found only from there.

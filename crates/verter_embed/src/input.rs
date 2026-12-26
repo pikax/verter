@@ -47,8 +47,9 @@ impl<'a> ComponentInput<'a> {
     /// Without it, an absolute path is looked up to the root of its file
     /// system and a relative one up to the directory it is relative to.
     ///
-    /// In a project of several inputs each keeps its own root. A file that is
-    /// no input has the narrowest of their roots around it.
+    /// In a project of several inputs each keeps its own root. Any other file
+    /// has one answer in the project: that of the widest root around it among
+    /// the inputs that lead to it.
     #[must_use]
     pub fn with_root(mut self, root: &'a str) -> Self {
         self.root = Some(root);

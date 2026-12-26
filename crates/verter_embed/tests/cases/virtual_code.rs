@@ -611,37 +611,127 @@ fn every_import_of_a_program_is_resolved_with_the_configuration_of_the_program()
     );
 }
 
-/// Alone, `A.vue` does not see the package above its root. It does not either
-/// beside an input that does.
+/// Which inputs lead to a file decides how far up its own imports are looked
+/// up, and an input that does not lead there decides nothing.
 #[test]
-fn an_input_with_a_wider_root_widens_no_other_lookup() {
-    let files = Files::new([
-        ("/w/app/tsconfig.json", r#"{ "files": ["A.vue", "B.vue"] }"#),
-        ("/w/app/near.ts", "import 'dep'\nexport {}\n"),
-        ("/w/lib/far.ts", "import 'dep'\nexport {}\n"),
+fn a_file_is_looked_up_with_the_widest_root_of_the_inputs_that_lead_to_it() {
+    let configured = Files::new([
+        (
+            "/w/app/tsconfig.json",
+            r#"{ "files": ["A.vue", "B.vue", "ambient.d.ts"] }"#,
+        ),
+        ("/w/app/ambient.d.ts", "/// <reference types=\"dep\" />\n"),
+        ("/w/app/near.ts", "import './next'\n"),
+        ("/w/app/next.ts", "import 'dep'\nexport {}\n"),
         ("/w/node_modules/dep/index.d.ts", "export {}\n"),
     ]);
-    let uses = "<script setup lang=\"ts\">\nimport 'dep'\nimport './near'\nimport '../lib/far'\n</script>\n<template><p/></template>";
-    let a = ComponentInput::new("/w/app/A.vue", uses).with_root("/w/app");
-    let b = ComponentInput::new("/w/app/B.vue", uses).with_root("/w");
-    let found = |inputs: &[ComponentInput<'_>]| -> Vec<(String, bool)> {
-        let project = virtual_project(inputs, files.clone()).expect("a project");
-        let imports = project.imports.into_iter();
-        imports
-            .filter(|import| import.specifier == "dep")
-            .map(|import| (import.importer, import.target.is_some()))
-            .collect()
+    // No root of these inputs holds what the other one has.
+    let apart = Files::new([
+        ("/w/lib/next.ts", "import 'dep'\nexport {}\n"),
+        ("/w/node_modules/dep/index.d.ts", "export {}\n"),
+    ]);
+    let vue = |import: &str| {
+        format!("<script setup lang=\"ts\">\n{import}\n</script>\n<template><p/></template>")
     };
-    let expected = [
-        ("/w/app/A.vue.ts".to_owned(), false),
-        ("/w/app/B.vue.ts".to_owned(), true),
-        // No input: the narrowest root around it counts.
-        ("/w/app/near.ts".to_owned(), false),
-        ("/w/lib/far.ts".to_owned(), true),
+    let (none, near, dep) = (vue(""), vue("import './near'"), vue("import 'dep'"));
+    let (outside, beside) = (vue("import '../lib/next'"), vue("import './next'"));
+    let (a, b, c) = ("/w/app/A.vue", "/w/app/B.vue", "/w/lib/C.vue");
+    let (wide, narrow) = ("/w", "/w/app");
+    // The program's inputs with their roots, and who finds the package.
+    let cases: [(&Files, &[(&str, &str, &str)], &[(&str, bool)]); 10] = [
+        (
+            &configured,
+            &[(a, &near, wide)],
+            &[("/w/app/ambient.d.ts", true), ("/w/app/next.ts", true)],
+        ),
+        // It leads nowhere, and takes nothing away.
+        (
+            &configured,
+            &[(a, &near, wide), (b, &none, narrow)],
+            &[("/w/app/ambient.d.ts", true), ("/w/app/next.ts", true)],
+        ),
+        (
+            &configured,
+            &[(a, &near, narrow)],
+            &[("/w/app/ambient.d.ts", false), ("/w/app/next.ts", false)],
+        ),
+        // It leads nowhere, and adds nothing but to what belongs to all.
+        (
+            &configured,
+            &[(a, &near, narrow), (b, &none, wide)],
+            &[("/w/app/ambient.d.ts", true), ("/w/app/next.ts", false)],
+        ),
+        // Only the input with the wider root leads there.
+        (
+            &configured,
+            &[(a, &dep, narrow), (b, &near, wide)],
+            &[
+                ("/w/app/A.vue.ts", false),
+                ("/w/app/ambient.d.ts", true),
+                ("/w/app/next.ts", true),
+            ],
+        ),
+        // Both do.
+        (
+            &configured,
+            &[(a, &near, narrow), (b, &near, wide)],
+            &[("/w/app/ambient.d.ts", true), ("/w/app/next.ts", true)],
+        ),
+        // One leads there over the other, which keeps its own root.
+        (
+            &configured,
+            &[
+                (a, &vue("import './near'\nimport 'dep'"), narrow),
+                (b, &vue("import './A.vue'"), wide),
+            ],
+            &[
+                ("/w/app/A.vue.ts", false),
+                ("/w/app/ambient.d.ts", true),
+                ("/w/app/next.ts", true),
+            ],
+        ),
+        // Outside its root, an input's files are looked up without one.
+        (
+            &apart,
+            &[(a, &outside, narrow)],
+            &[("/w/lib/next.ts", true)],
+        ),
+        (
+            &apart,
+            &[(a, &outside, narrow), (c, &none, "/w/lib")],
+            &[("/w/lib/next.ts", true)],
+        ),
+        (
+            &apart,
+            &[(a, &outside, narrow), (c, &beside, "/w/lib")],
+            &[("/w/lib/next.ts", false)],
+        ),
     ];
-    assert_eq!(found(&[a, b]), expected);
-    assert_eq!(found(&[b, a]), expected);
-    assert_eq!(found(&[a])[0], expected[0]);
+    for (at, (files, inputs, expected)) in cases.into_iter().enumerate() {
+        let mut inputs: Vec<_> = inputs
+            .iter()
+            .map(|(path, text, root)| ComponentInput::new(path, text).with_root(root))
+            .collect();
+        for _ in 0..2 {
+            let project = virtual_project(&inputs, files.clone()).expect("a project");
+            let imports = project.imports.iter();
+            let found: Vec<_> = imports
+                .filter(|import| import.specifier == "dep")
+                .map(|import| (&*import.importer, import.target.is_some()))
+                .collect();
+            assert_eq!(found, expected, "case {at}");
+            let held = project.files.iter();
+            let holds = held
+                .filter(|file| file.path.contains("node_modules"))
+                .count();
+            assert_eq!(
+                holds > 0,
+                expected.iter().any(|(_, found)| *found),
+                "case {at}"
+            );
+            inputs.reverse();
+        }
+    }
 }
 
 /// The globals of one configuration are not those of another, so files that

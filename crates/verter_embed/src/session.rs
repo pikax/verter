@@ -245,13 +245,21 @@ impl ProjectFiles {
                 lookups: std::cell::Cell::default(),
             })
         };
-        Program {
-            scopes: roots.into_iter().map(scope).collect(),
-            inputs: inputs
-                .iter()
-                .map(|input| (input.file.clone(), input.root.clone()))
-                .collect(),
+        let scopes: Vec<_> = roots.into_iter().map(scope).collect();
+        let mut program = Program {
+            belongs: HashMap::new(),
+            scopes: scopes.clone(),
+        };
+        for scope in &scopes {
+            for input in inputs.iter().filter(|input| input.root == scope.root) {
+                program.belongs.insert(input.file.clone(), Rc::clone(scope));
+            }
+            // Every input follows it.
+            if let Some(config) = configuration {
+                program.reached(config, scope);
+            }
         }
+        program
     }
 
     fn unconfigured(&self, root: &str) -> MemoryWorkspace {
@@ -317,31 +325,34 @@ impl ProjectFiles {
 /// the options of that program's configuration, as TypeScript does it, and not
 /// with those of a configuration that lies nearer to the importing file.
 pub(crate) struct Program {
-    /// One for each root an input names, in path order.
-    scopes: Vec<Rc<Scope>>,
-    /// The root of each input.
-    inputs: HashMap<String, String>,
+    /// One for each root an input names, in path order: a directory comes before
+    /// what is inside it.
+    pub(crate) scopes: Vec<Rc<Scope>>,
+    /// Where the inputs and the files they were found to reach belong.
+    belongs: HashMap<String, Rc<Scope>>,
 }
 
 impl Program {
     /// Where the file at `canonical_id` belongs: an input to its own root, and
-    /// any other file to the narrowest root around it, so that nobody's lookup
-    /// gets wider because of another input. This depends on the file and on the
-    /// inputs, not on which of them leads to it.
+    /// any other file to the widest root around it of the inputs that reach it.
+    /// Outside the roots of all that do, a file is looked up without a bound,
+    /// as each root does it that is not around the file.
     pub(crate) fn scope(&self, canonical_id: &str) -> Rc<Scope> {
-        let own = self.inputs.get(canonical_id);
-        let belongs = |scope: &&Rc<Scope>| match own {
-            Some(root) => scope.root == *root,
-            None => is_inside(canonical_id, &scope.root),
-        };
-        // A directory sorts before what is inside it.
-        let narrowest = self.scopes.iter().rfind(belongs);
-        Rc::clone(narrowest.unwrap_or(&self.scopes[0]))
+        let mut scopes = self.scopes.iter();
+        let belongs = self.belongs.get(canonical_id);
+        let scope = belongs
+            .or_else(|| scopes.find(|scope| !is_inside(canonical_id, &scope.root)))
+            .unwrap_or(&self.scopes[0]);
+        Rc::clone(scope)
     }
 
-    #[cfg(test)]
-    pub(crate) fn scopes(&self) -> usize {
-        self.scopes.len()
+    /// Note that an input of `scope` reaches the file at `canonical_id`. Those
+    /// of a wider scope have to be noted before.
+    pub(crate) fn reached(&mut self, canonical_id: &str, scope: &Rc<Scope>) {
+        if is_inside(canonical_id, &scope.root) && !self.belongs.contains_key(canonical_id) {
+            self.belongs
+                .insert(canonical_id.to_owned(), Rc::clone(scope));
+        }
     }
 }
 
