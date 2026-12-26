@@ -20,7 +20,7 @@ use std::sync::Arc;
 use rustc_hash::FxHashSet;
 
 use crate::package_target_resolution::{
-    capture_tsconfig_pattern, prefers_declaration_files, probe_for_ctx,
+    path_mapping_targets, prefers_declaration_files, probe_for_ctx,
     read_package_manifest_if_present, resolve_legacy_package, resolve_manifest_types_entry,
     resolve_package_exports,
 };
@@ -198,40 +198,28 @@ pub(crate) fn resolve_path_mapping_target(
 /// The ONE ordered candidate list a `resolve_tsconfig_paths` call
 /// produces, flattened — pure string logic (pattern matching +
 /// wildcard substitution), no I/O, matching `probe_path_resolution`'s
-/// own candidate-list-then-evaluate shape.
+/// own candidate-list-then-evaluate shape. Each candidate comes with its
+/// target as the configuration writes it.
 pub fn tsconfig_path_candidates<'a>(
     project: &'a verter_session_query::resolution::IdeProjectConfig,
     specifier: &'a str,
-) -> impl Iterator<Item = Arc<str>> + 'a {
+) -> impl Iterator<Item = (Arc<str>, &'a str)> + 'a {
     let base_url = project
         .compiler_options
         .base_url
         .as_deref()
         .unwrap_or(project.root.as_str());
 
-    let candidates = project
-        .compiler_options
-        .paths
-        .iter()
-        .flat_map(move |(pattern, targets)| {
-            let captured = capture_tsconfig_pattern(pattern, specifier);
-            let mut seen_targets = FxHashSet::default();
-            targets
-                .iter()
-                .filter(move |target| seen_targets.insert(target.as_str()))
-                .filter_map(move |target| {
-                    captured.map(|captured| {
-                        Arc::from(apply_tsconfig_target(base_url, target, captured))
-                    })
-                })
-        });
-    let mut seen_candidates = FxHashSet::default();
-    candidates.filter(move |candidate| seen_candidates.insert(Arc::clone(candidate)))
+    let targets = path_mapping_targets(&project.compiler_options.paths, specifier);
+    let candidates = targets.map(move |(target, captured)| {
+        let candidate = apply_tsconfig_target(base_url, target, captured);
+        (Arc::from(candidate), target)
+    });
+    let mut seen = FxHashSet::default();
+    candidates.filter(move |(candidate, _)| seen.insert(Arc::clone(candidate)))
 }
 
-/// Mirrors `resolve_tsconfig_paths` exactly: every `paths` pattern that
-/// matches `specifier`, in declared order, each of its `targets` in
-/// declared order — first candidate to resolve wins.
+/// The first of the [`tsconfig_path_candidates`] that resolves.
 pub(crate) fn resolve_tsconfig_paths(
     view: &ResolverAttemptView,
     expected_basis: ResolutionBasis,
@@ -239,7 +227,7 @@ pub(crate) fn resolve_tsconfig_paths(
     specifier: &str,
     ctx: verter_session_query::resolution::ResolutionContext,
 ) -> KernelAttempt<Option<String>> {
-    let candidates = tsconfig_path_candidates(project, specifier);
+    let candidates = tsconfig_path_candidates(project, specifier).map(|(candidate, _)| candidate);
     priority_frontier_with_budgets(
         expected_basis,
         view.input_resolution_budgets(),

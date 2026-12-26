@@ -11,34 +11,50 @@ use super::support::Files;
 /// The importer, beside the configuration.
 pub(super) const IMPORTER: &str = "/w/app/main.ts";
 
-const MODES: [Option<&str>; 6] = [
-    Some("classic"),
-    Some("node10"),
-    Some("bundler"),
-    Some("node16"),
-    Some("nodenext"),
+/// The option that chooses the way, if any does.
+const MODES: [Option<(&str, &str)>; 11] = [
+    Some(("moduleResolution", "classic")),
+    Some(("moduleResolution", "node10")),
+    Some(("moduleResolution", "bundler")),
+    Some(("moduleResolution", "node16")),
+    Some(("moduleResolution", "nodenext")),
+    Some(("module", "none")),
+    Some(("module", "amd")),
+    Some(("module", "system")),
+    Some(("module", "umd")),
+    Some(("module", "commonjs")),
     None,
 ];
 
 /// What `paths` name for the import, or `baseUrl` when that finds it.
 enum Named {
     Paths(&'static [&'static str]),
+    /// An import of this path inside the name, and what each of the patterns
+    /// that begin with the name leads to.
+    Inside(&'static str, &'static [(&'static str, &'static str)]),
     BaseUrl,
 }
-use Named::{BaseUrl, Paths};
+use Named::{BaseUrl, Inside, Paths};
+
+const ALL: &[(&str, &str)] = &[("/*", "./src/*")];
+/// The first is the longer one, but not before its wildcard, which is what counts.
+const NARROWER: &[(&str, &str)] = &[("/*/own", "./src/*/own"), ("/in/*", "./out/*")];
+const EXACT: &[(&str, &str)] = &[("/*", "./src/*"), ("/own", "./out")];
 
 /// Where the import leads without and with an `@types` package for its name.
 /// `-` is nowhere, and `@types` is that package.
 type Leads = [&'static str; 2];
 
-/// Stands for `classic` where it differs from the library, which looks in
-/// directories in every mode. The documentation lists this as a known limit.
+/// Stands for the modes in which TypeScript treats a directory differently. The
+/// library does in every mode what `node10` does: it looks in directories, and
+/// for TypeScript there before JavaScript beside them. The documentation lists
+/// both as known limits.
 const DIRECTORY: Leads = [""; 2];
 
 /// The files there are, and what follows for `classic`, for `node10`, and for
 /// every other mode.
 #[rustfmt::skip]
-const ROWS: [(Named, &[&str], Leads, Leads, Leads); 19] = [
+const ROWS: [(Named, &[&str], Leads, Leads, Leads); 29] = [
     (Paths(&["./own.js"]), &["own.js"], ["own.js"; 2], ["own.js"; 2], ["own.js"; 2]),
     (Paths(&["./own"]), &["own.js"], ["own.js", "@types"], ["own.js", "@types"], ["own.js"; 2]),
     (Paths(&["./own.js"]), &["own.js", "own.d.ts"], ["own.js"; 2], ["own.js"; 2], ["own.js"; 2]),
@@ -54,8 +70,18 @@ const ROWS: [(Named, &[&str], Leads, Leads, Leads); 19] = [
     (Paths(&["./own.js"]), &["own/index.js"], ["-", "@types"], ["-", "@types"], ["-", "@types"]),
     (Paths(&["./own"]), &["own/index.js"], DIRECTORY, ["own/index.js", "@types"], ["own/index.js"; 2]),
     (Paths(&["./own"]), &["own/index.d.ts"], DIRECTORY, ["own/index.d.ts"; 2], ["own/index.d.ts"; 2]),
+    (Paths(&["./own"]), &["own.js", "own/index.d.ts"], DIRECTORY, ["own/index.d.ts"; 2], DIRECTORY),
+    (Paths(&["./own.json"]), &["own.json"], ["own.json"; 2], ["own.json"; 2], ["own.json"; 2]),
     (Paths(&["./a.js", "./b.js"]), &["b.js"], ["b.js"; 2], ["b.js"; 2], ["b.js"; 2]),
     (Paths(&["./a", "./b"]), &["a.js", "b.ts"], ["b.ts"; 2], ["b.ts"; 2], ["a.js"; 2]),
+    (Inside("/own.js", ALL), &["src/own.js"], ["src/own.js", "@types"], ["src/own.js", "@types"], ["src/own.js"; 2]),
+    (Inside("/own.js", ALL), &["src/own.js", "src/own.d.ts"], ["src/own.d.ts"; 2], ["src/own.d.ts"; 2], ["src/own.d.ts"; 2]),
+    (Inside("/own.js", ALL), &["src/own.js", "src/own.ts"], ["src/own.ts"; 2], ["src/own.ts"; 2], ["src/own.ts"; 2]),
+    (Inside("/own", &[("/*", "./src/*.js")]), &["src/own.js", "src/own.d.ts"], ["src/own.js"; 2], ["src/own.js"; 2], ["src/own.js"; 2]),
+    (Inside("/in/own", NARROWER), &["src/in/own.ts", "out/own.ts"], ["out/own.ts"; 2], ["out/own.ts"; 2], ["out/own.ts"; 2]),
+    (Inside("/in/own", NARROWER), &["src/in/own.ts"], ["-", "@types"], ["-", "@types"], ["-", "@types"]),
+    (Inside("/own", EXACT), &["src/own.ts", "out.ts"], ["out.ts"; 2], ["out.ts"; 2], ["out.ts"; 2]),
+    (Inside("/own", EXACT), &["src/own.ts"], ["-", "@types"], ["-", "@types"], ["-", "@types"]),
     (BaseUrl, &["own.js"], ["own.js", "@types"], ["own.js", "@types"], ["own.js"; 2]),
     (BaseUrl, &["own.d.ts"], ["own.d.ts"; 2], ["own.d.ts"; 2], ["own.d.ts"; 2]),
 ];
@@ -84,8 +110,8 @@ pub(super) fn programs() -> Vec<Program> {
                     continue;
                 }
                 let leads = match mode {
-                    Some("classic") => classic,
-                    Some("node10") => node10,
+                    Some((_, "classic" | "none" | "amd" | "system" | "umd")) => classic,
+                    Some((_, "node10")) => node10,
                     _ => other,
                 };
                 if *leads == DIRECTORY {
@@ -94,15 +120,21 @@ pub(super) fn programs() -> Vec<Program> {
                 for (typed, lead) in [false, true].into_iter().zip(leads) {
                     let name = format!("{}{row}", if typed { "typed" } else { "plain" });
                     let directory = format!("/w/app/{name}");
+                    let below = |entry: &str| entry.replacen('.', &format!("./{name}"), 1);
                     let (specifier, declarations) = match named {
                         Paths(entries) => {
-                            let entries = entries.iter();
-                            let entries =
-                                entries.map(|entry| entry.replacen('.', &format!("./{name}"), 1));
+                            let entries = entries.iter().map(|entry| below(entry));
                             paths[&name] = json!(entries.collect::<Vec<_>>());
-                            (name.clone(), "index.d.ts")
+                            (name.clone(), "index.d.ts".to_owned())
                         }
-                        BaseUrl => (format!("{name}/own"), "own.d.ts"),
+                        Inside(inside, patterns) => {
+                            for (pattern, entry) in *patterns {
+                                paths[format!("{name}{pattern}")] = json!([below(entry)]);
+                            }
+                            let stem = inside.trim_start_matches('/').trim_end_matches(".js");
+                            (format!("{name}{inside}"), format!("{stem}.d.ts"))
+                        }
+                        BaseUrl => (format!("{name}/own"), "own.d.ts".to_owned()),
                     };
                     files.extend(present.iter().map(|file| format!("{directory}/{file}")));
                     let declarations = format!("/w/app/node_modules/@types/{name}/{declarations}");
@@ -122,13 +154,13 @@ pub(super) fn programs() -> Vec<Program> {
             } else {
                 json!({ "paths": paths })
             };
-            if let Some(mode) = mode {
-                options["moduleResolution"] = json!(mode);
+            if let Some((option, value)) = mode {
+                options[option] = json!(value);
             }
             programs.push(Program {
                 name: format!(
                     "{} {}",
-                    mode.unwrap_or("unset"),
+                    mode.map_or("unset", |(_, value)| value),
                     if by_base_url { "baseUrl" } else { "paths" }
                 ),
                 options,

@@ -142,10 +142,42 @@ pub(crate) fn resolve_package_path(
     }
 }
 
+/// The targets `paths` give for `specifier`, each with what the wildcard of its
+/// pattern stands for.
+///
+/// As TypeScript does it, only the best pattern counts: the one that is the
+/// specifier itself, or else the one with the longest text before its wildcard.
+/// What the others lead to is not looked at, even when nothing is found at the
+/// targets of that one. Of equally good patterns TypeScript takes the one
+/// written first; a parsed configuration does not keep that order, so the
+/// targets of all of them are given.
+pub(crate) fn path_mapping_targets<'a>(
+    paths: &'a [(String, Vec<String>)],
+    specifier: &'a str,
+) -> impl Iterator<Item = (&'a str, &'a str)> + 'a {
+    let rank = |pattern: &str| pattern.find('*').unwrap_or(usize::MAX);
+    let matching = move |(pattern, targets): &'a (String, Vec<String>)| {
+        let captured = capture_tsconfig_pattern(pattern, specifier)?;
+        Some((rank(pattern), targets, captured))
+    };
+    let best = paths
+        .iter()
+        .filter_map(matching)
+        .map(|(rank, ..)| rank)
+        .max();
+    paths
+        .iter()
+        .filter_map(matching)
+        .filter(move |(rank, ..)| Some(*rank) == best)
+        .flat_map(|(_, targets, captured)| {
+            targets
+                .iter()
+                .map(move |target| (target.as_str(), captured))
+        })
+}
+
 /// Captures the wildcard segment of a tsconfig path pattern using pure string
-/// logic and no I/O. Kept crate-private and reused by
-/// `tsconfig_paths_resolution`'s
-/// `paths`-pattern matching, which needs the identical algorithm.
+/// logic and no I/O.
 pub(crate) fn capture_tsconfig_pattern<'a>(
     pattern: &'a str,
     specifier: &'a str,

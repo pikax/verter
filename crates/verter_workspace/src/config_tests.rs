@@ -464,6 +464,26 @@ fn only_the_oldest_module_resolutions_prefer_declarations_to_aliased_code() {
             false,
         ),
         ("names-none", "{}", false),
+        (
+            "follows-its-module",
+            r#"{ "compilerOptions": { "module": "AMD" } }"#,
+            true,
+        ),
+        (
+            "inherits-its-module",
+            r#"{ "extends": "./follows-its-module.json" }"#,
+            true,
+        ),
+        (
+            "has-a-newer-module",
+            r#"{ "compilerOptions": { "module": "commonjs" } }"#,
+            false,
+        ),
+        (
+            "names-both",
+            r#"{ "compilerOptions": { "module": "amd", "moduleResolution": "bundler" } }"#,
+            false,
+        ),
     ];
     let path = |name: &str| tmp.path().join(format!("{name}.json"));
     for (name, text, _) in configurations {

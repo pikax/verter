@@ -130,19 +130,22 @@ pub fn installed_declarations(
 
 /// What the `paths` of `project` name for the import `name`, in the order
 /// TypeScript tries them, each with whether it is the answer as it stands: a
-/// file that is there and is named with its extension. No declarations beside
-/// such a file take its place, as they do for any other import. For a path,
-/// `paths` name nothing.
+/// file that is there and whose extension the configuration writes. No
+/// declarations beside such a file take its place, as they do where the
+/// extension comes from the import. For a path, `paths` name nothing.
 pub fn path_targets<'a>(
     ws: &'a dyn WorkspaceRead,
     project: &'a IdeProjectConfig,
     name: &'a str,
 ) -> impl Iterator<Item = (String, bool)> + 'a {
-    let names_code = |path: &str| SPELLINGS.iter().any(|(written, _)| path.ends_with(written));
+    let names_a_file = |target: &str| {
+        let mut spellings = SPELLINGS.iter().map(|(written, _)| *written);
+        target.ends_with(".json") || spellings.any(|written| target.ends_with(written))
+    };
     let is_path = is_relative_specifier(name) || is_absolute_specifier(name);
     let targets = (!is_path).then(|| tsconfig_path_candidates(project, name));
-    targets.into_iter().flatten().map(move |path| {
-        let is_answer = names_code(&path) && ws.file_exists(&path);
+    targets.into_iter().flatten().map(move |(path, target)| {
+        let is_answer = names_a_file(target) && ws.file_exists(&path);
         (path.to_string(), is_answer)
     })
 }

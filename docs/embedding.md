@@ -493,12 +493,16 @@ hosts share nothing and can run side by side.
   of a start. It does not notice a file that was put back before it looks, one
   rewritten in place to the same length and given its old time back, or, on Windows,
   where files have no number to compare, another file of the same length and times.
-- Without `moduleResolution`, an import is looked up as TypeScript 6 does it.
-  TypeScript 5 takes an older way for some values of `module`; set
-  `moduleResolution` if that matters. In an ES module under `node16` or
-  `nodenext`, TypeScript finds neither a `paths` target without its extension nor
-  a package's `index` that needs one. Here both are found. A directory that `paths`
-  name leads to its `index` under `classic` too.
+- Without `moduleResolution`, an import is looked up as TypeScript 6 does it for
+  the value of `module`. TypeScript 5 takes an older way for more of them; set
+  `moduleResolution` if that matters. Of two `paths` patterns with the same text
+  before the wildcard TypeScript takes the one written first; here the targets of
+  both are tried. In an ES module under `node16` or `nodenext`, TypeScript finds
+  neither a `paths` target without its extension nor a package's `index` that
+  needs one. Here both are found. A directory that `paths` name leads to its
+  `index` under `classic` too. TypeScript files and declarations in a directory
+  come before JavaScript of the same name beside it, as in `node10`, under every
+  `moduleResolution`.
 - `typesVersions` in a `package.json` and `${configDir}` in a `tsconfig.json` are
   not read.
 - The `exports` of a package are followed under every `moduleResolution`, and their

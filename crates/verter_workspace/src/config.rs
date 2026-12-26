@@ -1014,14 +1014,22 @@ pub fn load_type_packages(ws: &dyn WorkspaceRead, tsconfig_path: &str) -> Vec<St
 
 /// Whether a program of the configuration looks for declarations everywhere
 /// before it takes code that `paths` or `baseUrl` name. Of the ways
-/// `compilerOptions.moduleResolution` chooses from, the two oldest do. A
-/// configuration that sets none has a newer one, as in TypeScript 6; earlier
-/// versions derive it from `module` and `target`. Inherited as
-/// [`load_type_packages`] is.
+/// `compilerOptions.moduleResolution` chooses from, the two oldest do. Where it
+/// is not set, the oldest belongs to the values of `module` listed here, as in
+/// TypeScript 6; earlier versions derive an older one from others too. Both are
+/// inherited as [`load_type_packages`] is.
 pub fn prefers_declarations_to_aliased_code(ws: &dyn WorkspaceRead, tsconfig_path: &str) -> bool {
-    let mode = effective_option(ws, tsconfig_path, "moduleResolution", 0);
-    let mode = mode.and_then(|(_, mode)| Some(mode.as_str()?.to_ascii_lowercase()));
-    matches!(mode.as_deref(), Some("classic" | "node" | "node10"))
+    let option = |name| {
+        let (_, value) = effective_option(ws, tsconfig_path, name, 0)?;
+        Some(value.as_str()?.to_ascii_lowercase())
+    };
+    match option("moduleResolution") {
+        Some(mode) => matches!(mode.as_str(), "classic" | "node" | "node10"),
+        None => matches!(
+            option("module").as_deref(),
+            Some("none" | "amd" | "system" | "umd")
+        ),
+    }
 }
 
 /// The directories `compilerOptions.typeRoots` names, each relative to the
