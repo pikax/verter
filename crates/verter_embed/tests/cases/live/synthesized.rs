@@ -1337,12 +1337,15 @@ fn every_declaration_in_the_second_half_of_the_examples_is_accounted_for() {
     inventoried(|all| &all[all.len() / 2..]);
 }
 
+/// The path and the source of one example.
+type Example = (String, String);
+
 /// Asks what each declaration stands for in the documents of the examples
 /// `half` chooses. Each half holds most kinds there are.
 ///
 /// This also holds those no name leads to. TypeScript finds them when it binds
 /// the documents, so the types of Vue and of the browser are not needed.
-fn inventoried(half: fn(&[(String, String)]) -> &[(String, String)]) {
+fn inventoried(half: fn(&[Example]) -> &[Example]) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/src");
     let examples: Vec<_> = examples_below(&root).into_iter().collect();
     let examples = half(&examples);
