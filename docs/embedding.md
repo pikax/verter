@@ -82,7 +82,7 @@ asks the `FileAccess` you pass for each file it needs: imported modules, `tsconf
   several inputs each keeps its own root. If several of them lead to the same
   file, that file has one answer in the project: the one of the widest of their
   roots around it. If that never settles, because what such a file leads to
-  changes which inputs lead to it, the lookups for one of these files have no
+  changes which inputs lead to it, the lookups for one file of that circle have no
   bound. The declarations a configuration makes global belong to all its inputs.
 - A path is what you say it is. If packages are installed as symbolic links, as
   pnpm does, implement `real_path` as well and return where a file is really

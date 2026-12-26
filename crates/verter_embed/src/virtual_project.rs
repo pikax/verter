@@ -1,6 +1,6 @@
 //! Everything an external TypeScript program needs to check components.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -13,7 +13,7 @@ use verter_workspace::{MemoryWorkspace, WorkspaceRead};
 
 use crate::input::{AnalyzeError, ComponentInput, FileAccess, RequestedFile};
 use crate::paths::{parent, ProjectPaths};
-use crate::session::{internal, Ambient, Program, ProjectFiles, Scope};
+use crate::session::{internal, Ambient, Leads, Program, ProjectFiles, Scope};
 use crate::virtual_code::{Generator, VirtualDocument};
 
 /// The TypeScript versions virtual documents are written for, as an npm version
@@ -320,7 +320,7 @@ impl Group {
             documents: BTreeMap::new(),
             files: BTreeMap::new(),
             imports: Vec::new(),
-            leads: HashMap::new(),
+            leads: Leads::new(),
             generated: HashMap::new(),
             named: HashMap::new(),
         };
@@ -358,8 +358,8 @@ struct Walk {
     /// By canonical id.
     files: BTreeMap<String, ProjectFile>,
     imports: Vec<ResolvedImport>,
-    /// What each file brings into the program, all by canonical id.
-    leads: HashMap<String, Vec<String>>,
+    /// What each file brings into the program.
+    leads: Leads,
     /// Documents of an earlier walk, for the next one that needs them.
     generated: HashMap<String, VirtualDocument>,
     /// What each file names, by canonical id.
@@ -380,96 +380,125 @@ impl Walk {
         declared: &[String],
     ) -> Result<(), AnalyzeError> {
         let listed = self.imports.len();
-        let entries = || inputs.iter().map(|input| &input.file).chain(declared);
         let starts = self.program.scopes.iter().map(|scope| {
             let own = inputs.iter().filter(|input| input.root == scope.root);
             let own = own.map(|input| &*input.file);
-            own.chain(declared.iter().map(|id| &**id)).collect()
+            let starts: BTreeSet<_> = own.chain(declared.iter().map(|id| &**id)).collect();
+            starts.into_iter().collect()
         });
         let starts: Vec<Vec<&str>> = starts.collect();
-        let mut unclaimed: BTreeSet<String> = BTreeSet::new();
-        let mut walks = 0;
+        let mut walks = Vec::new();
         let mut moving = BTreeSet::new();
         loop {
-            for id in entries() {
-                self.follow(id)?;
-            }
+            self.follow(&starts)?;
             if starts.len() < 2 {
                 return Ok(());
             }
-            let mut reached = self.program.reach(&starts, &self.leads);
-            reached.retain(|id, _| !unclaimed.contains(id));
+            let reached = self.program.reach(&starts, &self.leads);
             let moved = self.program.settle(reached);
-            let Some(first) = moved.first().cloned() else {
+            if moved.is_empty() {
                 return Ok(());
-            };
+            }
             // A file moves because another one did a walk earlier. With more
             // walks than files that moved, one of them has moved itself, and
-            // that may go on forever. Then the first belongs to nobody for good,
-            // of which there are only as many as files.
-            walks += 1;
-            moving.extend(moved);
-            if walks > moving.len() {
-                self.program.disown(&first);
-                unclaimed.insert(first);
+            // that may go on forever. Then it belongs to nobody for good, of
+            // which there are only as many as files.
+            moving.extend(moved.keys().cloned());
+            walks.push((std::mem::take(&mut self.leads), moved));
+            if walks.len() > moving.len() {
+                let circling = self.program.circling(&starts, &walks);
+                let circling = circling.ok_or_else(|| internal("no root for a file was found"))?;
+                self.program.disown(circling);
+                walks.clear();
                 moving.clear();
-                walks = 0;
             }
             let documents = std::mem::take(&mut self.documents).into_iter();
             self.generated
                 .extend(documents.map(|(id, (document, _))| (id, document)));
             self.files.clear();
-            self.leads.clear();
             self.imports.truncate(listed);
         }
     }
 
-    /// Take in the file at `root` and all it leads to.
-    fn follow(&mut self, root: &str) -> Result<(), AnalyzeError> {
-        let mut pending = VecDeque::from([root.to_owned()]);
-        while let Some(id) = pending.pop_front() {
-            let scope = self.program.scope(&id);
-            let Some((importer, named)) = self.visit(&scope.workspace, &id) else {
-                continue;
+    /// Take in the files each scope sets out from and all they lead to.
+    ///
+    /// A new file belongs to the first scope around it that leads there. One
+    /// that others lead to waits until nothing else is left, so that no file is
+    /// looked up without a bound that a scope claims later in the walk.
+    fn follow(&mut self, starts: &[Vec<&str>]) -> Result<(), AnalyzeError> {
+        let starts = starts
+            .iter()
+            .map(|ids| ids.iter().map(|id| (*id).to_owned()));
+        let mut pending: Vec<VecDeque<String>> = starts.map(Iterator::collect).collect();
+        let mut waiting = VecDeque::new();
+        let mut seen = HashSet::new();
+        loop {
+            let mut scopes = pending.iter_mut().enumerate();
+            let next = scopes.find_map(|(from, ids)| Some((from, ids.pop_front()?)));
+            let nothing_else = next.is_none();
+            let Some((from, id)) = next.or_else(|| waiting.pop_front()) else {
+                return Ok(());
             };
-            let named = named.map_err(internal)?;
-            let NamedModules {
-                references,
-                augmentations,
-            } = &*named;
-            let beside = |path: &String| join_paths(parent(&id).unwrap_or("/"), path);
-            let mut leads: Vec<_> = references.paths.iter().map(beside).collect();
-            let types = references.types.iter();
-            // An augmentation names the module it adds to. TypeScript resolves
-            // the name, but only an import brings the module in.
-            let modules = references.module_names.iter().map(|name| (name, true));
-            let modules = modules.chain(augmentations.iter().map(|name| (name, false)));
-            let names = types
-                .map(|name| (ImportKind::TypeReference, name, true))
-                .chain(modules.map(|(name, brings_in)| (ImportKind::Module, name, brings_in)));
-            let mut listed = BTreeSet::new();
-            for (kind, specifier, brings_in) in names {
-                if !listed.insert((kind, specifier)) {
+            if !self.program.claim(&id, from) {
+                if !nothing_else {
+                    waiting.push_back((from, id));
                     continue;
                 }
-                let target = self
-                    .resolve(&scope, &id, kind, specifier)
-                    .map(|(target, id)| {
-                        if brings_in {
-                            leads.push(id);
-                        }
-                        target
-                    });
-                self.imports.push(ResolvedImport {
-                    importer: importer.clone(),
-                    kind,
-                    specifier: specifier.clone(),
-                    target,
-                });
+                self.program.leave_unclaimed(&id);
             }
-            pending.extend(leads.iter().cloned());
-            self.leads.insert(id, leads);
+            let step = (from, id);
+            if seen.contains(&step) {
+                continue;
+            }
+            self.look_into(&step.1)?;
+            let leads = self.leads.get(&step.1).into_iter().flatten();
+            pending[from].extend(leads.cloned());
+            seen.insert(step);
         }
+    }
+
+    /// Take in the file at `id`, unless it was, and what it names.
+    fn look_into(&mut self, id: &str) -> Result<(), AnalyzeError> {
+        let scope = self.program.scope(id);
+        let Some((importer, named)) = self.visit(&scope.workspace, id) else {
+            return Ok(());
+        };
+        let named = named.map_err(internal)?;
+        let NamedModules {
+            references,
+            augmentations,
+        } = &*named;
+        let beside = |path: &String| join_paths(parent(id).unwrap_or("/"), path);
+        let mut leads: Vec<_> = references.paths.iter().map(beside).collect();
+        let types = references.types.iter();
+        // An augmentation names the module it adds to. TypeScript resolves
+        // the name, but only an import brings the module in.
+        let modules = references.module_names.iter().map(|name| (name, true));
+        let modules = modules.chain(augmentations.iter().map(|name| (name, false)));
+        let names = types
+            .map(|name| (ImportKind::TypeReference, name, true))
+            .chain(modules.map(|(name, brings_in)| (ImportKind::Module, name, brings_in)));
+        let mut listed = BTreeSet::new();
+        for (kind, specifier, brings_in) in names {
+            if !listed.insert((kind, specifier)) {
+                continue;
+            }
+            let target = self
+                .resolve(&scope, id, kind, specifier)
+                .map(|(target, id)| {
+                    if brings_in {
+                        leads.push(id);
+                    }
+                    target
+                });
+            self.imports.push(ResolvedImport {
+                importer: importer.clone(),
+                kind,
+                specifier: specifier.clone(),
+                target,
+            });
+        }
+        self.leads.insert(id.to_owned(), leads);
         Ok(())
     }
 

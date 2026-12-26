@@ -675,13 +675,35 @@ fn a_file_is_looked_up_with_the_widest_root_of_the_inputs_that_lead_to_it() {
         ),
         ("/w/node_modules/dep/index.d.ts", "export {}\n"),
     ]);
+    // The same of three files, the first of which leads to one more.
+    let beside_a_circle = Files::new([
+        ("/w/a/file.d.ts", "import 'dep'\nexport {}\n"),
+        ("/w/b/file.d.ts", "import 'dep'\nimport 'to-a-and-d'\nexport {}\n"),
+        ("/w/c/file.d.ts", "import 'dep'\nimport 'to-b'\nexport {}\n"),
+        ("/w/d/file.d.ts", "import 'dep'\nimport 'to-c'\nexport {}\n"),
+        (
+            "/w/node_modules/to-a-and-d/index.d.ts",
+            "/// <reference path=\"../../a/file.d.ts\" />\n/// <reference path=\"../../d/file.d.ts\" />\nexport {}\n",
+        ),
+        (
+            "/w/node_modules/to-b/index.d.ts",
+            "/// <reference path=\"../../b/file.d.ts\" />\nexport {}\n",
+        ),
+        (
+            "/w/node_modules/to-c/index.d.ts",
+            "/// <reference path=\"../../c/file.d.ts\" />\nexport {}\n",
+        ),
+        ("/w/node_modules/dep/index.d.ts", "export {}\n"),
+    ]);
     let vue = |import: &str| {
         format!("<script setup lang=\"ts\">\n{import}\n</script>\n<template><p/></template>")
     };
     let (own, to_a) = (vue("import './file'"), vue("import '../a/file'"));
     let (to_b, to_c) = (vue("import '../b/file'"), vue("import '../c/file'"));
     let own_and_a = vue("import './file'\nimport '../a/file'");
+    let to_d = vue("import '../d/file'");
     let (in_a, in_b, in_c) = ("/w/a/A.vue", "/w/b/B.vue", "/w/c/C.vue");
+    let in_d = "/w/d/D.vue";
     let (none, near, dep) = (vue(""), vue("import './near'"), vue("import 'dep'"));
     let (outside, beside) = (vue("import '../lib/next'"), vue("import './next'"));
     let (a, b, c) = ("/w/app/A.vue", "/w/app/B.vue", "/w/lib/C.vue");
@@ -690,7 +712,7 @@ fn a_file_is_looked_up_with_the_widest_root_of_the_inputs_that_lead_to_it() {
     type Found<'a> = &'a [(&'a str, bool)];
     type Case<'a> = (&'a Files, Inputs<'a>, Found<'a>);
     // The program's inputs with their roots, and who finds the package.
-    let cases: [Case<'_>; 13] = [
+    let cases: [Case<'_>; 14] = [
         (
             &configured,
             &[(a, &near, wide)],
@@ -799,6 +821,22 @@ fn a_file_is_looked_up_with_the_widest_root_of_the_inputs_that_lead_to_it() {
                 ("/w/c/file.d.ts", false),
             ],
         ),
+        // Such a circle leads to a file beside it, which has an answer.
+        (
+            &beside_a_circle,
+            &[
+                (in_a, &to_b, "/w/a"),
+                (in_b, &to_c, "/w/b"),
+                (in_c, &to_d, "/w/c"),
+                (in_d, &to_b, "/w/d"),
+            ],
+            &[
+                ("/w/a/file.d.ts", false),
+                ("/w/b/file.d.ts", true),
+                ("/w/c/file.d.ts", true),
+                ("/w/d/file.d.ts", false),
+            ],
+        ),
     ];
     for (at, (files, inputs, expected)) in cases.into_iter().enumerate() {
         let mut inputs: Vec<_> = inputs
@@ -822,6 +860,43 @@ fn a_file_is_looked_up_with_the_widest_root_of_the_inputs_that_lead_to_it() {
                 expected.iter().any(|(_, found)| *found),
                 "case {at}"
             );
+            inputs.reverse();
+        }
+    }
+}
+
+/// What an input is given a root for is that nothing above it is asked for, so
+/// the wider root of another input opens nothing to the files only it reaches.
+#[test]
+fn a_wider_root_of_another_input_opens_nothing_above_a_root() {
+    let files = Files::new([
+        ("/w/app/near.ts", "import './next'\n"),
+        ("/w/app/next.ts", "import 'dep'\nexport {}\n"),
+        ("/w/lib/next.ts", "import 'dep'\nexport {}\n"),
+        ("/w/node_modules/dep/index.d.ts", "export {}\n"),
+    ]);
+    let vue = |import: &str| format!("<script setup lang=\"ts\">\n{import}\n</script>");
+    let (none, near) = (vue(""), vue("import './near'"));
+    let (outside, beside) = (vue("import '../lib/next'"), vue("import './next'"));
+    let a = |text| ComponentInput::new("/w/app/A.vue", text).with_root("/w/app");
+    let wide = ComponentInput::new("/w/B.vue", &none).with_root("/w");
+    let lib = ComponentInput::new("/w/lib/C.vue", &beside).with_root("/w/lib");
+    for (mut inputs, importer) in [
+        ([a(&near), wide], "/w/app/next.ts"),
+        // Of these, one is told of the file before the root around it is.
+        ([a(&outside), lib], "/w/lib/next.ts"),
+    ] {
+        for _ in 0..2 {
+            let project = virtual_project(&inputs, files.clone()).expect("a project");
+            let mut imports = project.imports.iter();
+            let import = imports.find(|import| import.specifier == "dep");
+            let import = import.expect("the import of the package");
+            assert_eq!((&*import.importer, &import.target), (importer, &None));
+            let asked = project.requested_files.iter().map(|file| &*file.path);
+            let above: Vec<_> = asked
+                .filter(|path| path.starts_with("/w/node_modules/dep"))
+                .collect();
+            assert!(above.is_empty(), "{importer}: {above:?}");
             inputs.reverse();
         }
     }

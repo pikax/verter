@@ -248,7 +248,8 @@ impl ProjectFiles {
         let scopes: Vec<_> = roots.into_iter().map(scope).collect();
         let mut program = Program {
             given: HashMap::new(),
-            reached: BTreeMap::new(),
+            reached: Reached::new(),
+            disowned: BTreeSet::new(),
             scopes: scopes.clone(),
         };
         for scope in &scopes {
@@ -335,13 +336,22 @@ pub(crate) struct Program {
     pub(crate) scopes: Vec<Rc<Scope>>,
     /// Where the inputs belong, and the configuration they follow.
     given: HashMap<String, Rc<Scope>>,
-    /// Where the files belong that the inputs reach, once that is settled.
+    /// Where the other files belong that the inputs reach.
     reached: Reached,
+    /// The files that belong to none of the scopes, whichever lead to them.
+    disowned: BTreeSet<String>,
 }
 
 /// By canonical id, the widest of the scopes that lead to a file and are around
-/// it.
-pub(crate) type Reached = BTreeMap<String, Rc<Scope>>;
+/// it, or `None` where only others do.
+pub(crate) type Reached = BTreeMap<String, Option<Rc<Scope>>>;
+
+/// What each file leads to, all by canonical id.
+pub(crate) type Leads = HashMap<String, Vec<String>>;
+
+/// The files that belong elsewhere than they did, each with where it did and
+/// where it does.
+pub(crate) type Moved = BTreeMap<String, (Option<Rc<Scope>>, Option<Rc<Scope>>)>;
 
 impl Program {
     /// Where the file at `canonical_id` belongs: an input to its own root, and
@@ -352,19 +362,35 @@ impl Program {
         let mut scopes = self.scopes.iter();
         let given = self.given.get(canonical_id);
         let scope = given
-            .or_else(|| self.reached.get(canonical_id))
+            .or_else(|| self.reached.get(canonical_id)?.as_ref())
             .or_else(|| scopes.find(|scope| !is_inside(canonical_id, &scope.root)))
             .unwrap_or(&self.scopes[0]);
         Rc::clone(scope)
     }
 
+    /// Whether it is known where the file at `canonical_id` belongs, now that
+    /// the scope at `from` leads to it. That scope takes a new file inside it.
+    pub(crate) fn claim(&mut self, canonical_id: &str, from: usize) -> bool {
+        let is_known = self.given.contains_key(canonical_id)
+            || self.disowned.contains(canonical_id)
+            || self.reached.contains_key(canonical_id);
+        let scope = &self.scopes[from];
+        if is_known || !is_inside(canonical_id, &scope.root) {
+            return is_known;
+        }
+        let scope = Some(Rc::clone(scope));
+        self.reached.insert(canonical_id.to_owned(), scope);
+        true
+    }
+
+    /// Let the file at `canonical_id` belong to no scope until one is found.
+    pub(crate) fn leave_unclaimed(&mut self, canonical_id: &str) {
+        self.reached.insert(canonical_id.to_owned(), None);
+    }
+
     /// Where the files belong that the inputs reach if each file leads to those
     /// that `leads` has for it. `starts` are the files each scope sets out from.
-    pub(crate) fn reach(
-        &self,
-        starts: &[Vec<&str>],
-        leads: &HashMap<String, Vec<String>>,
-    ) -> Reached {
+    pub(crate) fn reach(&self, starts: &[Vec<&str>], leads: &Leads) -> Reached {
         let mut reached = Reached::new();
         // The wider ones are first, and what they claim stays theirs.
         for (scope, starts) in self.scopes.iter().zip(starts) {
@@ -374,9 +400,12 @@ impl Program {
                 if !seen.insert(id) {
                     continue;
                 }
-                let is_free = !self.given.contains_key(id) && !reached.contains_key(id);
-                if is_free && is_inside(id, &scope.root) {
-                    reached.insert(id.to_owned(), Rc::clone(scope));
+                if !self.given.contains_key(id) {
+                    let belongs = reached.entry(id.to_owned()).or_default();
+                    let is_free = belongs.is_none() && !self.disowned.contains(id);
+                    if is_free && is_inside(id, &scope.root) {
+                        *belongs = Some(Rc::clone(scope));
+                    }
                 }
                 pending.extend(leads.get(id).into_iter().flatten().map(String::as_str));
             }
@@ -384,21 +413,88 @@ impl Program {
         reached
     }
 
-    /// Let the file at `canonical_id` belong to none of the scopes.
-    pub(crate) fn disown(&mut self, canonical_id: &str) {
-        self.reached.remove(canonical_id);
+    /// Let the file at `canonical_id` belong to none of the scopes for good.
+    pub(crate) fn disown(&mut self, canonical_id: String) {
+        self.reached.remove(&canonical_id);
+        self.disowned.insert(canonical_id);
     }
 
     /// Let the files belong where `reached` says, and answer which of them
-    /// belonged elsewhere, in path order.
-    pub(crate) fn settle(&mut self, reached: Reached) -> Vec<String> {
+    /// belonged elsewhere.
+    pub(crate) fn settle(&mut self, reached: Reached) -> Moved {
         let before = std::mem::replace(&mut self.reached, reached);
-        let root = |reached: &Reached, id: &str| reached.get(id).map(|scope| scope.root.clone());
+        let belongs = |reached: &Reached, id: &str| reached.get(id).cloned().flatten();
         let ids: BTreeSet<&String> = before.keys().chain(self.reached.keys()).collect();
-        let moved = ids
-            .into_iter()
-            .filter(|id| root(&before, id) != root(&self.reached, id));
-        moved.cloned().collect()
+        let moves = ids.into_iter().map(|id| {
+            let sides = (belongs(&before, id), belongs(&self.reached, id));
+            (id.clone(), sides)
+        });
+        let root = |scope: &Option<Rc<Scope>>| scope.as_ref().map(|scope| scope.root.clone());
+        moves
+            .filter(|(_, (was, is))| root(was) != root(is))
+            .collect()
+    }
+
+    /// A file that moved because it had moved itself, given what the files led
+    /// to in each walk and which moved after it. More walks than files that
+    /// moved are certain to show one. Of a whole circle it is the first by path.
+    pub(crate) fn circling(
+        &self,
+        starts: &[Vec<&str>],
+        walks: &[(Leads, Moved)],
+    ) -> Option<String> {
+        let (_, last) = walks.last()?;
+        let mut trail = vec![last.keys().next()?.as_str()];
+        for pair in walks.windows(2).rev() {
+            let [(before, _), (now, moved)] = pair else {
+                return None;
+            };
+            let id = *trail.last()?;
+            let cause = self.cause(id, moved.get(id)?, starts, before, now)?;
+            if let Some(at) = trail.iter().position(|id| *id == cause) {
+                return trail[at..].iter().min().map(|id| (*id).to_owned());
+            }
+            trail.push(cause);
+        }
+        None
+    }
+
+    /// Which file made the one at `canonical_id` move from one scope to another
+    /// when the files led to `now` and no longer to `before`: the first that
+    /// leads elsewhere on a way by which the file was won or lost.
+    fn cause<'a>(
+        &self,
+        canonical_id: &str,
+        (was, is): &(Option<Rc<Scope>>, Option<Rc<Scope>>),
+        starts: &[Vec<&'a str>],
+        before: &'a Leads,
+        now: &'a Leads,
+    ) -> Option<&'a str> {
+        // Of two scopes around one file the wider one decides.
+        let (scope, there, elsewhere) = match (was, is) {
+            (Some(was), Some(is)) if is_inside(&is.root, &was.root) => (was, before, now),
+            (_, Some(is)) => (is, now, before),
+            (was, None) => (was.as_ref()?, before, now),
+        };
+        let from = self.scopes.iter().position(|it| Rc::ptr_eq(it, scope))?;
+        let starts = starts[from].iter().map(|id| (*id, None));
+        let mut pending: VecDeque<(&str, Option<&str>)> = starts.collect();
+        let mut seen = HashSet::new();
+        while let Some((id, changed)) = pending.pop_front() {
+            if id == canonical_id {
+                return changed;
+            }
+            if !seen.insert(id) {
+                continue;
+            }
+            let kept = elsewhere.get(id);
+            let leads = there.get(id).into_iter().flatten();
+            pending.extend(leads.map(|led| {
+                let is_kept = kept.is_some_and(|kept| kept.contains(led));
+                (led.as_str(), changed.or((!is_kept).then_some(id)))
+            }));
+        }
+        None
     }
 }
 
