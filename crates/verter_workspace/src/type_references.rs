@@ -13,7 +13,8 @@ use verter_resolution::{
     ancestor_dirs, exported_paths, split_package_specifier, tsconfig_path_candidates,
 };
 use verter_session_query::resolution::{
-    is_absolute_specifier, is_relative_specifier, join_paths, parent_dir, IdeProjectConfig,
+    is_absolute_specifier, is_relative_specifier, join_paths, normalize_canonical_id, parent_dir,
+    IdeProjectConfig,
 };
 
 use crate::config::load_type_roots;
@@ -100,7 +101,7 @@ impl TypeReferences {
         // Unless configured, the roots are the `node_modules/@types` from the
         // configuration upward, and only a directory counts in them.
         let from = self.config.as_deref().unwrap_or(importer);
-        ancestor_dirs(from, Some(boundary))
+        directories_above(from, boundary)
             .iter()
             .find_map(|directory| {
                 let modules = join_paths(directory, "node_modules");
@@ -166,6 +167,19 @@ const SPELLINGS: [(&str, &str); 11] = [
     (".js", ""),
 ];
 
+/// The directories above `path` in which packages may be installed, nearest
+/// first, up to `boundary` or else to the root of the file system.
+fn directories_above(path: &str, boundary: &str) -> Vec<String> {
+    let boundary = normalize_canonical_id(boundary);
+    let mut directories = ancestor_dirs(path, Some(&boundary));
+    // The root of a drive is among them, but not the one that has no name.
+    let has_root = path.starts_with('/') && !path.starts_with("//");
+    if has_root && directories.last() != Some(&boundary) {
+        directories.push("/".to_owned());
+    }
+    directories
+}
+
 /// Finds declaration files, as TypeScript does when nothing else will do.
 struct Declarations<'a>(&'a dyn WorkspaceRead);
 
@@ -183,7 +197,7 @@ impl Declarations<'_> {
     fn installed(&self, boundary: &str, importer: &str, name: &str) -> Option<String> {
         split_package_specifier(name)?;
         let package = declarations_package(name);
-        ancestor_dirs(importer, Some(boundary))
+        directories_above(importer, boundary)
             .iter()
             .find_map(|directory| {
                 let modules = join_paths(directory, "node_modules");

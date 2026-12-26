@@ -734,6 +734,51 @@ fn a_file_is_looked_up_with_the_widest_root_of_the_inputs_that_lead_to_it() {
     }
 }
 
+/// Without a root of its own an input is looked up to the root of the file
+/// system, and packages may be installed there too.
+#[test]
+fn packages_are_looked_up_in_the_root_of_the_file_system() {
+    let files = Files::new([
+        (
+            "/app/tsconfig.json",
+            r#"{ "files": ["main.ts"], "compilerOptions": { "types": ["ambient"] } }"#,
+        ),
+        (
+            "/node_modules/@types/ambient/index.d.ts",
+            "declare const ambient: 1\n",
+        ),
+        // Not a type root's: an installed package with declarations of its own.
+        (
+            "/node_modules/installed/index.d.ts",
+            "declare const installed: 1\n",
+        ),
+    ]);
+    let text = "/// <reference types=\"installed\" />\nimport 'ambient'\n";
+    let main = ComponentInput::new("/app/main.ts", text);
+    let project = virtual_project(&[main], files.clone()).expect("a project");
+    assert_eq!(
+        project.roots,
+        ["/app/main.ts", "/node_modules/@types/ambient/index.d.ts"]
+    );
+    assert_lines(
+        &imports(&project),
+        "
+        /app/main.ts installed -> /node_modules/installed/index.d.ts (package)
+        /app/main.ts ambient -> /node_modules/@types/ambient/index.d.ts (package)
+        /app/tsconfig.json ambient -> /node_modules/@types/ambient/index.d.ts (package)
+        ",
+    );
+    let bounded = virtual_project(&[main.with_root("/app")], files).expect("a project");
+    assert_lines(
+        &imports(&bounded),
+        "
+        /app/main.ts installed -> -
+        /app/main.ts ambient -> -
+        /app/tsconfig.json ambient -> -
+        ",
+    );
+}
+
 /// The globals of one configuration are not those of another, so files that
 /// follow different ones are never in one program.
 #[test]
