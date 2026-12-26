@@ -1,0 +1,219 @@
+//! The library and the language server lead from a position to the same place,
+//! wherever the server answers without a type provider.
+//! `real_provider_tests::embedding` covers what it asks a provider for.
+
+use super::*;
+use crate::test_harness::{library_targets, place};
+use verter_embed::FileAccess;
+
+type Fixture = &'static [(&'static str, &'static str, &'static str)];
+
+const VUE: Fixture = &[
+    (
+        "src/Card.vue",
+        "vue",
+        r#"<script setup lang="ts">
+defineProps<{ title: string }>()
+defineEmits<{ close: [] }>()
+defineSlots<{ header(props: { label: string }): unknown }>()
+</script>
+<template><slot name="header" label="é" /></template>
+"#,
+    ),
+    (
+        "src/App.vue",
+        "vue",
+        r#"<script setup lang="ts">
+import Card from './Card.vue'
+const heading = 'é'
+const entries = [1]
+const open = () => {}
+const vFocus = {}
+</script>
+<template>
+  <p>é</p><Card :title="heading" @close="open" unknown="y">
+    <template #header="{ label }">{{ label }}</template>
+  </Card>
+  <i v-for="entry in entries" :key="entry">é {{ entry }}</i>
+  <input v-focus v-show="heading" @click="open">
+</template>
+"#,
+    ),
+];
+
+/// The child names a type of another file, so its own analysis lists nothing.
+const IMPORTED: Fixture = &[
+    (
+        "src/contract.ts",
+        "typescript",
+        r#"// é
+export interface Shared { subtitle?: string }
+export interface Props extends Shared { headline: string }
+export interface Emits { "row-select": [id: number] }
+export interface Slots { footer(props: { count: number }): unknown }
+"#,
+    ),
+    (
+        "src/Row.vue",
+        "vue",
+        r#"<script setup lang="ts">
+import type { Emits, Props, Slots } from './contract'
+defineProps<Props>()
+defineEmits<Emits>()
+defineSlots<Slots>()
+</script>
+<template><p /></template>
+"#,
+    ),
+    (
+        "src/List.vue",
+        "vue",
+        r#"<script setup lang="ts">
+import Row from './Row.vue'
+const pick = () => {}
+</script>
+<template>
+  <Row headline="é" :subtitle="'b'" @row-select="pick" unknown="y">
+    <template #footer>c</template>
+  </Row>
+</template>
+"#,
+    ),
+];
+
+const IMPORTED_SPOTS: &[&str] = &[
+    "|headline=",
+    ":|subtitle",
+    "@|row-select",
+    "#|footer",
+    "|unknown",
+];
+
+const VUE_SPOTS: &[&str] = &[
+    "<|Card",
+    "</|Card",
+    ":|title",
+    "@|close",
+    "|unknown",
+    "#|header",
+    ":title=\"|heading",
+    "close=\"|open",
+    "in |entries",
+    "v-|focus",
+    "v-|show",
+    "click=\"|open",
+];
+
+const SVELTE: Fixture = &[
+    (
+        "src/Card.svelte",
+        "svelte",
+        r#"<script lang="ts">
+  let { title }: { title: string } = $props()
+</script>
+<h1>{title}</h1>
+"#,
+    ),
+    (
+        "src/App.svelte",
+        "svelte",
+        r#"<script lang="ts">
+  import Card from './Card.svelte'
+</script>
+<p>é</p><Card title="é"></Card>
+"#,
+    ),
+];
+
+const SVELTE_SPOTS: &[&str] = &["<|Card", "</|Card"];
+
+/// The files of a fixture, as an embedding program hands them over.
+struct Given(Fixture);
+
+impl FileAccess for Given {
+    fn read_file(&self, path: &str) -> Option<Vec<u8>> {
+        let file = self.0.iter().find(|(name, ..)| *name == path)?;
+        Some(file.2.as_bytes().to_vec())
+    }
+}
+
+async fn server_targets(
+    server: &VerterLanguageServer,
+    workspace_id: &str,
+    files: Fixture,
+    path: &str,
+    offset: usize,
+) -> Vec<String> {
+    let text = |path: &str| {
+        let file = files.iter().find(|(name, ..)| *name == path);
+        LineIndex::new_utf16(file.expect("a file of the fixture").2)
+    };
+    let position = text(path)
+        .offset_to_position(offset as u32)
+        .expect("a position");
+    let uri = workspace_uri(workspace_id, path);
+    let response = server
+        .goto_definition(goto_definition_params(&uri, position))
+        .await
+        .expect("an answer");
+    let mut places = Vec::new();
+    for location in response.map(definition_locations).unwrap_or_default() {
+        let known = files
+            .iter()
+            .find(|(name, ..)| workspace_uri(workspace_id, name) == location.uri);
+        let (name, ..) = known.expect("a file of the fixture");
+        let lines = text(name);
+        let offset = |position| lines.position_to_offset(&position).expect("an offset") as usize;
+        places.push(place(
+            name,
+            offset(location.range.start),
+            offset(location.range.end),
+        ));
+    }
+    places
+}
+
+async fn assert_same_targets(files: Fixture, path: &str, spots: &[&str]) {
+    let source = files.iter().find(|(name, ..)| *name == path).unwrap().2;
+    let (_temp, service, drain_handle, _provider, workspace_id) =
+        make_definition_test_server(files).await;
+    let server = service.inner();
+    let names = files.iter().map(|(name, ..)| *name);
+    let carriers = names.filter(|name| *name != path && !name.ends_with(".ts"));
+    let carriers: Vec<_> = carriers.collect();
+    let uri = workspace_uri(&workspace_id, path);
+    settle_child_contracts(server, &uri, &workspace_id, &carriers).await;
+
+    let mut library = Vec::new();
+    let mut served = Vec::new();
+    for spot in spots {
+        let (before, after) = spot.split_once('|').expect("a mark");
+        let start = source.find(&format!("{before}{after}")).expect(spot);
+        let offset = start + before.len();
+        library.push((*spot, library_targets(Given(files), path, source, offset)));
+        served.push((
+            *spot,
+            server_targets(server, &workspace_id, files, path, offset).await,
+        ));
+    }
+    drain_handle.abort();
+    assert_eq!(library, served);
+    // Nothing found on either side would compare equal as well.
+    let found = library.iter().filter(|(_, places)| !places.is_empty());
+    assert!(found.count() + 2 >= spots.len(), "{library:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_vue_position_leads_to_the_same_places_as_in_the_library() {
+    assert_same_targets(VUE, "src/App.vue", VUE_SPOTS).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_of_an_imported_type_leads_to_the_same_places_as_in_the_library() {
+    assert_same_targets(IMPORTED, "src/List.vue", IMPORTED_SPOTS).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_svelte_position_leads_to_the_same_places_as_in_the_library() {
+    assert_same_targets(SVELTE, "src/App.svelte", SVELTE_SPOTS).await;
+}

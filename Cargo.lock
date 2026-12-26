@@ -3868,6 +3868,7 @@ dependencies = [
  "verter_css_syntax",
  "verter_debug_assert",
  "verter_diagnostics",
+ "verter_embed",
  "verter_execution",
  "verter_ffi",
  "verter_identity",

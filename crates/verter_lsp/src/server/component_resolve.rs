@@ -9,7 +9,10 @@
 //! the parent's private struct fields without visibility widening.
 
 use tower_lsp_server::ls_types::{GotoDefinitionResponse, Hover, Location, Position, Range, Uri};
+use verter_session::typeinfo::{TypeInfoQueryLevel, VueMacroSurfaceRequest};
 use verter_session_query::analysis::component_contract::{self, ContractMember};
+use verter_session_query::analysis::types::AnalyzedMacroKind;
+use verter_type_expr::MemberVisibility;
 
 use crate::documents::carrier_structure::project_carrier_blocks;
 use crate::documents::line_index::LineIndex;
@@ -17,6 +20,7 @@ use crate::documents::uri_to_canonical_id;
 use crate::features::hover;
 use crate::type_provider::merge;
 
+use super::handler_guard::block_in_place_if_available;
 use super::server_utils::{
     goto_response_from_locations, is_default_export_component_carrier, location_from_span,
     resolve_import_path, to_pascal_case,
@@ -560,10 +564,54 @@ impl VerterLanguageServer {
                 .into_iter()
                 .filter_map(|span| location_from_span(&child.uri, &child.line_index, span)),
         );
+        if locations.is_empty() {
+            locations.extend(self.declared_by_a_resolved_type(&child, &used.member));
+        }
         // Fail closed when the child declares no such member. A file-start
         // fallback would paint a Ctrl+hover underline for undeclared attribute
         // names (mis-mapped affordance).
         (!locations.is_empty()).then(|| goto_response_from_locations(locations))
+    }
+
+    /// Where the type of a macro of `child` declares `member`, for a type the
+    /// child's own analysis does not list, such as an imported one.
+    fn declared_by_a_resolved_type(
+        &self,
+        child: &ResolvedComponentDocument,
+        member: &ContractMember,
+    ) -> Option<Location> {
+        let (kind, name) = match member {
+            ContractMember::Prop { name, .. } => (AnalyzedMacroKind::DefineProps, name),
+            ContractMember::Event { name } => (AnalyzedMacroKind::DefineEmits, name),
+            ContractMember::Slot { name } => (AnalyzedMacroKind::DefineSlots, name),
+            ContractMember::Model { .. } | ContractMember::SlotBinding { .. } => return None,
+        };
+        let macros = child.analysis.macros.iter().enumerate();
+        let (macro_index, _) = macros
+            .filter(|(_, mac)| mac.kind == kind)
+            .find(|(_, mac)| mac.is_type_based)?;
+        let request = VueMacroSurfaceRequest {
+            owner_canonical: uri_to_canonical_id(&child.uri).into(),
+            macro_index,
+            macro_kind: kind,
+            root_identity: Default::default(),
+            level: TypeInfoQueryLevel::FullMetadata,
+        };
+        let host = self.documents.host();
+        let resolved = block_in_place_if_available(|| host.resolve_vue_macro_surface(&request));
+        let resolved = resolved.ok()??;
+        let members = resolved.surface.members.iter();
+        let named = members
+            .filter(|found| found.visibility == MemberVisibility::Public)
+            .filter_map(|found| {
+                let rank = component_contract::name_match_rank(name, &found.published_name()?)?;
+                Some((rank, found.name_span.as_ref()?))
+            })
+            .min_by_key(|(rank, _)| *rank)?
+            .1;
+        let source = block_in_place_if_available(|| self.target_source(&named.file))?;
+        let lines = LineIndex::new(&source, self.position_encoding.read().clone());
+        location_from_span(&merge::file_path_to_uri(&named.file)?, &lines, named.span)
     }
 
     /// Resolve barrel-file export clicks to terminal target.

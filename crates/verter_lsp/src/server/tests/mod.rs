@@ -4300,6 +4300,7 @@ fn edit_interleaving_document(server: &VerterLanguageServer, uri: &Uri, version:
 mod actions;
 mod completion;
 mod diagnostics;
+mod embedding;
 mod formatting;
 mod general;
 mod hover;

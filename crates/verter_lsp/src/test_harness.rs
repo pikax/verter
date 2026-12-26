@@ -1748,6 +1748,29 @@ fn language_id_for(path: &str) -> String {
 // Macro
 // ---------------------------------------------------------------------------
 
+/// `file:start..end`, in bytes.
+pub(crate) fn place(path: &str, start: usize, end: usize) -> String {
+    format!("{path}:{start}..{end}")
+}
+
+/// Where the embedding library leads from `offset` in `source`, as [`place`]s.
+pub(crate) fn library_targets(
+    files: impl verter_embed::FileAccess + 'static,
+    path: &str,
+    source: &str,
+    offset: usize,
+) -> Vec<String> {
+    let input = verter_embed::ComponentInput::new(path, source);
+    let options = verter_embed::NavigateOptions::new();
+    let found =
+        verter_embed::navigate(&input, offset, files, &options).expect("a readable component");
+    let places = found.targets.iter().map(|target| {
+        let at = target.location.original().expect("an original place");
+        place(&at.path, at.range.start, at.range.end)
+    });
+    places.collect()
+}
+
 /// Generate two `#[tokio::test]` functions (one per provider) from a single async test body.
 ///
 /// The test body is an `async fn` taking `session: &RealProviderTestSession`.

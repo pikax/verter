@@ -118,6 +118,8 @@ verter_macro_dto = { path = "../verter_macro_dto" }
 # `cfg(test)` on `verter_workspace` could not expose across crates.
 verter_workspace = { path = "../verter_workspace", features = ["test-support"] }
 verter_test_support = { path = "../verter_test_support" }
+# The library for other programs, to compare its answers with the server's.
+verter_embed = { path = "../verter_embed" }
 paste = "1.0.15"
 # Activates only test seams used by this crate's tests: cache-admission force
 # controls (`test-support`) and project-binding constructors (`test-util`).

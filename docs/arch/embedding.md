@@ -18,8 +18,12 @@ shared ones:
 | What a directive name stands for                      | `verter_session_query::analysis::template_directives` |
 | Compiled output and its source map                    | `VerterHost::compile_request`                         |
 
-The language server uses the same modules for the same questions. A test runs
-both over one fixture and requires the same targets.
+The language server uses the same modules for the same questions. Tests run both
+over one fixture, with and without a type provider, and require the same targets.
+
+One answer differs. A Svelte shorthand such as `{title}` on a component stands for
+the parent's binding and the child's prop. The library names both; the server
+names what its type provider does, which is the binding.
 
 ## Decisions
 
