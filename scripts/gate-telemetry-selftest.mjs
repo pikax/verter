@@ -5,9 +5,20 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   buildNextestArchiveArgs,
   buildShippedCfgCheckArgs,
@@ -18,6 +29,7 @@ import {
   createGateTelemetry,
   createGateTelemetryReporter,
   formatGateTelemetryText,
+  gateClosingLines,
   prepareCargoTimingArtifact,
   recordGateAggregateForestPeak,
   recordGatePhase,
@@ -27,6 +39,7 @@ import {
   summarizeGateTelemetry,
   summarizeNextestTimings,
 } from "./gate-internals.mjs";
+import { parseGateVerdict } from "./triage-gate-internals.mjs";
 
 const suites = [
   { "binary-id": "bin_a", "package-name": "crate_a" },
@@ -732,4 +745,67 @@ test("schema v1 remains additive to legacy nextest timing fields", () => {
   assert.ok(Array.isArray(schema.nextest.surface1.perPackage));
   assert.ok(Array.isArray(schema.nextest.surface1.perBinary));
   assert.ok(Array.isArray(schema.nextest.surface1.topFamilies));
+});
+
+test("the closing lines name every failing test in the form the triage tool reads", () => {
+  const failures = [
+    { surface: "surface-1", name: "crate_a::main cases::first" },
+    { surface: "wasm-js-boundary/wasm:lane", name: "second" },
+  ];
+  const lines = gateClosingLines({ exitCode: 1, outcome: { verdict: "FAIL", failures } });
+  const log = lines.map((line) => `[gate][error] ${line}`).join("\n");
+  assert.deepEqual(parseGateVerdict(log), { kind: "fail", failures });
+});
+
+test("a run that ends without a verdict closes with the errors that ended it", () => {
+  assert.deepEqual(
+    gateClosingLines({ exitCode: 124, errors: ["build TIMEOUT\ndetail", "setup"] }),
+    ["NO VERDICT — the run ended with exit 124:", "  build TIMEOUT", "  setup"],
+  );
+  assert.deepEqual(gateClosingLines({ exitCode: 0, errors: [] }), []);
+});
+
+test("the gate says how it ended after every list and figure", () => {
+  const scripts = fileURLToPath(new URL(".", import.meta.url));
+  const root = mkdtempSync(join(tmpdir(), "verter-gate-closing-"));
+  try {
+    // The real gate over a repository whose first step fails, so that nothing is built.
+    mkdirSync(join(root, "scripts"));
+    for (const name of readdirSync(scripts).filter((name) => name.endsWith(".mjs"))) {
+      copyFileSync(join(scripts, name), join(root, "scripts", name));
+    }
+    writeFileSync(
+      join(root, "scripts", "check-integration-test-layout.mjs"),
+      "process.exitCode = 1;\n",
+    );
+    const source = join(root, "crates", "large", "src");
+    mkdirSync(source, { recursive: true });
+    writeFileSync(join(source, "lib.rs"), "//\n".repeat(1600));
+    assert.equal(spawnSync("git", ["init", "--quiet", root]).status, 0);
+
+    const run = spawnSync(
+      process.execPath,
+      [join(root, "scripts", "gate.mjs"), "--target-dir", join(root, "target")],
+      {
+        encoding: "utf8",
+        env: { ...process.env, VERTER_GATE_LOCK: join(root, "lock") },
+      },
+    );
+    assert.equal(run.status, 1, run.stderr);
+    const lines = run.stderr.trimEnd().split("\n");
+    assert.ok(
+      lines.some((line) => /large.src.lib\.rs \(/u.test(line)),
+      run.stderr,
+    );
+    assert.ok(
+      lines.some((line) => line.includes("GATE TELEMETRY ARTIFACTS")),
+      run.stderr,
+    );
+    assert.deepEqual(lines.slice(-2), [
+      "[gate][error] NO VERDICT — the run ended with exit 1:",
+      "[gate][error]   integration-test layout check failed (exit 1)",
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

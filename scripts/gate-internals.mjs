@@ -2447,8 +2447,36 @@ export function log(msg) {
 export function warn(msg) {
   process.stderr.write(`[gate][warn] ${msg}\n`);
 }
+const reportedErrors = [];
 export function err(msg) {
+  reportedErrors.push(String(msg));
   process.stderr.write(`[gate][error] ${msg}\n`);
+}
+
+// How many failures or errors the gate names in one block, so that a run with many still ends in a
+// block that a short tail of the log holds.
+export const GATE_NAMED_FAILURES_MAX = 50;
+
+// The verdict as the gate prints it, in the form triage-gate-internals.mjs reads back.
+export function gateVerdictLines({ verdict, failures = [], note = "" }) {
+  if (verdict !== "FAIL") return [`VERDICT: PASS (${note})`];
+  return [
+    `VERDICT: FAIL — ${failures.length} non-tolerated failure(s):`,
+    ...failures.slice(0, GATE_NAMED_FAILURES_MAX).map((f) => `  [${f.surface}] ${f.name}`),
+  ];
+}
+
+// The last lines of a run, after every list and figure, so that the end of the log alone says how the
+// run ended: the verdict with its failures again or, for a run that ended without a verdict, the errors
+// that ended it. A successful --prepare has no verdict to repeat, so it closes with nothing.
+export function gateClosingLines({ exitCode, outcome = null, errors = reportedErrors }) {
+  if (outcome) return gateVerdictLines(outcome);
+  if (exitCode === EXIT_PASS) return [];
+  const last = errors.slice(-GATE_NAMED_FAILURES_MAX);
+  return [
+    `NO VERDICT — the run ended with exit ${exitCode}` + (last.length > 0 ? ":" : ""),
+    ...last.map((text) => `  ${text.split("\n", 1)[0]}`),
+  ];
 }
 
 // ----------------------------------------------------------------------------------------------------

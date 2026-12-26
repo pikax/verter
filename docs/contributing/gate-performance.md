@@ -461,7 +461,10 @@ microtask and joined in the outer `finally` — after `runGate`/`runPrepare`
 returns — so its cost — a fast synchronous scan, but still nonzero —
 overlaps the multi-hundred-second archive build instead of serializing ahead
 of it. On a gate path that reaches a terminal verdict the advisory line
-therefore prints just after `VERDICT:`. It does not universally follow a
+therefore prints just after the first `VERDICT:`. The gate repeats the verdict
+and the failing names as its last lines, after the advisory and the telemetry;
+a run that ends without a verdict closes with `NO VERDICT` and the errors that
+ended it. The advisory does not universally follow a
 verdict: `--prepare` prints `PREPARED_NOT_GATE` instead, and several early
 `runGate` returns emit no `VERDICT:` line at all.
 

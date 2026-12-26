@@ -258,6 +258,8 @@ import {
   log,
   warn,
   err,
+  gateVerdictLines,
+  gateClosingLines,
   nowMs,
   parseDuration,
   // --prepare success output (warm-pass marker — never a gate PASS token)
@@ -890,6 +892,19 @@ async function main() {
   let telemetry = null;
   let telemetryReporter = null;
   let telemetryFinalized = false;
+  let closed = false;
+  // What the gate decided, once it has: repeated as the last lines of the output.
+  const result = { outcome: null };
+
+  // Called after everything else has been printed.
+  const printClosing = (finalExitCode) => {
+    if (closed) return;
+    closed = true;
+    const print = finalExitCode === EXIT_PASS ? log : err;
+    for (const line of gateClosingLines({ exitCode: finalExitCode, outcome: result.outcome })) {
+      print(line);
+    }
+  };
 
   const finalizeTelemetry = (finalExitCode) => {
     if (!telemetry || telemetryFinalized) return;
@@ -1004,11 +1019,13 @@ async function main() {
     process.on("SIGINT", async () => {
       await teardown();
       finalizeTelemetry(130);
+      printClosing(130);
       process.exit(130);
     });
     process.on("SIGTERM", async () => {
       await teardown();
       finalizeTelemetry(143);
+      printClosing(143);
       process.exit(143);
     });
   };
@@ -1140,6 +1157,7 @@ async function main() {
         shippedCargoEnv,
         wasmCargoEnv,
         laneResourceSplit,
+        result,
       });
     }
   } catch (e) {
@@ -1156,6 +1174,7 @@ async function main() {
     });
     await teardown();
     finalizeTelemetry(exitCode);
+    printClosing(exitCode);
   }
   // Let Node drain the buffered lane transcript before terminating. Surface 1
   // can produce many megabytes of nextest output; process.exit() discards any
@@ -2305,9 +2324,13 @@ async function runGate(opts, ctx) {
     `wasm JS-boundary lane executed ${receipts.wasm?.parity?.executedCases ?? "?"}/` +
     `${receipts.wasm?.parity?.discoveredCases ?? "?"} discovered case(s) on ${WASM_LANE_TARGET}`;
   if (decision.exitCode !== null) return decision.exitCode;
+  ctx.result.outcome = {
+    verdict: decision.verdict,
+    failures: decision.failures,
+    note: `surface 1 + the shipped-cfg guard both green; ${wasmVerdictNote}`,
+  };
   if (decision.verdict === "FAIL") {
-    err(`VERDICT: FAIL — ${decision.failures.length} non-tolerated failure(s):`);
-    for (const f of decision.failures.slice(0, 50)) err(`  [${f.surface}] ${f.name}`);
+    for (const line of gateVerdictLines(ctx.result.outcome)) err(line);
     // Do NOT re-run the gate on any other branch to decide whether this pre-existed — the working branch's
     // gate is green by invariant, never by comparison. Triage each named failure in isolation instead:
     err(
@@ -2316,7 +2339,7 @@ async function runGate(opts, ctx) {
     );
     return EXIT_FAIL;
   }
-  log("VERDICT: PASS (surface 1 + the shipped-cfg guard both green; " + wasmVerdictNote + ")");
+  for (const line of gateVerdictLines(ctx.result.outcome)) log(line);
   return EXIT_PASS;
 }
 
