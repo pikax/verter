@@ -637,8 +637,11 @@ fn a_file_is_looked_up_with_the_widest_root_of_the_inputs_that_lead_to_it() {
     let (outside, beside) = (vue("import '../lib/next'"), vue("import './next'"));
     let (a, b, c) = ("/w/app/A.vue", "/w/app/B.vue", "/w/lib/C.vue");
     let (wide, narrow) = ("/w", "/w/app");
+    type Inputs<'a> = &'a [(&'a str, &'a str, &'a str)];
+    type Found<'a> = &'a [(&'a str, bool)];
+    type Case<'a> = (&'a Files, Inputs<'a>, Found<'a>);
     // The program's inputs with their roots, and who finds the package.
-    let cases: [(&Files, &[(&str, &str, &str)], &[(&str, bool)]); 10] = [
+    let cases: [Case<'_>; 10] = [
         (
             &configured,
             &[(a, &near, wide)],
