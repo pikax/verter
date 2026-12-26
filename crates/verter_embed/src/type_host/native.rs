@@ -92,17 +92,16 @@ impl Native {
         let arguments = build_sync_api_args(&sources.root.root, true, true);
         let pipes = processes.start(&installation.spec(arguments, env))?;
         let mut client = BlockingClient::new(pipes.from, pipes.to);
-        client
-            .request(*sources, "initialize", &Value::Null)
-            .map_err(|error| {
-                if processes.is_stopped() {
-                    return TypeHostError::Stopped;
-                }
-                TypeHostError::StartFailed {
-                    program: installation.program.display().to_string(),
-                    message: error.to_string(),
-                }
-            })?;
+        let answered = client.request(*sources, "initialize", &Value::Null);
+        if processes.is_stopped() {
+            return Err(TypeHostError::Stopped);
+        }
+        // Another process said which version this is.
+        installation.ensure_unchanged()?;
+        answered.map_err(|error| TypeHostError::StartFailed {
+            program: installation.program.display().to_string(),
+            message: error.to_string(),
+        })?;
         let native = Self {
             client,
             roots: start.roots.clone(),

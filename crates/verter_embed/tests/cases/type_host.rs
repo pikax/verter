@@ -3,6 +3,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -269,20 +270,61 @@ fn the_compiler_that_was_checked_is_the_one_that_is_loaded() {
         );
         std::fs::remove_file(&link).expect("it is there");
     }
+}
 
-    let link = base.join("tsc");
-    let binary = checked.join("lib/typescript.js");
-    symlink(&binary, &link).expect("a link");
-    let named = Arc::new(Mutex::new(Vec::new()));
-    let seen = Arc::clone(&named);
-    let refuse = move |spec: &ProcessSpec| -> io::Result<Box<dyn HostProcess>> {
-        let mut seen = seen.lock().expect("no panic");
-        seen.push(spec.program.clone());
-        Err(io::Error::other("not in this sandbox"))
-    };
-    let options = options(ROOT, Compiler::native(&link)).start_process(refuse);
-    TypeHost::start(options, files()).expect_err("it is refused");
-    assert_eq!(*named.lock().expect("no panic"), [binary]);
+/// The program that is started is the one that was checked, at every start of
+/// it. What takes the place of the file itself is noticed after the start.
+#[cfg(unix)]
+#[test]
+fn the_program_that_was_checked_is_the_one_that_is_started() {
+    use std::os::unix::fs::symlink;
+
+    let directory = tempfile::tempdir().expect("a directory");
+    let base = directory.path().canonicalize().expect("it exists");
+    let typescript = package(&base, "typescript");
+    let classic: fn(&Path, &Path) -> Compiler =
+        |package, program| Compiler::classic(package, program);
+    let native: fn(&Path, &Path) -> Compiler = |_, program| Compiler::native(program);
+    for (host, compiler, starts) in [("classic", classic, 1), ("native", native, 2)] {
+        for replaced in ["link", "file"] {
+            let case = base.join(format!("{host}-{replaced}"));
+            std::fs::create_dir(&case).expect("a directory");
+            let [checked, other, link] = ["checked", "other", "link"].map(|name| case.join(name));
+            std::fs::write(&checked, "checked").expect("a file");
+            std::fs::write(&other, "other").expect("a file");
+            symlink(&checked, &link).expect("a link");
+            let programs = Arc::new(Mutex::new(Vec::new()));
+            let seen = Arc::clone(&programs);
+            let (from, to) = match replaced {
+                "link" => (case.join("new"), link.clone()),
+                _ => (other.clone(), checked.clone()),
+            };
+            symlink(&other, case.join("new")).expect("a link");
+            // Swaps just before the last start, and answers `--version` alone.
+            let swap = move |spec: &ProcessSpec| -> io::Result<Box<dyn HostProcess>> {
+                let mut seen = seen.lock().expect("no panic");
+                if seen.len() + 1 == starts {
+                    std::fs::rename(&from, &to)?;
+                }
+                seen.push(spec.program.canonicalize()?);
+                let child = Command::new(node())
+                    .args(["-e", "console.log('Version 7.1.0-beta')"])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn()?;
+                Ok(Box::new(child))
+            };
+            let options = options(ROOT, compiler(&typescript, &link)).start_process(swap);
+            let error = TypeHost::start(options, files()).expect_err("it is no compiler");
+            let programs = programs.lock().expect("no panic");
+            assert_eq!(*programs, vec![checked; starts], "{host}, {replaced}");
+            assert_eq!(
+                error.to_string().contains("was replaced"),
+                replaced == "file",
+                "{host}, {replaced}: {error}"
+            );
+        }
+    }
 }
 
 #[test]

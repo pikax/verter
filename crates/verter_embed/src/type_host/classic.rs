@@ -52,10 +52,11 @@ impl Classic {
         let version = wire
             .send(&DRIVER)
             .and_then(|()| wire.exchange::<String>(&options, sources));
+        if start.processes.is_stopped() {
+            return Err(TypeHostError::Stopped);
+        }
+        installation.ensure_unchanged()?;
         let version = version.map_err(|failure| {
-            if start.processes.is_stopped() {
-                return TypeHostError::Stopped;
-            }
             let (Failure::Ended(message) | Failure::Request(message)) = failure;
             TypeHostError::StartFailed {
                 program: installation.program.display().to_string(),

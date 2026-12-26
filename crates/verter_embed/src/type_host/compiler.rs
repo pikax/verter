@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::time::SystemTime;
 
 use serde::Deserialize;
 use verter_tsgo_api::toolchain::policy::{TsgoVersion, VersionPolicy, SUPPORTED_TSGO_RANGE_LABEL};
@@ -32,7 +33,9 @@ pub enum Compiler {
     Classic {
         /// The directory of the `typescript` package.
         package: PathBuf,
-        /// The Node.js binary that runs it.
+        /// The Node.js binary that runs it: the binary itself, or a link to
+        /// it. A version manager's stand-in, which looks at the name it was
+        /// started by to choose a binary, does not work.
         runtime: PathBuf,
     },
     /// TypeScript as a program of its own: version 7 and later.
@@ -104,6 +107,9 @@ impl CompilerKind {
 }
 
 /// A compiler whose files exist and may be used.
+///
+/// Its paths have every link followed: what was checked is what is started and
+/// loaded, wherever a link on the way to it leads by then.
 pub(super) struct Installation {
     pub(super) kind: CompilerKind,
     /// What is started.
@@ -111,13 +117,13 @@ pub(super) struct Installation {
     /// Where it is started. The compiler's own directory, so that neither the
     /// runtime nor the compiler finds anything of the project's by itself.
     pub(super) directory: PathBuf,
-    /// The canonical id of the file that is the compiler, with every link
-    /// followed: what was checked is what is loaded, wherever a link on the
-    /// way to it leads by then.
+    /// The canonical id of the file that is the compiler.
     pub(super) compiler: String,
     /// The canonical id of the directory of `compiler`, which holds its
     /// `lib.*.d.ts`.
     pub(super) library: String,
+    /// The program and the compiler as they were when they were checked.
+    checked: [(PathBuf, Stamp); 2],
 }
 
 impl Installation {
@@ -142,27 +148,53 @@ impl Installation {
                 CompilerKind::Classic.supported(&package_version(&package)?)?;
                 let library = Path::new(&package).join("lib").join("typescript.js");
                 let compiler = accept(&library, false)?.id(root)?;
-                let runtime = accept(runtime, false)?;
-                Ok(Self {
-                    kind: CompilerKind::Classic,
-                    // As named: a version manager's link goes by its name.
-                    program: runtime.named,
-                    directory: package.into(),
-                    library: directory_of(&compiler),
-                    compiler,
-                })
+                let program = accept(runtime, false)?.id(root)?;
+                Self::checked(CompilerKind::Classic, program, compiler, package)
             }
             Compiler::Native { binary } => {
                 let compiler = accept(binary, false)?.id(root)?;
-                let library = directory_of(&compiler);
-                Ok(Self {
-                    kind: CompilerKind::Native,
-                    program: PathBuf::from(&compiler),
-                    directory: PathBuf::from(&library),
-                    library,
-                    compiler,
-                })
+                let directory = directory_of(&compiler);
+                Self::checked(CompilerKind::Native, compiler.clone(), compiler, directory)
             }
+        }
+    }
+
+    fn checked(
+        kind: CompilerKind,
+        program: String,
+        compiler: String,
+        directory: String,
+    ) -> Result<Self, TypeHostError> {
+        let stamped = |id: &str| {
+            let path = PathBuf::from(id);
+            match Stamp::of(&path) {
+                Ok(stamp) => Ok((path, stamp)),
+                Err(_) => Err(TypeHostError::NotFound {
+                    path: id.to_owned(),
+                }),
+            }
+        };
+        Ok(Self {
+            kind,
+            checked: [stamped(&program)?, stamped(&compiler)?],
+            program: program.into(),
+            directory: directory.into(),
+            library: directory_of(&compiler),
+            compiler,
+        })
+    }
+
+    /// Refuse a compiler that was started from other files than those that
+    /// were checked. To be asked when the last of its processes has loaded.
+    pub(super) fn ensure_unchanged(&self) -> Result<(), TypeHostError> {
+        let replaced =
+            |(path, stamp): &&(PathBuf, Stamp)| Stamp::of(path).map_or(true, |now| now != *stamp);
+        match self.checked.iter().find(replaced) {
+            None => Ok(()),
+            Some((path, _)) => Err(TypeHostError::StartFailed {
+                program: self.program.display().to_string(),
+                message: format!("`{}` was replaced while it started", path.display()),
+            }),
         }
     }
 
@@ -195,6 +227,35 @@ impl Installation {
     }
 }
 
+/// What tells a file from one that takes its place.
+#[derive(PartialEq, Eq)]
+struct Stamp {
+    length: u64,
+    modified: Option<SystemTime>,
+    created: Option<SystemTime>,
+    /// The device and the file's number on it, where the system tells.
+    number: Option<(u64, u64)>,
+}
+
+impl Stamp {
+    fn of(path: &Path) -> io::Result<Self> {
+        let file = std::fs::symlink_metadata(path)?;
+        #[cfg(unix)]
+        let number = {
+            use std::os::unix::fs::MetadataExt;
+            Some((file.dev(), file.ino()))
+        };
+        #[cfg(not(unix))]
+        let number = None;
+        Ok(Self {
+            length: file.len(),
+            modified: file.modified().ok(),
+            created: file.created().ok(),
+            number,
+        })
+    }
+}
+
 /// A file or directory that exists.
 struct Found {
     /// Absolute, as the caller names it. As `stored` when it has a `..`,
@@ -216,7 +277,10 @@ impl Found {
         };
         // An empty path is no path; it must not become the current directory.
         let asked = std::path::absolute(path).map_err(|_| missing())?;
-        let stored = asked.canonicalize().map_err(|_| missing())?;
+        let (links, arrived) = links_on(&asked).map_err(|_| missing())?;
+        // There is no link left on it, and this only spells it as the system
+        // does.
+        let stored = arrived.canonicalize().map_err(|_| missing())?;
         if stored.is_dir() != directory {
             return Err(TypeHostError::NotACompiler {
                 path: path.display().to_string(),
@@ -226,7 +290,6 @@ impl Found {
                 ),
             });
         }
-        let links = links_on(&asked).map_err(|_| missing())?;
         let climbs = asked.components().any(|part| part == Component::ParentDir);
         Ok(Self {
             named: if climbs { &stored } else { &asked }.clone(),
@@ -253,8 +316,9 @@ impl Found {
 }
 
 /// The directory of each link on the way that the absolute `path` describes:
-/// of those in the path, and of those one of these leads over in turn.
-fn links_on(path: &Path) -> io::Result<Vec<PathBuf>> {
+/// of those in the path, and of those one of these leads over in turn. Then
+/// where that way ends, which is therefore the same way.
+fn links_on(path: &Path) -> io::Result<(Vec<PathBuf>, PathBuf)> {
     let ahead_of = |path: &Path| {
         let parts = path.components().rev();
         parts.map(|part| part.as_os_str().to_owned()).collect()
@@ -287,7 +351,7 @@ fn links_on(path: &Path) -> io::Result<Vec<PathBuf>> {
         links.push(at.canonicalize()?);
         ahead.extend::<Vec<_>>(ahead_of(&target));
     }
-    Ok(links)
+    Ok((links, at))
 }
 
 fn directory_of(id: &str) -> String {
