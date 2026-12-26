@@ -8,12 +8,12 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 use verter_embed::{
-    virtual_document, virtual_project, ByteRange, ComponentInput, FileAccess, StandsFor,
+    virtual_document, virtual_project, ByteRange, ComponentInput, FileAccess, Location, StandsFor,
     VirtualDocument, VirtualProject,
 };
 
 use super::super::companion::sources;
-use super::super::support::{assert_lines, spelled, Disk};
+use super::super::support::{assert_lines, original, spelled, Disk};
 use super::super::virtual_code::FORM;
 use super::installed;
 use super::typescript::{check, program};
@@ -75,7 +75,7 @@ fn led<'p>(package: &Path, project: &'p VirtualProject, follow: &[&str]) -> Vec<
 /// What `declared` is, with the text it stands for in `source`.
 fn told(document: &VirtualDocument, source: &str, declared: ByteRange) -> String {
     let Some(stands_for) = document.stands_for(declared) else {
-        let written = document.to_original(declared).expect("no answer at all");
+        let written = original(document.to_original(declared));
         return format!("written {}", written.range.slice(source));
     };
     match stands_for {
@@ -771,7 +771,7 @@ fn every_place_that_writes_a_declaration_says_what_it_stands_for() {
                 }
                 Some(other) => format!("{other:?}"),
                 None => {
-                    assert!(document.to_original(declared).is_some(), "no answer at all");
+                    original(document.to_original(declared));
                     continue;
                 }
             };
@@ -814,7 +814,10 @@ impl Census {
         let answer = match document.stands_for(declared) {
             None => {
                 let written = document.to_original(declared);
-                assert!(written.is_some(), "{path}: {declared:?}");
+                assert!(
+                    matches!(written, Some(Location::Original(_))),
+                    "{path}: {declared:?}"
+                );
                 "written".to_owned()
             }
             Some(StandsFor::Construct { kind, range, .. }) => {

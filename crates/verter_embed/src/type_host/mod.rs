@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 pub use compiler::{Compiler, CompilerKind};
 pub use process::{HostProcess, ProcessSpec, StartProcess};
 pub(crate) use query::queries_of;
-pub use query::{Answer, Declaration, Place, Query, QueryKind, SelectedSignature, Unavailable};
+pub use query::{Answer, Declaration, Query, QueryKind, SelectedSignature, Unavailable};
 pub use worker::CancelToken;
 
 use crate::input::{AnalyzeError, FileAccess};
@@ -315,6 +315,11 @@ impl TypeHost {
         answers.pop().ok_or_else(|| TypeHostError::Internal {
             message: "a query has no answer".to_owned(),
         })
+    }
+
+    /// The directory of the project, as the caller gave it.
+    pub(crate) fn root(&self) -> &str {
+        &self.options.root
     }
 
     /// The compiler in use, what it can be asked, and the options in force.

@@ -2,7 +2,7 @@
 //!
 //! [`analyze`] reads one component and returns what Verter knows about it:
 //! its blocks, its public surface, what every identifier in its template
-//! refers to, and the components it uses. Each fact carries the range it was
+//! refers to, and the components it uses. Each fact carries the place it was
 //! written at.
 //!
 //! ```
@@ -12,7 +12,8 @@
 //! let analysis = analyze(&ComponentInput::new("Hello.vue", source), NoFiles)?;
 //!
 //! let msg = &analysis.references[0];
-//! assert_eq!(msg.range.slice(source), "msg");
+//! let place = msg.location.original().expect("written in the component");
+//! assert_eq!(place.range.slice(source), "msg");
 //! # Ok::<(), verter_embed::AnalyzeError>(())
 //! ```
 //!
@@ -21,8 +22,14 @@
 //! [`virtual_project`] adds every other file such a TypeScript program needs, and
 //! [`virtual_projects`] does so for files of several `tsconfig.json`.
 //!
+//! [`compile`] gives the module and the styles a build puts in place of a
+//! component, and the way back from any position of them.
+//!
 //! [`TypeHost`] answers what TypeScript resolves at a position of a component
 //! or a module, with a compiler the caller supplies.
+//!
+//! [`navigate`] leads from a position in a template to the binding, component,
+//! prop, event or slot named there, with or without a type host.
 //!
 //! Components are written in Vue or in Svelte, and both are read by the same
 //! calls. [`support`] tells what is answered for each, and how far it can be
@@ -35,6 +42,14 @@
 //! text the range names, whatever line endings, multibyte characters or byte
 //! order mark the file has. A name's range covers the name as written, so a
 //! quoted name's range includes its quotes.
+//!
+//! # Locations
+//!
+//! A [`Location`] says where something is: in a file its author wrote, or in
+//! generated text only. A generated one has no range, so it cannot be taken
+//! for a place in a source file. [`edit_targets`] keeps of several locations
+//! the ranges an edit of the name can replace, and says why it leaves out the
+//! others.
 //!
 //! # Files
 //!
@@ -63,9 +78,13 @@
 
 mod analyze;
 mod blocks;
+mod compile;
 mod input;
+mod location;
 mod model;
+mod navigate;
 mod offsets;
+mod output_map;
 mod paths;
 mod references;
 mod session;
@@ -78,14 +97,20 @@ mod virtual_code;
 mod virtual_project;
 
 pub use analyze::analyze;
+pub use compile::*;
 pub use input::{AnalyzeError, ComponentInput, FileAccess, NoFiles, RequestOutcome, RequestedFile};
+pub use location::{
+    edit_targets, EditTarget, EditTargets, GeneratedLocation, Location, NotEditable,
+    OriginalLocation, RefusedEdit,
+};
 pub use model::*;
+pub use navigate::*;
 pub use offsets::Utf16Offsets;
 pub use support::{support, ComponentLanguage, Support, SupportLevel};
 pub use type_host::{
     AllowedOptions, Answer, CancelToken, Capabilities, Compiler, CompilerKind, Declaration,
-    FileSupport, HostProcess, Place, ProcessSpec, Query, QueryKind, RequestOptions,
-    SelectedSignature, StartProcess, TypeHost, TypeHostError, TypeHostOptions, Unavailable,
+    FileSupport, HostProcess, ProcessSpec, Query, QueryKind, RequestOptions, SelectedSignature,
+    StartProcess, TypeHost, TypeHostError, TypeHostOptions, Unavailable,
 };
 pub use virtual_code::*;
 pub use virtual_project::*;

@@ -73,6 +73,11 @@ pub struct Support {
     /// [`virtual_document`](crate::virtual_document) and
     /// [`virtual_project`](crate::virtual_project).
     pub virtual_code: SupportLevel,
+    /// [`compile`](crate::compile()).
+    pub compilation: SupportLevel,
+    /// [`navigate`](crate::navigate()), as far as it needs no type host. What
+    /// a type host adds is under [`type_queries`](Self::type_queries).
+    pub navigation: SupportLevel,
     /// The queries of a [`TypeHost`](crate::TypeHost) inside such a file.
     pub type_queries: SupportLevel,
 }
@@ -89,6 +94,8 @@ pub fn support(language: ComponentLanguage) -> Support {
         bindings: level,
         usages: level,
         virtual_code: level,
+        compilation: level,
+        navigation: level,
         type_queries: if queries_of(language).is_empty() {
             SupportLevel::Unsupported
         } else {

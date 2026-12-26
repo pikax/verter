@@ -212,18 +212,47 @@ impl Tree {
     pub(super) fn describe(&self, index: u32) -> Option<RawDeclaration> {
         let node = self.table.node(index)?;
         let end = self.table.end(node);
-        let (range, name) = if self.table.kind(node) == kind::SOURCE_FILE {
-            ((0, end), (0, 0))
+        let (range, name, exact) = if self.table.kind(node) == kind::SOURCE_FILE {
+            ((0, end), (0, 0), false)
         } else {
-            let name = self.name_of(node).unwrap_or(node);
-            (self.range(node), self.range(name))
+            let name = self.name_of(node);
+            let exact = name.is_some_and(|name| self.is_own_name(node, name));
+            (self.range(node), self.range(name.unwrap_or(node)), exact)
         };
         Some(RawDeclaration {
             file: self.file.clone(),
             range,
             name,
+            exact,
             value: Vec::new(),
         })
+    }
+
+    /// Whether `name` is an identifier that names the declaration `node` and
+    /// nothing else.
+    fn is_own_name(&self, node: NodeId, name: NodeId) -> bool {
+        let identifier = matches!(
+            self.table.kind(name),
+            kind::IDENTIFIER | kind::PRIVATE_IDENTIFIER
+        );
+        identifier
+            && match self.table.kind(node) {
+                // `{ title }` names a property as well, `{ ...rest }` and
+                // `[first]` do not.
+                kind::BINDING_ELEMENT => {
+                    self.table.part(node, 0).is_some()
+                        || self.table.part(node, 1).is_some()
+                        || self
+                            .table
+                            .parent(node)
+                            .is_some_and(|parent| self.table.kind(parent) == kind::ARRAY_PATTERN)
+                }
+                kind::IMPORT_SPECIFIER | kind::EXPORT_SPECIFIER => {
+                    self.table.children(node).nth(1).is_some()
+                }
+                kind::SHORTHAND_PROPERTY | kind::EXPORT_ASSIGNMENT => false,
+                _ => true,
+            }
     }
 
     /// The name the declaration `node` declares.

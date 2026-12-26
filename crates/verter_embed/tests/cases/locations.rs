@@ -1,0 +1,288 @@
+//! Which locations are exactly the name they are for, and what an edit of the
+//! name may touch.
+
+use super::support::{is_generated, original, slice, Files};
+use verter_embed::{
+    analyze, edit_targets, virtual_document, ByteRange, ComponentAnalysis, ComponentInput,
+    ComponentTarget, ConstructKind, FileAccess, Location, NoFiles, NotEditable, ReferenceTarget,
+};
+
+const TYPES: &str = "export interface CardProps { size: number }\nexport interface Slots { row(props: {}): void }\n";
+
+const PANEL: &str = r#"<script setup lang="ts" generic="Item">
+import { ref } from 'vue'
+import Card, { helper as help } from './Card.vue'
+import type { CardProps, Slots } from './types'
+const props = defineProps<CardProps & { 'item-id': string; title: string }>()
+const { title } = props
+const emit = defineEmits<{ close: []; 'pick-one': [] }>()
+const model = defineModel<string>('query')
+defineSlots<Slots>()
+const count = ref(0)
+const { a: renamed, ...rest } = { a: 1, b: 2 }
+defineExpose({ count, help })
+</script>
+<template>
+  <Card :count :max="count" max-size="1" title="x" plain :[count]="1" @close="help" @pick-one="help" v-model="count" v-model:open="renamed">
+    <template #head="{ title: head, rest: { deep } }">{{ head }} {{ deep }}</template>
+    <template #[count]>{{ { count }.count }} {{ rest }} {{ title }}</template>
+  </Card>
+  <card />
+  <slot name="foot" />
+</template>
+"#;
+
+fn panel(files: impl FileAccess + 'static) -> ComponentAnalysis {
+    analyze(&ComponentInput::new("src/Panel.vue", PANEL), files).expect("an analysis")
+}
+
+fn files() -> Files {
+    Files::new([("src/types.ts", TYPES)])
+}
+
+/// `what: text`, with a `~` behind it when the text is not exactly the name.
+fn line(what: &str, location: &Location) -> String {
+    let at = location.original().expect("an original place");
+    let text = if at.path == "src/types.ts" {
+        TYPES
+    } else {
+        PANEL
+    };
+    let mark = if at.exact { "" } else { "~" };
+    format!("{what}: {}{mark}", slice(text, at.range))
+}
+
+#[track_caller]
+fn assert_all(actual: &[String], expected: &[&str]) {
+    assert_eq!(actual, expected, "\n{}\n", actual.join("\n"));
+}
+
+#[test]
+fn a_declaration_is_exact_when_it_is_the_name_alone() {
+    let analysis = panel(files());
+    let surface = &analysis.surface;
+    let mut found = Vec::new();
+    let mut add = |what: &str, location: Option<&Location>| {
+        found.push(line(what, location.unwrap_or_else(|| panic!("{what}"))));
+    };
+    for prop in &surface.props {
+        add("prop", prop.declaration.as_ref());
+    }
+    for event in &surface.events {
+        add("event", event.declaration.as_ref());
+    }
+    for slot in &surface.slots {
+        add("slot", slot.declaration.as_ref());
+    }
+    for exposed in &surface.exposed {
+        add("exposed", exposed.declaration.as_ref());
+    }
+    for generic in &surface.generics {
+        add("generic", Some(&generic.declaration));
+    }
+    found.sort();
+    assert_all(
+        &found,
+        &[
+            "event: 'pick-one'~",
+            "event: close",
+            "event: defineModel<string>('query')~",
+            "exposed: count~",
+            "exposed: help~",
+            "generic: Item",
+            "prop: 'item-id'~",
+            "prop: defineModel<string>('query')~",
+            "prop: size",
+            "prop: title",
+            r#"slot: <slot name="foot" />~"#,
+            "slot: row",
+        ],
+    );
+}
+
+#[test]
+fn a_use_is_exact_when_it_is_the_name_alone() {
+    let analysis = panel(files());
+    let mut found = Vec::new();
+    for reference in &analysis.references {
+        found.push(line("name", &reference.location));
+        let declaration = match &reference.target {
+            ReferenceTarget::Script(binding) => binding.declaration.as_ref(),
+            ReferenceTarget::Template(binding) => Some(&binding.declaration),
+            _ => None,
+        };
+        found.extend(declaration.map(|at| line("  of", at)));
+    }
+    for usage in &analysis.usages {
+        found.push(line("tag", &usage.name_location));
+        let closing = usage.closing_name_location.as_ref();
+        found.extend(closing.map(|at| line("closing", at)));
+        if let ComponentTarget::Import { binding, .. } = &usage.target {
+            found.extend(binding.declaration.as_ref().map(|at| line("  of", at)));
+        }
+        let props = usage.props.iter();
+        found.extend(props.map(|prop| line("prop", &prop.name_location)));
+        let events = usage.events.iter();
+        found.extend(events.map(|event| line("event", &event.name_location)));
+        let slots = usage.slots.iter();
+        found.extend(slots.filter_map(|slot| Some(line("slot", slot.name_location.as_ref()?))));
+    }
+    assert_all(
+        &found,
+        &[
+            "name: count~",
+            "  of: count",
+            "name: count",
+            "  of: count",
+            "name: count",
+            "  of: count",
+            "name: help",
+            "  of: help",
+            "name: help",
+            "  of: help",
+            "name: count",
+            "  of: count",
+            "name: renamed",
+            "  of: renamed",
+            "name: head",
+            "  of: head",
+            "name: deep",
+            "  of: deep~",
+            "name: count",
+            "  of: count",
+            "name: count~",
+            "  of: count",
+            "name: rest",
+            "  of: rest",
+            "name: title",
+            "  of: title~",
+            "tag: Card",
+            "closing: Card",
+            "  of: Card",
+            "prop: count~",
+            "prop: max",
+            "prop: max-size~",
+            "prop: title",
+            "prop: plain",
+            "prop: [count]~",
+            "prop: v-model~",
+            "prop: open~",
+            "event: close",
+            "event: pick-one~",
+            "event: v-model~",
+            "event: open~",
+            "slot: head",
+            "slot: [count]~",
+            "tag: card~",
+            "  of: Card",
+        ],
+    );
+}
+
+#[test]
+fn svelte_uses_are_exact_when_they_are_the_name_alone() {
+    let source = r#"<script lang="ts">
+  import Card from './Card.svelte'
+  let { size, title: label = '' }: { size: number; title?: string } = $props()
+  let open = $state(false)
+</script>
+<Card {size} title={label} bind:open bind:shown={open} on:close={size} plain>
+  {#snippet head(row)}{row}{/snippet}
+  <b slot="foot">x</b>
+</Card>
+"#;
+    let input = ComponentInput::new("src/Panel.svelte", source);
+    let analysis = analyze(&input, NoFiles).expect("an analysis");
+    let mut found = Vec::new();
+    let mut add = |what: &str, location: &Location| {
+        let at = location.original().expect("an original place");
+        let mark = if at.exact { "" } else { "~" };
+        found.push(format!("{what} {}{mark}", slice(source, at.range)));
+    };
+    for prop in &analysis.surface.props {
+        add("declared", prop.declaration.as_ref().expect("a place"));
+    }
+    let card = &analysis.usages[0];
+    add("tag", &card.name_location);
+    add("closing", card.closing_name_location.as_ref().expect("one"));
+    for prop in &card.props {
+        add("prop", &prop.name_location);
+    }
+    for event in &card.events {
+        add("event", &event.name_location);
+    }
+    for slot in &card.slots {
+        if let Some(name) = &slot.name_location {
+            add("slot", name);
+        }
+    }
+    assert_all(
+        &found,
+        &[
+            "declared size",
+            "declared title",
+            "tag Card",
+            "closing Card",
+            "prop size~",
+            "prop title",
+            "prop open~",
+            "prop shown",
+            "prop plain",
+            "event close",
+            "slot head~",
+            "slot foot",
+        ],
+    );
+}
+
+#[test]
+fn what_is_generated_or_not_exact_is_no_edit_target() {
+    let analysis = panel(files());
+    let input = ComponentInput::new("src/Panel.vue", PANEL);
+    let document = virtual_document(&input).expect("a document");
+
+    // The name TypeScript finds a component's props by is written nowhere.
+    let name = "__VerterPublicProps";
+    let start = document.text.find(&format!("type {name}")).expect(name) + "type ".len();
+    let props = document.to_original(ByteRange::new(start, start + name.len()));
+    assert!(is_generated(props.clone()));
+    let generated = props.expect("generated");
+    assert_eq!(generated.original(), None);
+    let Location::Generated(at) = &generated else {
+        panic!("{generated:?}");
+    };
+    assert_eq!(at.document, document.file_name);
+    assert_eq!(at.component, "src/Panel.vue");
+    assert!(at
+        .construct
+        .is_some_and(|kind| kind != ConstructKind::TemplateRef));
+
+    let uses: Vec<Location> = analysis
+        .references
+        .iter()
+        .filter(|reference| reference.name == "count")
+        .map(|reference| reference.location.clone())
+        .collect();
+    let locations = uses.iter().chain([&generated]).chain(&uses);
+    let sorted = edit_targets(locations);
+    let exact: Vec<_> = uses
+        .iter()
+        .map(|location| original(Some(location.clone())))
+        .filter(|location| location.exact)
+        .collect();
+    assert!(exact.len() > 1 && exact.len() < uses.len());
+    let targets = sorted.targets.iter();
+    assert!(targets.map(|target| (&target.path, target.range)).eq(exact
+        .iter()
+        .map(|location| (&location.path, location.range))));
+    let refused: Vec<_> = sorted
+        .refused
+        .iter()
+        .map(|refused| match (&refused.location, refused.reason) {
+            (Location::Original(at), NotEditable::Inexact) => slice(PANEL, at.range),
+            (Location::Generated(_), NotEditable::Generated) => "generated",
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(refused, ["count", "count", "generated"]);
+}

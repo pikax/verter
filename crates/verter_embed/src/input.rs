@@ -142,6 +142,8 @@ pub enum AnalyzeError {
         configuration: Option<String>,
         expected: Option<String>,
     },
+    /// No character of the component starts at `offset`.
+    InvalidOffset { offset: usize },
     /// Verter could not process the component. This is a defect in Verter.
     Internal { message: String },
 }
@@ -172,6 +174,9 @@ impl fmt::Display for AnalyzeError {
                     named(configuration),
                     named(expected)
                 )
+            }
+            Self::InvalidOffset { offset } => {
+                write!(f, "no character of the component starts at byte {offset}")
             }
             Self::Internal { message } => {
                 write!(f, "the component could not be processed: {message}")

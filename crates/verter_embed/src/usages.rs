@@ -10,9 +10,9 @@ use verter_session_query::analysis::template::{
 };
 use verter_span::Span;
 
+use crate::location::Location;
 use crate::model::{
-    BindingKind, ByteRange, ComponentTarget, ComponentUsage, FilledSlot, UsedDirective, UsedEvent,
-    UsedProp,
+    BindingKind, ComponentTarget, ComponentUsage, FilledSlot, UsedDirective, UsedEvent, UsedProp,
 };
 use crate::references::{spellings, template_binding, Scope};
 use crate::session::{byte_range, Session};
@@ -51,16 +51,24 @@ fn of_svelte(
     scope: &Scope,
 ) -> ComponentUsage {
     let target = match (markup.declaration_of(usage), usage.kind) {
-        (Some(declaration), _) => ComponentTarget::Template(template_binding(&declaration)),
+        (Some(declaration), _) => {
+            // `<item.Icon>` reads a member of `item`.
+            let name = usage.name.split('.').next().unwrap_or_default();
+            ComponentTarget::Template(template_binding(session, name, &declaration))
+        }
         (None, SvelteUsageKind::Dynamic) => ComponentTarget::Dynamic,
         (None, SvelteUsageKind::SelfReference) => ComponentTarget::SelfReference,
         (None, SvelteUsageKind::Component) => {
             bound_target(session, facts, scope, &usage.name).unwrap_or(ComponentTarget::Unresolved)
         }
     };
+    let exact = is_exact_tag(scope, &target, &usage.name);
     ComponentUsage {
         name: usage.name.clone(),
-        name_range: byte_range(usage.name_span),
+        name_location: session.written(usage.name_span, exact),
+        closing_name_location: usage
+            .closing_name_span
+            .map(|span| session.written(span, exact)),
         range: byte_range(usage.span),
         target,
         props: usage
@@ -68,7 +76,11 @@ fn of_svelte(
             .iter()
             .map(|prop| UsedProp {
                 name: Some(prop.name.clone()),
-                name_range: byte_range(prop.name_span),
+                // `bind:open` is the prop and the variable bound to it.
+                name_location: match (prop.bound, prop.value_span) {
+                    (true, None) => session.written(prop.name_span, false),
+                    (_, value) => svelte_name(session, &prop.name, prop.name_span, value),
+                },
                 range: byte_range(prop.span),
                 value_range: prop.value_span.map(byte_range),
                 bound: prop.bound,
@@ -79,7 +91,11 @@ fn of_svelte(
             .iter()
             .map(|event| UsedEvent {
                 name: Some(event.name.clone()),
-                name_range: byte_range(event.name_span),
+                // `on:close` passes the event on as one of this component.
+                name_location: match event.handler_span {
+                    None => session.written(event.name_span, false),
+                    handler => svelte_name(session, &event.name, event.name_span, handler),
+                },
                 range: byte_range(event.span),
                 handler_range: event.handler_span.map(byte_range),
                 modifiers: event.modifiers.clone(),
@@ -90,6 +106,10 @@ fn of_svelte(
             .iter()
             .map(|content| FilledSlot {
                 name: Some(content.name.clone()),
+                name_location: content.name_span.map(|span| {
+                    let exact = !content.shorthand && session.is_written(span, &content.name);
+                    session.written(span, exact)
+                }),
                 range: byte_range(content.span),
                 content_range: byte_range(content.content_span),
             })
@@ -120,18 +140,27 @@ fn of_vue(
         .enumerate()
         .filter(|(_, element)| element.component_usage_index.is_some())
         .map(|(index, element)| {
-            let name_start = element.span.start as usize + 1;
+            let target = target(session, facts, scope, &element.tag);
+            let exact = is_exact_tag(scope, &target, &element.tag);
+            let tag_at = |start: u32| Span::new(start, start + element.tag.len() as u32);
+            // After the `</` of the closing tag.
+            let closing = Some(tag_at(element.content_end + 2)).filter(|span| {
+                !element.is_self_closing
+                    && span.end < element.span.end
+                    && session.is_written(*span, &element.tag)
+            });
             let mut usage = ComponentUsage {
                 name: element.tag.clone(),
-                name_range: ByteRange::new(name_start, name_start + element.tag.len()),
+                name_location: session.written(tag_at(element.span.start + 1), exact),
+                closing_name_location: closing.map(|span| session.written(span, exact)),
                 range: byte_range(element.span),
-                target: target(session, facts, scope, &element.tag),
+                target,
                 props: Vec::new(),
                 events: Vec::new(),
                 slots: filled_slots(session, template, index),
                 directives: Vec::new(),
             };
-            pass_in(&mut usage, element);
+            pass_in(session, &mut usage, element);
             usage
         })
         .collect()
@@ -163,7 +192,7 @@ fn target(
     }) {
         return ComponentTarget::Registered {
             name: registered.name.clone(),
-            declaration: session.own_location(registered.span),
+            declaration: session.own_location(registered.span, &registered.name),
             path: registered
                 .import_source
                 .as_deref()
@@ -192,11 +221,15 @@ fn resolved_path(
     session.paths.external(id).map(str::to_owned)
 }
 
-fn pass_in(usage: &mut ComponentUsage, element: &TemplateElement) {
+fn pass_in(session: &Session, usage: &mut ComponentUsage, element: &TemplateElement) {
     for attribute in &element.attributes {
         usage.props.push(UsedProp {
             name: Some(attribute.name.clone()),
-            name_range: byte_range(Span::new(attribute.span.start, attribute.name_end)),
+            name_location: vue_name(
+                session,
+                Some(&attribute.name),
+                Span::new(attribute.span.start, attribute.name_end),
+            ),
             range: byte_range(attribute.span),
             value_range: attribute.value_span.map(byte_range),
             bound: attribute.is_dynamic,
@@ -207,23 +240,33 @@ fn pass_in(usage: &mut ComponentUsage, element: &TemplateElement) {
         let value_range = directive.expression_span.map(byte_range);
         match (directive.name.as_str(), directive.arg_span) {
             ("slot", _) => {}
-            ("bind" | ".", Some(argument)) => usage.props.push(UsedProp {
-                name: static_argument(directive),
-                name_range: byte_range(argument),
-                range,
-                value_range,
-                bound: true,
-            }),
-            ("on", Some(argument)) => usage.events.push(UsedEvent {
-                name: static_argument(directive),
-                name_range: byte_range(argument),
-                range,
-                handler_range: value_range,
-                modifiers: directive.modifiers.clone(),
-            }),
+            ("bind" | ".", Some(argument)) => {
+                let name = static_argument(directive);
+                usage.props.push(UsedProp {
+                    name_location: match value_range {
+                        Some(_) => vue_name(session, name.as_deref(), argument),
+                        // `:count` is the prop and its value.
+                        None => session.written(argument, false),
+                    },
+                    name,
+                    range,
+                    value_range,
+                    bound: true,
+                });
+            }
+            ("on", Some(argument)) => {
+                let name = static_argument(directive);
+                usage.events.push(UsedEvent {
+                    name_location: vue_name(session, name.as_deref(), argument),
+                    name,
+                    range,
+                    handler_range: value_range,
+                    modifiers: directive.modifiers.clone(),
+                });
+            }
             (name, _) => {
                 if name == "model" {
-                    pass_in_model(usage, directive);
+                    pass_in_model(session, usage, directive);
                 }
                 usage.directives.push(UsedDirective {
                     name: name.to_owned(),
@@ -239,7 +282,7 @@ fn pass_in(usage: &mut ComponentUsage, element: &TemplateElement) {
 
 /// `v-model` passes a prop and listens for its update, and passes what modifiers
 /// it has in a second prop. One without an expression passes nothing, as in Vue.
-fn pass_in_model(usage: &mut ComponentUsage, directive: &TemplateDirective) {
+fn pass_in_model(session: &Session, usage: &mut ComponentUsage, directive: &TemplateDirective) {
     let written = directive.expression.as_deref().unwrap_or_default();
     let Some(value) = directive
         .expression_span
@@ -262,13 +305,14 @@ fn pass_in_model(usage: &mut ComponentUsage, directive: &TemplateDirective) {
             Span::new(directive.span.start, directive.name_end),
         ),
     };
-    let name_range = byte_range(name_span);
+    // It is the name of the prop and of its event.
+    let name_location = session.written(name_span, false);
     let range = byte_range(directive.span);
     let modifiers = directive.modifier_spans.first();
     if let Some((first, last)) = modifiers.zip(directive.modifier_spans.last()) {
         usage.props.push(UsedProp {
             name: name.as_deref().map(model_modifiers_prop_name),
-            name_range: byte_range(Span::new(first.start, last.end)),
+            name_location: session.written(Span::new(first.start, last.end), false),
             range,
             value_range: None,
             bound: true,
@@ -276,18 +320,46 @@ fn pass_in_model(usage: &mut ComponentUsage, directive: &TemplateDirective) {
     }
     usage.props.push(UsedProp {
         name,
-        name_range,
+        name_location: name_location.clone(),
         range,
         value_range: Some(byte_range(value)),
         bound: true,
     });
     usage.events.push(UsedEvent {
         name: event,
-        name_range,
+        name_location,
         range,
         handler_range: None,
         modifiers: Vec::new(),
     });
+}
+
+/// Where a prop or event of a Vue component is named. One in kebab-case may
+/// stand for a name in camelCase.
+fn vue_name(session: &Session, name: Option<&str>, span: Span) -> Location {
+    let exact = name.is_some_and(|name| session.is_written(span, name) && camelize(name) == name);
+    session.written(span, exact)
+}
+
+/// Where a prop or event of a Svelte component is named. `{count}` and
+/// `bind:value` name its value as well.
+fn svelte_name(session: &Session, name: &str, span: Span, value: Option<Span>) -> Location {
+    let alone = value.is_none_or(|value| value.end <= span.start || span.end <= value.start);
+    session.written(span, alone && session.is_written(span, name))
+}
+
+/// Whether `tag` is spelled as the name of its target.
+fn is_exact_tag(scope: &Scope, target: &ComponentTarget, tag: &str) -> bool {
+    match target {
+        ComponentTarget::Import { binding, .. } | ComponentTarget::Script(binding) => {
+            binding.name == tag
+        }
+        ComponentTarget::Registered { name, .. } => name == tag,
+        // `<item.Icon>` reads a member.
+        ComponentTarget::Template(_) => !tag.contains('.'),
+        ComponentTarget::SelfReference => scope.spells_own_name(tag),
+        ComponentTarget::Builtin | ComponentTarget::Dynamic | ComponentTarget::Unresolved => true,
+    }
 }
 
 /// The argument, unless an expression computes it.
@@ -305,7 +377,7 @@ fn filled_slots(
 ) -> Vec<FilledSlot> {
     let element = &template.elements[index];
     if let Some(directive) = slot_directive(element) {
-        return vec![filled_by(directive, element)];
+        return vec![filled_by(session, directive, element)];
     }
     let mut slots = Vec::new();
     let mut loose: Option<Span> = None;
@@ -319,7 +391,7 @@ fn filled_slots(
             continue;
         }
         match slot_directive(child).filter(|_| child.tag == "template") {
-            Some(directive) => slots.push(filled_by(directive, child)),
+            Some(directive) => slots.push(filled_by(session, directive, child)),
             None => add_loose(child.span),
         }
     }
@@ -339,6 +411,7 @@ fn filled_slots(
     if let Some(content) = loose {
         slots.push(FilledSlot {
             name: Some("default".to_owned()),
+            name_location: None,
             range: byte_range(content),
             content_range: byte_range(content),
         });
@@ -353,12 +426,25 @@ fn slot_directive(element: &TemplateElement) -> Option<&TemplateDirective> {
         .find(|directive| directive.name == "slot")
 }
 
-fn filled_by(directive: &TemplateDirective, element: &TemplateElement) -> FilledSlot {
+fn filled_by(
+    session: &Session,
+    directive: &TemplateDirective,
+    element: &TemplateElement,
+) -> FilledSlot {
+    let name = match directive.argument.as_deref() {
+        None | Some("") => Some("default".to_owned()),
+        Some(_) => static_argument(directive),
+    };
+    let written = directive.arg_span.filter(|span| !span.is_empty());
     FilledSlot {
-        name: match directive.argument.as_deref() {
-            None | Some("") => Some("default".to_owned()),
-            Some(_) => static_argument(directive),
-        },
+        name_location: written.map(|span| {
+            let name = name.as_deref();
+            session.written(
+                span,
+                name.is_some_and(|name| session.is_written(span, name)),
+            )
+        }),
+        name,
         range: byte_range(directive.span),
         content_range: byte_range(Span::new(element.tag_span_end, element.content_end)),
     }

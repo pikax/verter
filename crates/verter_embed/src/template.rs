@@ -41,6 +41,20 @@ impl Template {
         }
     }
 
+    /// The names that stand for two things at once, such as the `count` of
+    /// `:count`.
+    pub(crate) fn shorthand_names(&self) -> impl Iterator<Item = Span> + '_ {
+        self.references().iter().flat_map(|reference| {
+            let declaration = reference.declaration.as_ref();
+            [
+                reference.shorthand.then_some(reference.span),
+                declaration.and_then(|name| name.shorthand.then_some(name.span)),
+            ]
+            .into_iter()
+            .flatten()
+        })
+    }
+
     pub(crate) fn outlets(&self) -> Vec<Outlet<'_>> {
         match self {
             Self::Vue(template) => template

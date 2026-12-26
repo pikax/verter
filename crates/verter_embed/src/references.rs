@@ -12,11 +12,12 @@ use verter_session_query::analysis::template::{
 };
 use verter_session_query::analysis::types::{AnalyzedBindingKind, LocalDeclarationKind};
 
+use crate::location::Location;
 use crate::model::{
-    Access, BindingKind, Block, BlockKind, ComponentSurface, Location, ReferenceTarget,
-    ScriptBinding, TemplateBinding, TemplateBindingKind, TemplateReference,
+    Access, BindingKind, Block, BlockKind, ComponentSurface, ReferenceTarget, ScriptBinding,
+    TemplateBinding, TemplateBindingKind, TemplateReference,
 };
-use crate::session::{byte_range, Session};
+use crate::session::Session;
 use crate::surface::{file_name, svelte_syntax};
 use crate::template::Template;
 
@@ -26,7 +27,7 @@ pub(crate) struct Scope {
     types: HashMap<String, ScriptBinding>,
     /// The names among `values` a tag can refer to.
     setup: HashSet<String>,
-    /// The names, in PascalCase, a tag may call this component by.
+    /// The names a tag may call this component by.
     own_names: Vec<String>,
     svelte: bool,
 }
@@ -51,7 +52,7 @@ impl Scope {
                 .iter()
                 .map(|name| name.name.as_str())
                 .chain(file_name(session))
-                .map(to_pascal_case)
+                .map(str::to_owned)
                 .collect(),
         };
         // Without `<script setup>` a script's own bindings stay in its module
@@ -69,7 +70,8 @@ impl Scope {
                 (BindingKind::Data, &options.data_fields),
             ] {
                 for field in fields {
-                    scope.add_value(&field.name, kind, Some(session.own_location(field.span)));
+                    let declaration = session.own_location(field.span, &field.name);
+                    scope.add_value(&field.name, kind, Some(declaration));
                 }
             }
         }
@@ -83,7 +85,8 @@ impl Scope {
                 (BindingKind::Inject, &options.inject_keys),
             ] {
                 for field in fields {
-                    scope.add_value(&field.name, kind, Some(session.own_location(field.span)));
+                    let declaration = session.own_location(field.span, &field.name);
+                    scope.add_value(&field.name, kind, Some(declaration));
                 }
             }
         }
@@ -115,7 +118,7 @@ impl Scope {
             .iter()
             .flat_map(|syntax| syntax.implicit_declarations.iter())
         {
-            let declaration = session.own_location(name.name_span);
+            let declaration = session.own_location(name.name_span, &name.name);
             scope.add_value(&name.name, BindingKind::Let, Some(declaration));
         }
         for parameter in &surface.generics {
@@ -126,12 +129,12 @@ impl Scope {
 
     fn add_module(&mut self, session: &Session, facts: &FileAnalysisSnapshot) {
         for binding in &facts.bindings {
-            let declaration = session.own_location(binding.span);
+            let declaration = session.own_location(binding.span, &binding.name);
             self.add_value(&binding.name, binding_kind(binding.kind), Some(declaration));
         }
         for import in &facts.imports {
             for binding in &import.bindings {
-                let declaration = Some(session.own_location(binding.span));
+                let declaration = Some(session.own_location(binding.span, &binding.name));
                 if import.is_type_only || binding.is_type_only {
                     self.add(false, &binding.name, BindingKind::Import, declaration);
                 } else {
@@ -141,12 +144,12 @@ impl Scope {
         }
         let script = session.host.scheduler_script_analysis(&session.paths.file);
         for binding in script.iter().flat_map(|script| &script.exported_bindings) {
-            let declaration = session.own_location(binding.span);
+            let declaration = session.own_location(binding.span, &binding.name);
             self.add_value(&binding.name, binding_kind(binding.kind), Some(declaration));
         }
         // What is neither a runtime binding nor an import: types and enums.
         for entry in script.iter().flat_map(|script| &script.declaration_entries) {
-            let declaration = Some(session.own_location(entry.name_span));
+            let declaration = Some(session.own_location(entry.name_span, &entry.name));
             match entry.kind {
                 LocalDeclarationKind::Type => self.add_type(&entry.name, declaration),
                 // A class is already among the bindings.
@@ -181,9 +184,17 @@ impl Scope {
         self.add(false, name, BindingKind::Type, declaration);
     }
 
-    fn target(&self, reference: &TemplateIdentifierReference) -> ReferenceTarget {
+    pub(crate) fn target(
+        &self,
+        session: &Session,
+        reference: &TemplateIdentifierReference,
+    ) -> ReferenceTarget {
         if let Some(declaration) = &reference.declaration {
-            return ReferenceTarget::Template(template_binding(declaration));
+            return ReferenceTarget::Template(template_binding(
+                session,
+                &reference.name,
+                declaration,
+            ));
         }
         let name = reference.name.as_str();
         let value = self.values.get(name).or_else(|| {
@@ -204,9 +215,22 @@ impl Scope {
         }
     }
 
+    /// The script's value `name`.
+    pub(crate) fn value(&self, name: &str) -> Option<&ScriptBinding> {
+        self.values.get(name)
+    }
+
     /// Whether `tag` names this component itself.
     pub(crate) fn is_own_name(&self, tag: &str) -> bool {
-        self.own_names.contains(&to_pascal_case(tag))
+        let tag = to_pascal_case(tag);
+        self.own_names
+            .iter()
+            .any(|name| to_pascal_case(name) == tag)
+    }
+
+    /// Whether `tag` is this component's name, letter by letter.
+    pub(crate) fn spells_own_name(&self, tag: &str) -> bool {
+        self.own_names.iter().any(|name| name == tag)
     }
 
     /// The script binding a component tag names. A tag may spell the
@@ -328,8 +352,12 @@ const BROWSER_GLOBALS: &[&str] = &[
     "window",
 ];
 
-/// A name the template declares, as callers see it.
-pub(crate) fn template_binding(declaration: &TemplateIdentifierDeclaration) -> TemplateBinding {
+/// What the template declares as `name`, as callers see it.
+pub(crate) fn template_binding(
+    session: &Session,
+    name: &str,
+    declaration: &TemplateIdentifierDeclaration,
+) -> TemplateBinding {
     TemplateBinding {
         kind: match declaration.kind {
             TemplateDeclarationKind::ForAlias => TemplateBindingKind::ForAlias,
@@ -337,24 +365,40 @@ pub(crate) fn template_binding(declaration: &TemplateIdentifierDeclaration) -> T
             TemplateDeclarationKind::Markup => TemplateBindingKind::Markup,
             TemplateDeclarationKind::ExpressionLocal => TemplateBindingKind::Local,
         },
-        declaration: byte_range(declaration.span),
+        declaration: session.written(
+            declaration.span,
+            !declaration.shorthand && session.is_written(declaration.span, name),
+        ),
     }
 }
 
-pub(crate) fn references(template: &Template, scope: &Scope) -> Vec<TemplateReference> {
+pub(crate) fn references(
+    session: &Session,
+    template: &Template,
+    scope: &Scope,
+) -> Vec<TemplateReference> {
     template
         .references()
         .iter()
-        .map(|reference| TemplateReference {
-            name: reference.name.clone(),
-            range: byte_range(reference.span),
-            access: match reference.access {
-                TemplateIdentifierAccess::Read => Access::Read,
-                TemplateIdentifierAccess::Write => Access::Write,
-                TemplateIdentifierAccess::Call => Access::Call,
-                TemplateIdentifierAccess::Type => Access::Type,
-            },
-            target: scope.target(reference),
+        .map(|reference| {
+            let target = scope.target(session, reference);
+            // `$count` reads the store `count`.
+            let referred = match &target {
+                ReferenceTarget::Script(binding) => &binding.name,
+                _ => &reference.name,
+            };
+            let exact = !reference.shorthand && session.is_written(reference.span, referred);
+            TemplateReference {
+                name: reference.name.clone(),
+                location: session.written(reference.span, exact),
+                access: match reference.access {
+                    TemplateIdentifierAccess::Read => Access::Read,
+                    TemplateIdentifierAccess::Write => Access::Write,
+                    TemplateIdentifierAccess::Call => Access::Call,
+                    TemplateIdentifierAccess::Type => Access::Type,
+                },
+                target,
+            }
         })
         .collect()
 }

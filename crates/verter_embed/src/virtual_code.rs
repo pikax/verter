@@ -1,22 +1,26 @@
 //! The module TypeScript checks in a component's place, and the way back from
 //! it to what the component's author wrote.
 
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, OnceLock};
 
 use verter_compiler::code_transform::{MappingSpan, ProjectedClass};
 use verter_compiler::framework_common::vue_projection_backend::{
     self as backend, AuthoredRole, AuthoredRoles, CheckingDialect, Constructs, Restatements,
     PUBLIC_COMPONENT,
 };
-use verter_session::content_mapper::{CarrierAnswer, ContentMapper};
+use verter_session::content_mapper::{CarrierAnswer, ContentMapper, Refusal};
 use verter_session::sfc_projection_mapper::{
     ContentMapperProjectionAdapter, MapperDiagnostic, StandaloneTransform,
 };
 use verter_session::svelte_projection_mapper::{SvelteProjectionSeverity, SvelteProjector};
 
-use crate::input::{AnalyzeError, ComponentInput};
+use crate::input::{AnalyzeError, ComponentInput, NoFiles};
+use crate::location::{GeneratedLocation, Location};
 use crate::model::{ByteRange, Diagnostic, Severity};
 use crate::paths::ProjectPaths;
+use crate::session::{self, Session};
+use crate::template::Template;
 
 /// Generate the module that stands for one component in a TypeScript program.
 ///
@@ -81,7 +85,21 @@ pub struct VirtualDocument {
     roles: AuthoredRoles,
     restatements: Restatements,
     constructs: Constructs,
+    shorthands: Shorthands,
 }
+
+/// The names of a component that stand for two things at once, found when they
+/// are first asked for. They follow from the document's other fields.
+#[derive(Debug, Clone, Default)]
+struct Shorthands(Arc<OnceLock<HashSet<ByteRange>>>);
+
+impl PartialEq for Shorthands {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Shorthands {}
 
 /// The language a virtual document is written in, as TypeScript's
 /// `ScriptKind` names it.
@@ -211,22 +229,92 @@ pub struct MappedRange {
 }
 
 impl VirtualDocument {
-    /// The original range a range of the generated text stands for.
+    /// The original place a range of the generated text stands for.
     ///
     /// Synthetic text inside the range is passed over: the answer runs from
     /// the first original character to the last. Part of a segment that is not
     /// [`exact`](Original::exact) stands for all of it. An empty range is the
     /// position before the character at its offset.
     ///
-    /// `None` when nothing in the range was written by the author, when its
-    /// parts come from separate places, or when it is not a range of the text.
-    /// The nearest original text is never answered in its place.
-    pub fn to_original(&self, generated: ByteRange) -> Option<MappedRange> {
-        let map = self.map.as_ref()?;
-        let asked = mapping_span(generated)?;
+    /// The place is [`Location::Generated`] when nobody wrote anything in the
+    /// range: the nearest original text is never answered in its place. `None`
+    /// when the parts of the range come from separate places, or when it is not
+    /// a range of the text.
+    pub fn to_original(&self, generated: ByteRange) -> Option<Location> {
+        self.located(generated, self.source_of(generated))
+    }
+
+    /// Where a declaration TypeScript finds in the generated text is written.
+    ///
+    /// The part of the document that declares the component for its importers
+    /// repeats the arguments of `defineProps` and the like. That part is
+    /// synthetic, so [`to_original`](Self::to_original) finds no original text
+    /// in it: an error there is not one the author made. A declaration there is
+    /// the author's, and this answers where it was written. Everywhere else the
+    /// two answer alike.
+    pub fn to_declaration(&self, generated: ByteRange) -> Option<Location> {
+        self.located(generated, self.declaration_source_of(generated))
+    }
+
+    fn located(
+        &self,
+        generated: ByteRange,
+        source: Result<MappedRange, Refusal>,
+    ) -> Option<Location> {
+        match source {
+            Ok(found) => {
+                let exact = found.exact && !self.stands_for_two(found.range);
+                Some(Location::at(&self.path, found.range, exact))
+            }
+            Err(Refusal::NoCarrierPreimage) => {
+                self.text.get(generated.start..generated.end)?;
+                Some(self.generated(generated))
+            }
+            Err(_) => None,
+        }
+    }
+
+    /// The place of `generated`, which nobody wrote.
+    pub(crate) fn generated(&self, generated: ByteRange) -> Location {
+        let construct = match mapping_span(generated).map(|asked| self.constructs.of(asked)) {
+            Some(backend::StandsFor::Construct(construct)) => Some(construct_kind(construct.kind)),
+            _ => None,
+        };
+        Location::Generated(GeneratedLocation {
+            document: self.file_name.clone(),
+            component: self.path.clone(),
+            construct,
+        })
+    }
+
+    /// Whether the author wrote a name at `original` for two things at once.
+    fn stands_for_two(&self, original: ByteRange) -> bool {
+        let names = self.shorthands.0.get_or_init(|| {
+            let input = ComponentInput::new(&self.path, self.source.as_bytes());
+            let Ok(session) = Session::open(&input, Arc::new(NoFiles)) else {
+                return HashSet::new();
+            };
+            let script = session.host.scheduler_script_analysis(&session.paths.file);
+            let script = script.iter().flat_map(|script| &script.shorthand_names);
+            let template = Template::read(&session);
+            let template = template.iter().flat_map(Template::shorthand_names);
+            script
+                .copied()
+                .chain(template)
+                .map(session::byte_range)
+                .collect()
+        });
+        names.contains(&original)
+    }
+
+    /// The original range `generated` stands for, which is exact when both hold
+    /// the same text.
+    pub(crate) fn source_of(&self, generated: ByteRange) -> Result<MappedRange, Refusal> {
+        let map = self.map.as_ref().ok_or(Refusal::NoCarrierPreimage)?;
+        let asked = mapping_span(generated).ok_or(Refusal::OutOfRange)?;
         let answer = match map.to_authored(asked) {
             CarrierAnswer::Refused(_) if !generated.is_empty() => {
-                map.to_authored(self.whole_segments(asked)?)
+                map.to_authored(self.whole_segments(asked).unwrap_or(asked))
             }
             answer => answer,
         };
@@ -236,25 +324,22 @@ impl VirtualDocument {
                 byte_range(MappingSpan { start: at, end: at })
             }
             CarrierAnswer::Point(at) => written_from(&self.roles, at),
-            CarrierAnswer::Refused(_) => return None,
+            CarrierAnswer::Refused(refusal) => return Err(refusal),
         };
-        Some(self.mapped(range, generated, range))
+        Ok(self.mapped(range, generated, range))
     }
 
-    /// Where a declaration TypeScript finds in the generated text is written.
-    ///
-    /// The part of the document that declares the component for its importers
-    /// repeats the arguments of `defineProps` and the like. That part is
-    /// synthetic, so [`to_original`](Self::to_original) answers `None` in it:
-    /// an error there is not one the author made. A declaration there is the
-    /// author's, and this answers where it was written. Everywhere else the
-    /// two answer alike.
-    pub fn to_declaration(&self, generated: ByteRange) -> Option<MappedRange> {
-        self.to_original(generated).or_else(|| {
-            let asked = mapping_span(generated)?;
-            let written = self.restatements.authored(asked)?;
-            let range = byte_range(written);
-            Some(self.mapped(range, generated, range))
+    /// The same for a declaration, which generated code may repeat.
+    pub(crate) fn declaration_source_of(
+        &self,
+        generated: ByteRange,
+    ) -> Result<MappedRange, Refusal> {
+        self.source_of(generated).or_else(|refusal| {
+            let repeated = mapping_span(generated)
+                .and_then(|asked| self.restatements.authored(asked))
+                .ok_or(refusal)?;
+            let range = byte_range(repeated);
+            Ok(self.mapped(range, generated, range))
         })
     }
 
@@ -271,7 +356,7 @@ impl VirtualDocument {
     /// range of the text.
     pub fn stands_for(&self, generated: ByteRange) -> Option<StandsFor> {
         self.text.get(generated.start..generated.end)?;
-        if self.to_original(generated).is_some() {
+        if self.source_of(generated).is_ok() {
             return None;
         }
         let asked = mapping_span(generated)?;
@@ -478,6 +563,7 @@ impl Generator {
             constructs: constructs.unwrap_or_default(),
             map: result.plane,
             roles,
+            shorthands: Shorthands::default(),
         }
     }
 
@@ -520,6 +606,7 @@ impl Generator {
             constructs: made.constructs,
             map: made.plane,
             roles: made.roles,
+            shorthands: Shorthands::default(),
         }
     }
 }

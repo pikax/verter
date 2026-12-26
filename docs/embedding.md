@@ -3,9 +3,11 @@
 `verter_embed` is Verter as a Rust library. Give it the bytes of a component and
 it returns the component's blocks, its public surface, what every identifier in
 its template refers to, and the components it uses, each with the range it was
-written at. It can also generate the TypeScript module that stands for a
-component in type analysis, with a mapping between the two. With a TypeScript
-compiler you name, it answers what TypeScript resolves at a position.
+written at. It compiles a component to the module and styles a build puts in its
+place, and leads from a position in a template to what is named there. It can also
+generate the TypeScript module that stands for a component in type analysis, with
+a mapping between the two. With a TypeScript compiler you name, it answers what
+TypeScript resolves at a position.
 
 It does not need the language server or a project on disk. Only the type host,
 which runs that compiler, starts a process.
@@ -50,7 +52,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     for reference in &analysis.references {
         if reference.target == ReferenceTarget::Unresolved {
-            println!("{} is not defined", reference.range.slice(&source));
+            if let Some(at) = reference.location.original() {
+                println!("{} is not defined", at.range.slice(&source));
+            }
         }
     }
     Ok(())
@@ -63,6 +67,9 @@ is a complete program that prints the analysis of a component:
 ```sh
 cargo run --manifest-path examples/embedding/Cargo.toml
 ```
+
+Its `tests/contract.rs` uses every call described here from outside Verter's own
+code, and runs on Linux, Windows and macOS for each change to the library.
 
 ## Files
 
@@ -99,13 +106,51 @@ is then missing, and `surface.complete` is `false` if that affects the surface.
 
 Every range is half-open and holds zero-based **UTF-8 byte offsets** into the
 bytes you passed. `&source[range.start..range.end]` is the text it names,
-whatever the line endings, multibyte characters or byte order mark. A
-`Location` adds the path of the file, because a prop may be declared in another
-file.
+whatever the line endings, multibyte characters or byte order mark.
 
 - The range of a name covers the name as written, with its quotes if it has any.
 - A diagnostic's range can be empty, at the point where something is missing. A
   diagnostic with no known position covers the whole component.
+
+## Locations
+
+Where a result may lead to another file, or to code that nobody wrote, it has a
+`Location`:
+
+| `Location`  | Contents                                                                                                                   |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `Original`  | `path`, `range` and `exact`: a place in a file as its author wrote it                                                      |
+| `Generated` | `document`, `component` and `construct`: which generated text it is in, and what that was generated for. There is no range |
+
+A generated location cannot be taken for a source range: the type has none to
+read. `location.original()` answers the original place, or `None`.
+
+`exact` says that the range holds the name alone, so that replacing it changes
+that name and nothing else. It is `false` where
+
+- the name is spelled in another way, such as `item-id` for the prop `itemId`;
+- one written name stands for two things, such as `:count`, which names the prop
+  and the variable passed to it, or `{ title }` in a pattern;
+- the range is that of a larger construct, such as a `defineModel` call that
+  names no model, or a component, which is its whole file.
+
+To change a name everywhere, pass the locations to `edit_targets`:
+
+```rust
+use verter_embed::edit_targets;
+
+let sorted = edit_targets(&locations);
+for edit in &sorted.targets {
+    println!("replace {} {}..{}", edit.path, edit.range.start, edit.range.end);
+}
+for refused in &sorted.refused {
+    println!("left alone, {:?}: {:?}", refused.reason, refused.location);
+}
+```
+
+`targets` has only exact original ranges, each once. `refused` has the others with
+the reason, `Generated` or `Inexact`. An inexact one may still need an edit, and
+what is right there depends on the change: `:count` becomes `:count="total"`.
 
 ## What is reported
 
@@ -128,6 +173,111 @@ leaves the prop and the event without a name.
 `[String, Number]`. A function a Svelte component exports is written as the type
 `(id: number) => void`. Nothing is inferred: it is absent where no type is
 written, a function's return type included.
+
+## Compilation
+
+`compile` gives what a build puts in place of a component:
+
+```rust
+use verter_embed::{compile, CompileOptions, ComponentInput};
+
+let mut options = CompileOptions::default();
+options.production = true;
+options.source_map = true;
+let compiled = compile(&ComponentInput::new("src/Cart.vue", &source), Disk, &options)?;
+
+println!("{}", compiled.script.code);
+for style in &compiled.styles {
+    println!("{:?}: {}", style.specifier, style.text.code);
+}
+```
+
+| Field             | Contents                                                                                        |
+| ----------------- | ----------------------------------------------------------------------------------------------- |
+| `script`          | The module: the script with the template's render function. Its default export is the component |
+| `styles`          | Each `<style>` as CSS, scoped where it is written so                                            |
+| `custom_blocks`   | Each custom block, as it is written                                                             |
+| `scope_id`        | The attribute scoped styles are bound to                                                        |
+| `diagnostics`     | What the compiler reports about a component that compiles                                       |
+| `requested_files` | Every path asked for                                                                            |
+
+It is the code Verter's build integrations run, so the output for the same bytes,
+path and options is the same. The rules of the other calls hold here too: files
+come from your `FileAccess`, no project code runs, and equal input gives equal
+output.
+
+A module of Vue imports its styles and custom blocks by their `specifier`, which is
+the component's path with a query. Have your loader or bundler answer it with the
+text here. A Svelte module imports neither.
+
+`CompileOptions` has the options the compiler takes for a build, among them the
+target (`Client` or `Server`), `production`, `force_js` to remove the types, and
+`vue` and `svelte` for what only one of them has. A server module of a Svelte
+component, `svelte.dev` and a `svelte.namespace` other than HTML are not supported
+yet, and the error says so.
+
+What a preprocessor has to translate first is not translated, since that would run
+project code. A template in another language is an error, and so is a custom block
+with a `lang`. A scoped style in another language is one too, unless you ask for
+`StyleOutput::Authored`, which leaves the styles to the bundler.
+
+### Source maps
+
+With `source_map` each text has its source map as JSON, whose source is the
+component. A style the compiler leaves as it is has none, as nothing in it moved.
+`locate` answers for a byte range of the output where it was written, as
+a [location](#locations) in the component's own bytes:
+
+```rust
+let start = compiled.script.code.find("total").unwrap();
+let place = compiled.script.locate(ByteRange::new(start, start + "total".len()));
+```
+
+A place is `exact` only where the output is a copy of what was written.
+
+### What does not compile
+
+`CompileError::Failed` has the `diagnostics`, each at the range that has the problem,
+and under `missing` the imports, files and types your `FileAccess` did not have. A
+type that `defineProps` takes from another file has to be read before the
+component can be compiled. `CompileError::Options` means that the options contradict
+each other.
+
+## Template navigation
+
+`navigate` answers what stands at a position in a template: an identifier, the
+tag of a component, a prop, an event, a slot, or the name or argument of a directive.
+
+```rust
+use verter_embed::{navigate, ComponentInput, NavigateOptions};
+
+let input = ComponentInput::new("src/Cart.vue", &source);
+let found = navigate(&input, offset, Disk, &NavigateOptions::new())?;
+for target in &found.targets {
+    println!("{:?} {:?}", target.kind, target.location);
+}
+```
+
+| At                                   | Targets                                                                            |
+| ------------------------------------ | ---------------------------------------------------------------------------------- |
+| An identifier                        | The declaration in the script or the template; an import is followed to its module |
+| A component's tag                    | The component's file: the empty range at its start, and all of it as `extent`      |
+| A prop, `v-model` or `v-bind` on one | The prop where the component declares it, which may be a type in another file      |
+| An event on one                      | The event, or the prop of its listener                                             |
+| A slot, or a name it hands over      | The slot, or that value in the slot's type                                         |
+| `:title` for `:title="title"`        | Both: the variable, then the prop                                                  |
+| A directive of your own              | What it is declared as (`vFocus` for `v-focus`)                                    |
+| An event on an element               | The handler, when the value is only its name                                       |
+
+Every target says what resolved it. `Bindings` are the names in scope, the imports,
+and what the components declare; these need no compiler. With
+`NavigateOptions::with_types` a running [type host](#type-host) is asked as well, and
+what only it finds is added as `TypeHost`. `types` says how that went. If the host
+fails, has other text for the component, or does not answer for its language, the
+targets found without it are still there.
+
+There is no guess: a position that names nothing, or something whose declaration is
+not known, has no targets. A name in a script is left to the type host.
 
 ## Virtual code
 
@@ -168,9 +318,9 @@ that is not exact stands for its range only as a whole, as `maxSize` does for
 
 Look ranges up in either direction:
 
-- `document.to_original(range)` answers the original range, or `None` when
-  nothing in the range was written by the author or its parts come from separate
-  places.
+- `document.to_original(range)` answers the [location](#locations) the range stands
+  for. It is `Generated` when nothing in the range was written by the author, and
+  `None` when its parts come from separate places.
 - `document.to_generated(range)` answers every generated range that stands for
   an original one. There can be several, because generated code repeats some of
   what is written once, or none.
@@ -336,7 +486,7 @@ in and come back in the files as they were written.
 ```rust
 use std::time::{Duration, Instant};
 use verter_embed::{
-    Answer, Compiler, Place, Query, RequestOptions, TypeHost, TypeHostOptions,
+    Answer, Compiler, Query, RequestOptions, TypeHost, TypeHostOptions,
 };
 
 let compiler = Compiler::classic("/opt/tools/node_modules/typescript", "/usr/bin/node");
@@ -348,8 +498,8 @@ let limit = RequestOptions::new().deadline(Instant::now() + Duration::from_secs(
 for answer in host.query(&queries, &limit)? {
     if let Answer::Definition(found) = answer {
         for declaration in found {
-            if let Place::Original { path, range, .. } = declaration.name {
-                println!("{path}: {}..{}", range.start, range.end);
+            if let Some(at) = declaration.name.original() {
+                println!("{}: {}..{}", at.path, at.range.start, at.range.end);
             }
         }
     }
@@ -452,10 +602,8 @@ one apply.
 
 - `query` answers any number of queries in order, and gives the same answers as
   asking one at a time.
-- The `name` of a declaration is a `Place`. `Original` has a file and a byte
-  range, and `exact` says whether the range is just what TypeScript was given.
-  `Generated` is code Verter generated: it has no position, and is never given
-  one.
+- The `name` of a declaration is a [location](#locations). Code Verter generated has
+  no position, and is never given one.
 - A component is declared by its whole file. Its name is the empty range at the
   start, and is not `exact`.
 - The definition of the name of an event a component is listened to for, as in
@@ -496,11 +644,6 @@ hosts share nothing and can run side by side.
   of a start. It does not notice a file that was put back before it looks, one
   rewritten in place to the same length and given its old time back, or, on Windows,
   where files have no number to compare, another file of the same length and times.
-- Two decisions of the maintainer, 26 December 2026. The change to the process
-  supervisor (`verter_supervise`: how the watchdog releases a program and reports
-  its exit) belongs to the work that adds this library. Replacement of the
-  compiler is checked by looking at its files before every start and after
-  loading, and nothing more.
 - Without `moduleResolution`, an import is looked up as TypeScript 6 does it for
   the value of `module`. TypeScript 5 takes an older way for more of them; set
   `moduleResolution` if that matters. Of two `paths` patterns with the same text
@@ -541,6 +684,8 @@ assert!(!svelte.type_queries.is_supported());
 | `bindings`     | Experimental | Every identifier in the markup, with `$store` names, `$:` declarations and block variables         |
 | `usages`       | Experimental | Components with their props, `on:` and `bind:` directives, snippets and slot content               |
 | `virtual_code` | Experimental | The module that stands for the component, `.svelte.tsx` with `lang="ts"` and `.svelte.jsx` without |
+| `compilation`  | Experimental | The client module for Svelte's own runtime, and the style                                          |
+| `navigation`   | Experimental | From markup to components, props, events, snippets and script names                                |
 | `type_queries` | Unsupported  | A `TypeHost` answers `Unsupported` inside a `.svelte` file                                         |
 
 A few things have no counterpart in Vue:

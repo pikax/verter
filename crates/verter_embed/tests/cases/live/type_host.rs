@@ -5,8 +5,8 @@
 //! installed in the workspace.
 
 use verter_embed::{
-    Answer, CompilerKind, Declaration, Place, Query, QueryKind, RequestOptions, SelectedSignature,
-    TypeHost, Unavailable,
+    Answer, CompilerKind, Declaration, Location, Query, QueryKind, RequestOptions,
+    SelectedSignature, TypeHost, Unavailable,
 };
 
 use super::super::support::{assert_lines, options, spelled, Overlay};
@@ -110,9 +110,8 @@ impl Project {
     /// `file:line name in whole declaration`.
     fn declaration(&self, declaration: &Declaration) -> String {
         match &declaration.name {
-            Place::Original {
-                path, range, exact, ..
-            } => {
+            Location::Original(at) => {
+                let (path, range) = (&at.path, at.range);
                 let name = path.rsplit('/').next().expect("a name");
                 let Some(text) = self.files.0.get(path) else {
                     return format!("installed {name}");
@@ -120,10 +119,10 @@ impl Project {
                 let line = text[..range.start].matches('\n').count() + 1;
                 let whole = declaration.range.map(|range| range.slice(text));
                 let whole = whole.map_or("-", |whole| whole.lines().next().unwrap_or(""));
-                let mark = if *exact { "" } else { " (not exact)" };
+                let mark = if at.exact { "" } else { " (not exact)" };
                 format!("{name}:{line} {}{mark} in {whole}", range.slice(text))
             }
-            Place::Generated { component, .. } => format!("generated for {component}"),
+            Location::Generated(at) => format!("generated for {}", at.component),
             other => format!("{other:?}"),
         }
     }

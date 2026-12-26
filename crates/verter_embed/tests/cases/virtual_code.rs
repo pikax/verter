@@ -1,11 +1,11 @@
 //! Virtual documents, the way between them and their components, and the files
 //! a TypeScript program over them needs.
 
-use super::support::{assert_lines, Files};
+use super::support::{assert_lines, is_generated, original, Files};
 use verter_embed::{
     component_of_virtual_file, virtual_document, virtual_project, virtual_projects, AnalyzeError,
-    ByteRange, ComponentInput, ConstructKind, FileAccess, NoFiles, Origin, RequestOutcome,
-    ScriptKind, StandsFor, VirtualDocument, VirtualProject,
+    ByteRange, ComponentInput, ConstructKind, FileAccess, Location, NoFiles, Origin,
+    RequestOutcome, ScriptKind, StandsFor, VirtualDocument, VirtualProject,
 };
 
 const CARD: &str = r#"<script setup lang="ts">
@@ -124,19 +124,19 @@ fn ranges_map_both_ways_and_synthetic_text_maps_nowhere() {
     assert!(!generated.is_empty());
     for found in &generated {
         assert_eq!(found.range.slice(&card.text), "label");
-        let back = card.to_original(found.range).expect("written");
+        let back = original(card.to_original(found.range));
         assert_eq!((back.range, back.exact), (label, true));
     }
 
     // So does every other copied piece of the component.
     for segment in &card.segments {
-        let Some(original) = segment.original.filter(|original| original.exact) else {
+        let Some(copied) = segment.original.filter(|copied| copied.exact) else {
             continue;
         };
-        let back = card.to_original(segment.generated).expect("written");
-        assert_eq!(back.range, original.range);
+        let back = original(card.to_original(segment.generated));
+        assert_eq!(back.range, copied.range);
         assert!(card
-            .to_generated(original.range)
+            .to_generated(copied.range)
             .iter()
             .any(|found| found.range == segment.generated));
     }
@@ -151,13 +151,14 @@ fn ranges_map_both_ways_and_synthetic_text_maps_nowhere() {
     assert!(!name.is_empty());
     for found in name.iter().filter(|found| !found.exact) {
         let inside = ByteRange::new(found.range.start + 1, found.range.start + 2);
-        assert_eq!(card.to_original(inside).expect("written").range, size);
+        assert_eq!(original(card.to_original(inside)).range, size);
     }
 
     for segment in card.segments.iter().filter(|s| s.original.is_none()) {
-        assert_eq!(card.to_original(segment.generated), None);
+        assert!(is_generated(card.to_original(segment.generated)));
         let start = segment.generated.start;
-        assert_eq!(card.to_original(ByteRange::new(start, start + 1)), None);
+        let within = ByteRange::new(start, start + 1);
+        assert!(is_generated(card.to_original(within)));
     }
     assert_eq!(card.to_generated(find(CARD, "", "</template>")), []);
     // No code is generated for a style, `v-bind()` included.
@@ -1136,7 +1137,12 @@ fn a_synthesized_declaration_says_what_it_stands_for() {
         ),
     ] {
         let declared = find(text, after, name);
-        assert_eq!(form.to_original(declared), None, "{name}");
+        let Some(Location::Generated(generated)) = form.to_original(declared) else {
+            panic!("{name}: {:?}", form.to_original(declared));
+        };
+        assert_eq!(generated.construct, Some(kind), "{name}");
+        assert_eq!(generated.document, form.file_name);
+        assert_eq!(generated.component, "src/Form.vue");
         let Some(StandsFor::Construct {
             kind: told, range, ..
         }) = form.stands_for(declared)
@@ -1152,12 +1158,15 @@ fn a_synthesized_declaration_says_what_it_stands_for() {
     let props = find(text, "type ", "__VerterPublicProps");
     let instance = find(text, "type ", "type __VerterPublicInstance");
     let both = ByteRange::new(props.start, instance.end);
-    assert_eq!(form.to_original(both), None);
+    let Some(Location::Generated(generated)) = form.to_original(both) else {
+        panic!("{:?}", form.to_original(both));
+    };
+    assert_eq!(generated.construct, None);
     assert_eq!(form.stands_for(both), Some(StandsFor::Unknown));
     // The author's own text stands for itself, also with synthetic text around.
     let authored = find(text, "", "const focus = ");
     for written in [authored, ByteRange::new(0, text.len())] {
-        assert!(form.to_original(written).is_some());
+        original(form.to_original(written));
         assert_eq!(form.stands_for(written), None);
     }
     let outside = ByteRange::new(0, text.len() + 1);

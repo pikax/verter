@@ -95,6 +95,8 @@ pub struct SvelteComponentUsage {
     /// The tag name as written.
     pub name: String,
     pub name_span: Span,
+    /// The tag name in the closing tag.
+    pub closing_name_span: Option<Span>,
     /// The whole element.
     pub span: Span,
     pub kind: SvelteUsageKind,
@@ -145,6 +147,10 @@ pub struct SvelteUsedEvent {
 pub struct SvelteFilledContent {
     /// The snippet's or slot's name, [`SVELTE_DEFAULT_CONTENT`] for the rest.
     pub name: String,
+    /// The name, where one is written.
+    pub name_span: Option<Span>,
+    /// Whether the name is that of a local too, as a snippet's is.
+    pub shorthand: bool,
     pub span: Span,
     pub content_span: Span,
 }
@@ -233,6 +239,12 @@ struct Reader<'s> {
 impl Reader<'_> {
     /// Read one run of siblings.
     fn run(&mut self, nodes: &[SvelteNode], scope: Scope) {
+        self.run_in(nodes, scope, false);
+    }
+
+    /// The same, where a snippet is a prop of the component around it too if
+    /// `passed`.
+    fn run_in(&mut self, nodes: &[SvelteNode], scope: Scope, passed: bool) {
         let mut names = Vec::new();
         for node in nodes {
             match node {
@@ -248,7 +260,7 @@ impl Reader<'_> {
                 }) => names.push(DeclaredName {
                     name: name_text.clone(),
                     span: *name,
-                    shorthand: false,
+                    shorthand: passed,
                 }),
                 _ => {}
             }
@@ -421,15 +433,15 @@ impl Reader<'_> {
                 }
             }
         }
-        if let Some(usage) = self.usage(element, scope) {
-            self.found.usages.push(usage);
-        }
+        let usage = self.usage(element, scope);
+        let is_component = usage.is_some();
+        self.found.usages.extend(usage);
         if element.kind == SvelteElementKind::Intrinsic && element.name == "slot" {
             self.outlet(element);
         }
         let kind = RawTemplateDeclarationKind::SlotParameter;
         let children = self.declaring_from(lets, &own_lets, kind, scope);
-        self.run(&element.children, children);
+        self.run_in(&element.children, children, is_component);
     }
 
     fn value(
@@ -551,6 +563,11 @@ impl Reader<'_> {
         let mut usage = SvelteComponentUsage {
             name: element.name.clone(),
             name_span: element.name_span,
+            // After `</`.
+            closing_name_span: element.close_span.map(|close| {
+                let start = close.start + 2;
+                Span::new(start, start + element.name.len() as u32)
+            }),
             span: element_span(element),
             kind,
             declaration: (kind == SvelteUsageKind::Component)
@@ -652,25 +669,32 @@ impl Reader<'_> {
                 SvelteNode::Tag(tag) if declares(tag) => continue,
                 SvelteNode::Block(
                     block @ SvelteBlock {
-                        kind: SvelteBlockKind::Snippet { name_text, .. },
+                        kind:
+                            SvelteBlockKind::Snippet {
+                                name, name_text, ..
+                            },
                         ..
                     },
                 ) => {
                     let end = block.close_tag.map_or(block.span.end, |close| close.start);
                     contents.push(SvelteFilledContent {
                         name: name_text.clone(),
+                        name_span: Some(*name),
+                        shorthand: true,
                         span: block.span,
                         content_span: Span::new(block.head_span.end, end),
                     });
                     continue;
                 }
-                SvelteNode::Element(child) => match placed_in(child, self.source) {
-                    Some(name) => {
+                SvelteNode::Element(child) => match placed_in(child) {
+                    Some(name_span) => {
                         let span = element_span(child);
                         let fragment =
                             child.kind == SvelteElementKind::Special(SvelteSpecialKind::Fragment);
                         contents.push(SvelteFilledContent {
-                            name: name.to_string(),
+                            name: name_span.slice(self.source).to_string(),
+                            name_span: Some(name_span),
+                            shorthand: false,
                             span,
                             // A fragment stands for its children.
                             content_span: if fragment { inner_span(child) } else { span },
@@ -690,6 +714,8 @@ impl Reader<'_> {
         if let Some(span) = loose {
             contents.push(SvelteFilledContent {
                 name: SVELTE_DEFAULT_CONTENT.to_string(),
+                name_span: None,
+                shorthand: false,
                 span,
                 content_span: span,
             });
@@ -715,8 +741,8 @@ fn spread_value(span: Span, source: &str) -> Span {
     Span::new(span.end - value.len() as u32, span.end)
 }
 
-/// The slot an element names for itself (`slot="footer"`).
-fn placed_in<'s>(element: &SvelteElement, source: &'s str) -> Option<&'s str> {
+/// Where an element names its slot (`slot="footer"`).
+fn placed_in(element: &SvelteElement) -> Option<Span> {
     element
         .attributes
         .iter()
@@ -725,7 +751,7 @@ fn placed_in<'s>(element: &SvelteElement, source: &'s str) -> Option<&'s str> {
                 name,
                 value: Some(SvelteAttributeValue::Text(span)),
                 ..
-            } if name == "slot" => Some(span.slice(source)),
+            } if name == "slot" => Some(*span),
             _ => None,
         })
 }

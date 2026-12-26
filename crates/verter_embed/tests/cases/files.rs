@@ -1,6 +1,6 @@
 //! Other files come only from the caller, and calls share nothing.
 
-use super::support::{assert_lines, Files, Texts};
+use super::support::{assert_lines, original, Files, Texts};
 use std::sync::{Arc, Mutex};
 use verter_embed::{
     analyze, AnalyzeError, ComponentAnalysis, ComponentInput, ComponentTarget, FileAccess, NoFiles,
@@ -78,11 +78,8 @@ fn a_project_that_is_nowhere_on_disk_is_analysed_from_supplied_files() {
         prop size?: Size @ size
         ",
         );
-        let title = analysis.surface.props[0].declaration.as_ref();
-        assert_eq!(
-            title.expect("declaration").path,
-            format!("{root}src/types.ts")
-        );
+        let title = original(analysis.surface.props[0].declaration.clone());
+        assert_eq!(title.path, format!("{root}src/types.ts"));
         assert!(analysis.surface.complete);
         assert_lines(
             &texts.usages(&analysis),
@@ -90,7 +87,7 @@ fn a_project_that_is_nowhere_on_disk_is_analysed_from_supplied_files() {
                 "
         <Child> import Import Child @ Child from ./Child.vue = {root}src/Child.vue
         <Aliased> import Import Aliased @ Aliased from @/widgets/Aliased.vue = {root}src/widgets/Aliased.vue
-        <Packed> import Import Packed @ Packed from widgets = {root}node_modules/widgets/index.d.ts
+        <Packed> import Import Packed @ Packed~ from widgets = {root}node_modules/widgets/index.d.ts
         <Lost> import Import Lost @ Lost from ./Lost.vue = -
         "
             ),

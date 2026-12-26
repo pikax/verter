@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
-use verter_compiler::RecoveredSyntaxDiagnostic;
-use verter_session::HostSeverity;
+use verter_session::{HostDiagnostic, HostSeverity};
 
 use crate::blocks::{blocks, ParsedBlock};
 use crate::input::{AnalyzeError, ComponentInput, FileAccess};
@@ -32,7 +31,7 @@ pub fn analyze(
     let facts = session.facts()?;
     let own_template = Template::read(&session);
     let template = own_template.as_ref();
-    let script_errors = session.host.script_syntax_errors(&session.paths.file);
+    let script_errors = script_errors(&session);
 
     let parsed = blocks(&session);
     let external = parsed.iter().any(|block| block.external);
@@ -50,9 +49,10 @@ pub fn analyze(
 
     Ok(ComponentAnalysis {
         path: session.path().to_owned(),
-        diagnostics: diagnostics(&session, &script_errors, surface_problems, template),
+        diagnostics: diagnostics(&session, script_errors, surface_problems, template),
         template_status: template_status(&blocks, template),
-        references: template.map_or_else(Vec::new, |template| references(template, &scope)),
+        references: template
+            .map_or_else(Vec::new, |template| references(&session, template, &scope)),
         usages: template.map_or_else(Vec::new, |template| {
             usages(&session, &facts, template, &scope)
         }),
@@ -80,40 +80,48 @@ fn template_status(blocks: &[Block], template: Option<&Template>) -> TemplateSta
 
 fn diagnostics(
     session: &Session,
-    script_errors: &[RecoveredSyntaxDiagnostic],
+    script_errors: Vec<Diagnostic>,
     surface_problems: Vec<Diagnostic>,
     template: Option<&Template>,
 ) -> Vec<Diagnostic> {
-    let parsing = session
-        .parse_diagnostics
-        .iter()
-        .map(|diagnostic| Diagnostic {
-            severity: match diagnostic.severity {
-                HostSeverity::Error => Severity::Error,
-                HostSeverity::Warning => Severity::Warning,
-                HostSeverity::Info => Severity::Info,
-            },
-            code: diagnostic.code.to_string(),
-            message: diagnostic.message.to_string(),
-            range: byte_range(diagnostic.span),
-        });
-    let scripts = script_errors.iter().map(|error| Diagnostic {
-        severity: Severity::Error,
-        code: "ScriptSyntax".to_owned(),
-        message: error.message.clone(),
-        range: ByteRange::new(error.start as usize, error.end as usize),
-    });
+    let parsing = session.parse_diagnostics.iter().map(diagnostic);
     let expressions = template
         .into_iter()
         .flat_map(|template| template.diagnostics(&session.source));
-    let mut all: Vec<Diagnostic> = parsing
-        .chain(scripts)
-        .chain(surface_problems)
-        .chain(expressions)
-        .collect();
-    all.sort_by(|a, b| {
+    let all = parsing.chain(script_errors).chain(surface_problems);
+    in_order(all.chain(expressions).collect())
+}
+
+/// Where the component's scripts do not parse.
+fn script_errors(session: &Session) -> Vec<Diagnostic> {
+    let errors = session.host.script_syntax_errors(&session.paths.file);
+    let errors = errors.into_iter().map(|error| Diagnostic {
+        severity: Severity::Error,
+        code: "ScriptSyntax".to_owned(),
+        message: error.message,
+        range: ByteRange::new(error.start as usize, error.end as usize),
+    });
+    errors.collect()
+}
+
+pub(crate) fn diagnostic(reported: &HostDiagnostic) -> Diagnostic {
+    Diagnostic {
+        severity: match reported.severity {
+            HostSeverity::Error => Severity::Error,
+            HostSeverity::Warning => Severity::Warning,
+            HostSeverity::Info => Severity::Info,
+        },
+        code: reported.code.clone(),
+        message: reported.message.clone(),
+        range: byte_range(reported.span),
+    }
+}
+
+/// `problems` in source order, each once.
+pub(crate) fn in_order(mut problems: Vec<Diagnostic>) -> Vec<Diagnostic> {
+    problems.sort_by(|a, b| {
         (a.range, a.severity, &a.code, &a.message).cmp(&(b.range, b.severity, &b.code, &b.message))
     });
-    all.dedup();
-    all
+    problems.dedup();
+    problems
 }

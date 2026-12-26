@@ -3,6 +3,7 @@
 use std::ops::Range;
 
 use crate::input::RequestedFile;
+use crate::location::Location;
 
 /// A half-open range of zero-based UTF-8 byte offsets into a file as given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -34,15 +35,6 @@ impl From<ByteRange> for Range<usize> {
     fn from(range: ByteRange) -> Self {
         range.start..range.end
     }
-}
-
-/// A range in a named file.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub struct Location {
-    /// The file, spelled as [`FileAccess`](crate::FileAccess) receives paths.
-    pub path: String,
-    pub range: ByteRange,
 }
 
 /// Everything known about one component.
@@ -290,10 +282,10 @@ pub struct Generic {
 #[non_exhaustive]
 pub struct TemplateReference {
     /// The identifier. For the shorthand `:item-id` it is `itemId`, and the
-    /// range covers `item-id`. A Svelte store subscription keeps its `$`; its
-    /// target is the store.
+    /// location that of `item-id`. A Svelte store subscription keeps its `$`;
+    /// its target is the store.
     pub name: String,
-    pub range: ByteRange,
+    pub location: Location,
     pub access: Access,
     pub target: ReferenceTarget,
 }
@@ -364,7 +356,7 @@ pub enum BindingKind {
 #[non_exhaustive]
 pub struct TemplateBinding {
     pub kind: TemplateBindingKind,
-    pub declaration: ByteRange,
+    pub declaration: Location,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -387,8 +379,11 @@ pub enum TemplateBindingKind {
 pub struct ComponentUsage {
     /// The tag name as written.
     pub name: String,
-    /// The tag name in the opening tag.
-    pub name_range: ByteRange,
+    /// The tag name in the opening tag. Exact when it is spelled as the
+    /// target's name is.
+    pub name_location: Location,
+    /// The tag name in the closing tag, if there is one.
+    pub closing_name_location: Option<Location>,
     /// The whole element.
     pub range: ByteRange,
     pub target: ComponentTarget,
@@ -452,8 +447,11 @@ pub struct UsedProp {
     /// The name as written; `None` for a dynamic argument (`:[name]`). A
     /// `v-model` without an argument passes `modelValue`.
     pub name: Option<String>,
-    /// The name, or `v-model` itself where it has no argument.
-    pub name_range: ByteRange,
+    /// The name, or `v-model` itself where it has no argument. Not exact for a
+    /// `v-model`, whose name is that of an event too, nor in kebab-case, which
+    /// may stand for a name in camelCase, nor where one name says both what is
+    /// passed and what it is passed as (`:open`, `{open}`, `bind:open`).
+    pub name_location: Location,
     /// The whole attribute.
     pub range: ByteRange,
     /// The value without its quotes: text, or code if `bound`.
@@ -470,8 +468,8 @@ pub struct UsedEvent {
     /// for `update:modelValue`.
     pub name: Option<String>,
     /// The name, the argument of a `v-model`, or `v-model` itself where it
-    /// has none.
-    pub name_range: ByteRange,
+    /// has none. Exact as [`UsedProp::name_location`] is.
+    pub name_location: Location,
     pub range: ByteRange,
     /// The handler without its quotes; `None` for a `v-model`, which has no
     /// written handler.
@@ -485,6 +483,8 @@ pub struct UsedEvent {
 pub struct FilledSlot {
     /// `None` for a dynamic name (`#[name]`).
     pub name: Option<String>,
+    /// The name, where one is written.
+    pub name_location: Option<Location>,
     /// The `v-slot` directive, or the content itself for a default slot
     /// filled without one.
     pub range: ByteRange,

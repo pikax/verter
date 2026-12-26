@@ -41,6 +41,26 @@ pub(crate) fn blocks(session: &Session) -> Vec<ParsedBlock> {
     blocks
 }
 
+/// The opening tag of the block the engine calls `token`.
+pub(crate) fn opening_tag(session: &Session, token: &str) -> Option<ByteRange> {
+    let structure = session
+        .host
+        .registered_file_structure(&session.paths.file)?;
+    let mut blocks = structure.inventory().blocks().iter();
+    blocks.find_map(|block| {
+        let CarrierBlock::Section { syntax, .. } = block else {
+            return None;
+        };
+        let named = structure.public_block_token(&structure.block_ref(block.id())?)?;
+        (named.to_string() == token).then(|| {
+            ByteRange::new(
+                range(syntax.full_span).start,
+                range(syntax.content_span).start,
+            )
+        })
+    })
+}
+
 /// The stretch of markup at `run`, unless it is only space.
 fn markup_block(source: &str, run: ByteRange) -> Option<ParsedBlock> {
     let text = run.slice(source);

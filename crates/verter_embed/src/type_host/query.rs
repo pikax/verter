@@ -1,11 +1,13 @@
 //! Questions about positions of the original files, and their answers in them.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use serde::Deserialize;
 
 use super::sources::{Source, Sources};
 use super::TypeHostError;
+use crate::location::Location;
 use crate::model::ByteRange;
 use crate::support::ComponentLanguage;
 use crate::virtual_code::{MappedRange, Origin, VirtualDocument};
@@ -20,6 +22,7 @@ pub struct Query {
     /// any character of it.
     pub offset: usize,
     pub kind: QueryKind,
+    source: Option<Arc<str>>,
 }
 
 impl Query {
@@ -28,7 +31,16 @@ impl Query {
             path: path.into(),
             offset,
             kind,
+            source: None,
         }
+    }
+
+    /// Answer only if `source` is what the host has for the file, and with
+    /// [`Unavailable::OtherText`] otherwise.
+    #[must_use]
+    pub fn of_source(mut self, source: impl Into<Arc<str>>) -> Self {
+        self.source = Some(source.into());
+        self
     }
 
     /// Where the thing at `offset` is declared.
@@ -93,6 +105,8 @@ pub enum Unavailable {
     FileNotFound,
     /// The path is not inside the root.
     OutsideRoot,
+    /// The host has other text for the file than [`Query::of_source`] says.
+    OtherText,
     /// No character of the file starts at the offset.
     InvalidOffset,
     /// The project has a file of its own, `path`, where the component's
@@ -102,28 +116,6 @@ pub enum Unavailable {
     NotInProgram,
 }
 
-/// Where something is written.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum Place {
-    /// In a file, as its author wrote it.
-    #[non_exhaustive]
-    Original {
-        path: String,
-        range: ByteRange,
-        /// Whether the range holds exactly the text TypeScript was given for
-        /// it, and not something that text was derived from.
-        exact: bool,
-    },
-    /// Only in the code generated for a component. Nobody wrote it, and it has
-    /// no position.
-    #[non_exhaustive]
-    Generated {
-        /// The component's path.
-        component: String,
-    },
-}
-
 /// A declaration a position resolves to.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -131,7 +123,7 @@ pub struct Declaration {
     /// The declared name. For a declaration without one, such as a call
     /// signature, this is all of it, and for a module it is the module's
     /// start.
-    pub name: Place,
+    pub name: Location,
     /// The whole declaration, in the same file. `None` when it is not written
     /// in one piece.
     pub range: Option<ByteRange>,
@@ -205,6 +197,9 @@ pub(super) struct RawDeclaration {
     pub(super) file: String,
     pub(super) range: (u32, u32),
     pub(super) name: (u32, u32),
+    /// Whether `name` is the declared name alone and names nothing else, as
+    /// that of `{ title }` does.
+    pub(super) exact: bool,
     /// What a shorthand property is the value of.
     #[serde(default)]
     pub(super) value: Vec<RawDeclaration>,
@@ -247,6 +242,13 @@ pub(super) fn plan(query: &Query, sources: &Sources) -> Planned {
     let Some(text) = sources.original(&id) else {
         return unavailable(Unavailable::FileNotFound);
     };
+    if query
+        .source
+        .as_ref()
+        .is_some_and(|source| **source != *text)
+    {
+        return unavailable(Unavailable::OtherText);
+    }
     let Some(character) = text
         .get(query.offset..)
         .and_then(|rest| rest.chars().next())
@@ -383,7 +385,7 @@ fn own_key(raw: &RawDeclaration, ask: &Ask, sources: &Sources) -> Option<Origin>
     let key = source
         .offsets
         .range_to_bytes(start as usize..end as usize)?;
-    if document.to_original(key)?.exact {
+    if document.source_of(key).ok()?.exact {
         return None;
     }
     let mut segments = document.segments.iter();
@@ -397,7 +399,7 @@ fn own_key(raw: &RawDeclaration, ask: &Ask, sources: &Sources) -> Option<Origin>
 
 impl Declaration {
     fn is_original(&self) -> bool {
-        matches!(self.name, Place::Original { .. })
+        self.name.original().is_some()
     }
 }
 
@@ -463,11 +465,7 @@ fn declaration_of(raw: &RawDeclaration, sources: &Sources) -> Result<Declaration
     let Some(document) = &source.document else {
         let path = sources.root.internal(&raw.file).ok_or_else(unknown)?;
         return Ok(Declaration {
-            name: Place::Original {
-                path,
-                range: marked(&source, name),
-                exact: true,
-            },
+            name: Location::at(&path, marked(&source, name), raw.exact),
             range: Some(marked(&source, whole)),
         });
     };
@@ -477,29 +475,22 @@ fn declaration_of(raw: &RawDeclaration, sources: &Sources) -> Result<Declaration
     if module || document.names_component(name) {
         let end = sources.original(&document.path).ok_or_else(unknown)?.len();
         return Ok(Declaration {
-            name: Place::Original {
-                path: document.path.clone(),
-                range: ByteRange::new(0, 0),
-                exact: false,
-            },
+            name: Location::at(&document.path, ByteRange::new(0, 0), false),
             range: Some(ByteRange::new(0, end)),
         });
     }
-    let Some(mapped) = document.to_declaration(name) else {
+    let Ok(mapped) = document.declaration_source_of(name) else {
         return Ok(Declaration {
-            name: Place::Generated {
-                component: document.path.clone(),
-            },
+            name: document.generated(name),
             range: None,
         });
     };
     Ok(Declaration {
-        name: Place::Original {
-            path: document.path.clone(),
-            range: mapped.range,
-            exact: mapped.exact,
-        },
-        range: document.to_declaration(whole).map(|whole| whole.range),
+        name: Location::at(&document.path, mapped.range, mapped.exact && raw.exact),
+        range: document
+            .declaration_source_of(whole)
+            .ok()
+            .map(|whole| whole.range),
     })
 }
 

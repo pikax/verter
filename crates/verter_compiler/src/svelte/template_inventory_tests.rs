@@ -168,6 +168,10 @@ fn a_usage_lists_what_it_hands_over() {
     );
     let card = &found.usages[0];
     assert!(card.span.slice(source).ends_with("</Card.Item>"));
+    let closing = card.closing_name_span.expect("a closing tag");
+    assert_eq!(closing.slice(source), "Card.Item");
+    assert!(closing.start > card.name_span.end);
+    assert_eq!(found.usages[1].closing_name_span, None);
     let props: Vec<_> = card
         .props
         .iter()
@@ -193,14 +197,22 @@ fn a_usage_lists_what_it_hands_over() {
     let contents: Vec<_> = card
         .contents
         .iter()
-        .map(|content| (content.name.as_str(), content.content_span.slice(source)))
+        .map(|content| {
+            (
+                content.name.as_str(),
+                content.name_span.map(|span| span.slice(source)),
+                content.shorthand,
+                content.content_span.slice(source),
+            )
+        })
         .collect();
     assert_eq!(
         contents,
         [
-            ("head", "{row}"),
-            ("foot", "<b slot=\"foot\">f</b>"),
-            ("default", "text <i>{n}</i>"),
+            // A snippet is a local of the content too.
+            ("head", Some("head"), true, "{row}"),
+            ("foot", Some("foot"), false, "<b slot=\"foot\">f</b>"),
+            ("default", None, false, "text <i>{n}</i>"),
         ]
     );
     let directives: Vec<_> = card
@@ -222,6 +234,31 @@ fn a_usage_lists_what_it_hands_over() {
             ("spread", None, Some("rest")),
         ]
     );
+}
+
+#[test]
+fn a_snippet_names_a_property_only_right_inside_a_component() {
+    for (source, shorthand) in [
+        (
+            "<Card>{#snippet head()}{/snippet}{@render head()}</Card>",
+            true,
+        ),
+        ("<p>{#snippet head()}{/snippet}{@render head()}</p>", false),
+        (
+            "<Card>{#if on}{#snippet head()}{/snippet}{@render head()}{/if}</Card>",
+            false,
+        ),
+        ("{#snippet head()}{/snippet}{@render head()}", false),
+    ] {
+        let found = read(source);
+        let declaration = found
+            .references
+            .iter()
+            .find(|reference| reference.name == "head")
+            .and_then(|reference| reference.declaration.as_ref());
+        let declaration = declaration.expect(source);
+        assert_eq!(declaration.shorthand, shorthand, "{source}");
+    }
 }
 
 #[test]

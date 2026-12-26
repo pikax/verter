@@ -74,7 +74,7 @@ fn a_script_setup_surface_has_types_defaults_and_declarations() {
         r#"
         name Panel @ -
         prop title!: string @ title
-        prop max-size?: number = 3 @ 'max-size'
+        prop max-size?: number = 3 @ 'max-size'~
         event close: [reason: string] @ close
         slot footer! (total: number) @ footer
         "#,
@@ -113,12 +113,12 @@ fn a_component_usage_lists_what_it_passes() {
         &texts(PANEL, &files).usages(&alone(PANEL)),
         r##"
         <Child> import Import Child @ Child from ./Child.vue = -
-          prop modelValue [v-model] bound count in v-model="count"
+          prop modelValue [v-model~] bound count in v-model="count"
           prop label [label] bound title in :label="title"
           prop class [class] wide in class="wide"
-          event update:modelValue [v-model] [] - in v-model="count"
+          event update:modelValue [v-model~] [] - in v-model="count"
           event done [done] ["once"] emit('close', $event) in @done.once="emit('close', $event)"
-          slot row #row="{ cell: c }" content "{{ c }}"
+          slot row [row] #row="{ cell: c }" content "{{ c }}"
           v-model - [] count in v-model="count"
         "##,
     );
@@ -145,35 +145,35 @@ let a, b, c, d, e
         &texts(source, &files).usages(&alone(source)),
         r#"
         <Child> import Import Child @ Child from ./Child.vue = -
-          prop modelModifiers [trim] bound - in v-model.trim="a"
-          prop modelValue [v-model] bound a in v-model.trim="a"
-          prop title [title] bound b in v-model:title="b"
-          prop max-sizeModifiers [lazy.trim] bound - in v-model:max-size.lazy.trim="c"
-          prop max-size [max-size] bound c in v-model:max-size.lazy.trim="c"
-          prop - [number] bound - in v-model:[d].number="e"
-          prop - [[d]] bound e in v-model:[d].number="e"
-          event update:modelValue [v-model] [] - in v-model.trim="a"
-          event update:title [title] [] - in v-model:title="b"
-          event update:maxSize [max-size] [] - in v-model:max-size.lazy.trim="c"
-          event - [[d]] [] - in v-model:[d].number="e"
+          prop modelModifiers [trim~] bound - in v-model.trim="a"
+          prop modelValue [v-model~] bound a in v-model.trim="a"
+          prop title [title~] bound b in v-model:title="b"
+          prop max-sizeModifiers [lazy.trim~] bound - in v-model:max-size.lazy.trim="c"
+          prop max-size [max-size~] bound c in v-model:max-size.lazy.trim="c"
+          prop - [number~] bound - in v-model:[d].number="e"
+          prop - [[d]~] bound e in v-model:[d].number="e"
+          event update:modelValue [v-model~] [] - in v-model.trim="a"
+          event update:title [title~] [] - in v-model:title="b"
+          event update:maxSize [max-size~] [] - in v-model:max-size.lazy.trim="c"
+          event - [[d]~] [] - in v-model:[d].number="e"
           v-model - ["trim"] a in v-model.trim="a"
           v-model title [] b in v-model:title="b"
           v-model max-size ["lazy", "trim"] c in v-model:max-size.lazy.trim="c"
           v-model [d] ["number"] e in v-model:[d].number="e"
           v-model none ["lazy"] - in v-model:none.lazy
         <Child> import Import Child @ Child from ./Child.vue = -
-          prop modelModifiers [trim] bound - in v-model:modelValue.trim="a"
-          prop modelValue [modelValue] bound a in v-model:modelValue.trim="a"
-          prop modelModifiers$ [lazy] bound - in v-model:model.lazy="b"
-          prop model [model] bound b in v-model:model.lazy="b"
-          event update:modelValue [modelValue] [] - in v-model:modelValue.trim="a"
-          event update:model [model] [] - in v-model:model.lazy="b"
+          prop modelModifiers [trim~] bound - in v-model:modelValue.trim="a"
+          prop modelValue [modelValue~] bound a in v-model:modelValue.trim="a"
+          prop modelModifiers$ [lazy~] bound - in v-model:model.lazy="b"
+          prop model [model~] bound b in v-model:model.lazy="b"
+          event update:modelValue [modelValue~] [] - in v-model:modelValue.trim="a"
+          event update:model [model~] [] - in v-model:model.lazy="b"
           v-model modelValue ["trim"] a in v-model:modelValue.trim="a"
           v-model model ["lazy"] b in v-model:model.lazy="b"
         <Child> import Import Child @ Child from ./Child.vue = -
-          prop modelModifiers [trim] bound - in v-model:model-value.trim="a"
-          prop model-value [model-value] bound a in v-model:model-value.trim="a"
-          event update:modelValue [model-value] [] - in v-model:model-value.trim="a"
+          prop modelModifiers [trim~] bound - in v-model:model-value.trim="a"
+          prop model-value [model-value~] bound a in v-model:model-value.trim="a"
+          event update:modelValue [model-value~] [] - in v-model:model-value.trim="a"
           v-model model-value ["trim"] a in v-model:model-value.trim="a"
         "#,
     );
@@ -220,13 +220,13 @@ fn every_declaration_style_yields_a_surface() {
         (
             "<script setup>\ndefineOptions({ name: 'Nice' })\ndefineProps({ a: String, b: { type: [Number, Boolean], required: true }, c: { default: 1 } })\ndefineEmits(['x', 'y'])\ndefineExpose({ focus, z: 1 })\nfunction focus() {}\n</script>",
             r#"
-        name Nice @ 'Nice'
+        name Nice @ 'Nice'~
         prop a?: String @ a
         prop b!: [Number, Boolean] @ b
         prop c?: - = 1 @ c
-        event x: - @ 'x'
-        event y: - @ 'y'
-        exposed focus: - @ focus
+        event x: - @ 'x'~
+        event y: - @ 'y'~
+        exposed focus: - @ focus~
         exposed z: - @ z
         "#,
         ),
@@ -236,13 +236,13 @@ fn every_declaration_style_yields_a_surface() {
         name Panel @ -
         prop v!: T @ v
         prop w?: U = 'q' @ w
-        prop size?: number = 2 @ defineModel<number>('size', { default: 2 })
-        prop modelValue!: String @ defineModel({ type: String, required: true })
-        event go: [at: number] @ 'go'
-        event update:size: - @ defineModel<number>('size', { default: 2 })
-        event update:modelValue: - @ defineModel({ type: String, required: true })
-        model size?: number = 2 @ defineModel<number>('size', { default: 2 })
-        model modelValue!: String @ defineModel({ type: String, required: true })
+        prop size?: number = 2 @ defineModel<number>('size', { default: 2 })~
+        prop modelValue!: String @ defineModel({ type: String, required: true })~
+        event go: [at: number] @ 'go'~
+        event update:size: - @ defineModel<number>('size', { default: 2 })~
+        event update:modelValue: - @ defineModel({ type: String, required: true })~
+        model size?: number = 2 @ defineModel<number>('size', { default: 2 })~
+        model modelValue!: String @ defineModel({ type: String, required: true })~
         generic T: string = 'a' @ T
         generic U: - = T @ U
         "#,
@@ -250,12 +250,12 @@ fn every_declaration_style_yields_a_surface() {
         (
             "<script>\nexport default { name: 'old-one', props: { a: { type: String, default: 'k' }, b: Number }, emits: ['up'], expose: ['reset'], methods: { reset() {} } }\n</script>\n<template><slot :row='a'>-</slot></template>",
             r#"
-        name old-one @ 'old-one'
+        name old-one @ 'old-one'~
         prop a?: String = 'k' @ a
         prop b?: Number @ b
-        event up: - @ 'up'
-        slot default? (row: -) @ <slot :row='a'>-</slot>
-        exposed reset: - @ 'reset'
+        event up: - @ 'up'~
+        slot default? (row: -) @ <slot :row='a'>-</slot>~
+        exposed reset: - @ 'reset'~
         "#,
         ),
         (
@@ -282,11 +282,11 @@ fn options_api_members_are_bindings_of_their_kind() {
         &texts(source, &files).references(&analysis),
         r#"
         c Read -> Computed c @ c
-        p Read -> Prop p @ 'p'
-        i Read -> Inject i @ 'i'
+        p Read -> Prop p @ 'p'~
+        i Read -> Inject i @ 'i'~
         d Read -> Data d @ d
         m Call -> Method m @ m
-        s Read -> Setup s @ s
+        s Read -> Setup s @ s~
         t Read -> Setup t @ t
         $emit Read -> Builtin
         Math Read -> Builtin
@@ -296,8 +296,8 @@ fn options_api_members_are_bindings_of_their_kind() {
     assert_lines(
         &texts(source, &files).usages(&analysis),
         r#"
-        <Item> registered Item @ Item from ./Item.vue = -
-        <my-row> registered my-row @ 'my-row' from ./Item.vue = -
+        <Item> registered Item @ Item~ from ./Item.vue = -
+        <my-row> registered my-row @ 'my-row'~ from ./Item.vue = -
         <Other> Unresolved
         <Panel> SelfReference
         <KeepAlive> Builtin
@@ -332,10 +332,10 @@ export { deep as renamed }
     assert_lines(
         &texts(source, &files).references(&analysis),
         r#"
-        itemId (written item-id) Read -> Const itemId @ itemId
+        itemId (written item-id~) Read -> Const itemId @ itemId
         f Read -> Const f @ f
         g Read -> Const g @ g
-        row Read -> Const row @ row
+        row (written row~) Read -> Const row @ row
         g Read -> Const g @ g
         row Read -> Const row @ row
         Row Type -> Type Row @ Row
@@ -346,7 +346,7 @@ export { deep as renamed }
         rows Read -> Const rows @ rows
         g Read -> Local g on line 8
         row Read -> ForAlias row on line 8
-        deep Read -> Const deep @ deep
+        deep Read -> Const deep @ deep~
         nested Read -> Const nested @ nested
         helper Call -> Function helper @ helper
         Kind Read -> Class Kind @ Kind
@@ -385,17 +385,17 @@ const foobar = 1, rows = [1], tone = 'a&b', café = 2, last = 3
     assert_lines(
         &texts(source, &files).references(&analysis),
         r#"
-        foobar (written foo&#98;ar) Read -> Const foobar @ foobar
+        foobar (written foo&#98;ar~) Read -> Const foobar @ foobar
         rows Read -> Const rows @ rows
-        foobar (written &#102;oobar) Read -> Const foobar @ foobar
-        café (written caf&eacute;) Read -> Const café @ café
+        foobar (written &#102;oobar~) Read -> Const foobar @ foobar
+        café (written caf&eacute;~) Read -> Const café @ café
         tone Read -> Const tone @ tone
         rows Read -> Const rows @ rows
-        row Read -> ForAlias r&#111;w on line 7
-        row (written r&#111;w) Read -> ForAlias r&#111;w on line 7
-        last (written l&#97;st) Read -> Const last @ last
-        tone (written t&#111;ne) Write -> Const tone @ tone
-        cell Read -> SlotProp c&#101;ll on line 8
+        row Read -> ForAlias r&#111;w~ on line 7
+        row (written r&#111;w~) Read -> ForAlias r&#111;w~ on line 7
+        last (written l&#97;st~) Read -> Const last @ last
+        tone (written t&#111;ne~) Write -> Const tone @ tone
+        cell Read -> SlotProp c&#101;ll~ on line 8
         last Read -> Const last @ last
         "#,
     );
@@ -463,7 +463,9 @@ fn a_loop_alias_hides_a_script_variable_only_inside_its_loop() {
         panic!("{:?}", references[1]);
     };
     assert_eq!(alias.kind, TemplateBindingKind::ForAlias);
-    assert_eq!(slice(source, alias.declaration), "row");
-    assert!(alias.declaration.start < references[1].range.start);
+    let declaration = alias.declaration.original().expect("written");
+    assert_eq!(slice(source, declaration.range), "row");
+    let used = references[1].location.original().expect("written");
+    assert!(declaration.range.start < used.range.start);
     assert_eq!(references[1].access, Access::Read);
 }

@@ -16,7 +16,7 @@ use verter_session::CompileProfile;
 
 use super::super::aliases::{assert_leads, programs, IMPORTER};
 use super::super::companion::{companion, reserved_word_shorthands};
-use super::super::support::{options, spelled, Disk, Overlay};
+use super::super::support::{options, original, spelled, Disk, Overlay};
 use super::{compiler, installed};
 
 const APP: &str = r#"<script setup lang="ts" generic="T extends string">
@@ -204,9 +204,7 @@ fn a_plain_typescript_program_checks_components_and_its_errors_map_back() {
             let generated = offsets
                 .range_to_bytes(start..start + length)
                 .expect("a range of the document");
-            let original = document
-                .to_original(generated)
-                .unwrap_or_else(|| panic!("written nowhere: {diagnostic}"));
+            let original = original(document.to_original(generated));
             let before = &BROKEN[..original.range.start];
             let line = before.rsplit('\n').next().expect("a line");
             (number("code"), line, original.range.slice(BROKEN))

@@ -7,8 +7,8 @@ use std::sync::{Arc, OnceLock};
 
 use verter_embed::{
     analyze, BlockKind, ByteRange, Compiler, ComponentAnalysis, ComponentInput, ComponentTarget,
-    DefaultValue, FileAccess, Location, NoFiles, ReferenceTarget, ScriptBinding, TemplateBinding,
-    TypeHostOptions,
+    DefaultValue, FileAccess, Location, NoFiles, OriginalLocation, ReferenceTarget, ScriptBinding,
+    TemplateBinding, TypeHostOptions,
 };
 
 /// The files of a project that exists nowhere on disk.
@@ -45,7 +45,22 @@ pub(crate) fn alone(source: &str) -> ComponentAnalysis {
     analyze(&ComponentInput::new("src/Panel.vue", source), NoFiles).expect("analysis")
 }
 
-/// The text of every location, whichever file it is in.
+/// The place in a file its author wrote.
+#[track_caller]
+pub(crate) fn original(location: Option<Location>) -> OriginalLocation {
+    match location {
+        Some(Location::Original(original)) => original,
+        other => panic!("written nowhere: {other:?}"),
+    }
+}
+
+/// Whether the location is one in generated text.
+pub(crate) fn is_generated(location: Option<Location>) -> bool {
+    matches!(location, Some(Location::Generated(_)))
+}
+
+/// The text of every location, whichever file it is in, with a `~` behind it
+/// where replacing it would not just change the name.
 pub(crate) struct Texts<'a> {
     pub(crate) path: &'a str,
     pub(crate) source: &'a str,
@@ -53,17 +68,26 @@ pub(crate) struct Texts<'a> {
 }
 
 impl<'a> Texts<'a> {
-    pub(crate) fn at(&self, location: &Location) -> &'a str {
+    pub(crate) fn at(&self, location: &Location) -> String {
+        let location = location.original().expect("an original place");
         let text = if location.path == self.path {
             self.source
         } else {
             self.files.text(&location.path)
         };
-        slice(text, location.range)
+        let mark = if location.exact { "" } else { "~" };
+        format!("{}{mark}", slice(text, location.range))
     }
 
-    pub(crate) fn maybe(&self, location: Option<&Location>) -> &'a str {
-        location.map_or("-", |location| self.at(location))
+    /// The same for a place in the component itself.
+    fn here(&self, location: &Location) -> String {
+        let found = location.original().expect("an original place");
+        assert_eq!(found.path, self.path);
+        self.at(location)
+    }
+
+    pub(crate) fn maybe(&self, location: Option<&Location>) -> String {
+        location.map_or_else(|| "-".to_owned(), |location| self.at(location))
     }
 }
 
@@ -190,7 +214,7 @@ impl Texts<'_> {
                     ReferenceTarget::Template(binding) => self.template_binding(binding),
                     other => format!("{other:?}"),
                 };
-                let text = slice(self.source, reference.range);
+                let text = self.here(&reference.location);
                 let written = if text == reference.name {
                     String::new()
                 } else {
@@ -205,11 +229,12 @@ impl Texts<'_> {
     }
 
     fn template_binding(&self, binding: &TemplateBinding) -> String {
-        let before = &self.source[..binding.declaration.start];
+        let declaration = binding.declaration.original().expect("an original place");
+        let before = &self.source[..declaration.range.start];
         format!(
             "{:?} {} on line {}",
             binding.kind,
-            slice(self.source, binding.declaration),
+            self.here(&binding.declaration),
             before.matches('\n').count() + 1
         )
     }
@@ -233,7 +258,12 @@ impl Texts<'_> {
                 element.starts_with(&format!("<{}", usage.name)) && element.ends_with('>'),
                 "{element:?}"
             );
-            assert_eq!(slice(source, usage.name_range), usage.name);
+            let tag = self.here(&usage.name_location);
+            assert_eq!(tag.trim_end_matches('~'), usage.name);
+            if let Some(closing) = &usage.closing_name_location {
+                assert_eq!(self.here(closing), tag);
+                assert!(element.ends_with(&format!("</{}>", usage.name)));
+            }
             let target = match &usage.target {
                 ComponentTarget::Import {
                     binding,
@@ -261,12 +291,12 @@ impl Texts<'_> {
                 ),
                 other => format!("{other:?}"),
             };
-            lines.push(format!("<{}> {target}", usage.name));
+            lines.push(format!("<{tag}> {target}"));
             for prop in &usage.props {
                 lines.push(format!(
                     "  prop {} [{}] {}{} in {}",
                     or_dash(prop.name.as_deref()),
-                    slice(source, prop.name_range),
+                    self.here(&prop.name_location),
                     if prop.bound { "bound " } else { "" },
                     value(prop.value_range),
                     slice(source, prop.range),
@@ -276,16 +306,18 @@ impl Texts<'_> {
                 lines.push(format!(
                     "  event {} [{}] {:?} {} in {}",
                     or_dash(event.name.as_deref()),
-                    slice(source, event.name_range),
+                    self.here(&event.name_location),
                     event.modifiers,
                     value(event.handler_range),
                     slice(source, event.range),
                 ));
             }
             for slot in &usage.slots {
+                let written = slot.name_location.as_ref();
                 lines.push(format!(
-                    "  slot {} {} content {}",
+                    "  slot {}{} {} content {}",
                     or_dash(slot.name.as_deref()),
+                    written.map_or(String::new(), |at| format!(" [{}]", self.here(at))),
                     slice(source, slot.range),
                     self.quoted(slot.content_range),
                 ));

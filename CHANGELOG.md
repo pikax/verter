@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Features
+
+For programs that embed Verter (`verter_embed`), covered by the
+[stability promise](docs/embedding.md#stability):
+
+- Compile a component to its script module, styles and source map in one call
+- Lead from a position in a template to the declarations it names
+- Return every place as one type that tells original from generated text
+- Pick the places of an answer that a program may edit, and say why others may not
+
 ## [0.0.1-beta.7] - 2026-10-19
 
 ### Bug Fixes

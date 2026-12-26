@@ -80,6 +80,15 @@ impl ProjectPaths {
         canonical_id.strip_prefix(RELATIVE_BASE)?.strip_prefix('/')
     }
 
+    /// `message` of the compiler, with the files it quotes as the caller
+    /// spells them.
+    pub(crate) fn respelled(&self, message: &str) -> String {
+        if !self.relative {
+            return message.to_owned();
+        }
+        message.replace(&format!("'{RELATIVE_BASE}/"), "'")
+    }
+
     /// The canonical id of `path`, a path the caller spelled like the
     /// component's own. `None` when it is spelled the other way or names no
     /// file of the project.

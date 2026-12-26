@@ -1,8 +1,11 @@
 mod aliases;
 mod companion;
+mod compile;
 mod component;
 mod files;
 mod live;
+mod locations;
+mod navigation;
 mod processes;
 mod support;
 mod svelte;

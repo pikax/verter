@@ -34,7 +34,8 @@ use verter_workspace::{
 };
 
 use crate::input::{AnalyzeError, ComponentInput, FileAccess, RequestOutcome, RequestedFile};
-use crate::model::{ByteRange, Location};
+use crate::location::Location;
+use crate::model::ByteRange;
 use crate::paths::{is_inside, join, parent, ProjectPaths};
 use crate::virtual_project::is_javascript;
 
@@ -49,6 +50,9 @@ pub(crate) struct Session {
     /// What parsing the component reported.
     pub(crate) parse_diagnostics: Vec<HostDiagnostic>,
     files: ProjectFiles,
+    /// The names of each file that stand for two things at once; `None` for a
+    /// file whose script was not read.
+    shorthands: RefCell<HashMap<String, Option<HashSet<Span>>>>,
 }
 
 impl Session {
@@ -60,7 +64,29 @@ impl Session {
         let source: Arc<str> = input.text()?.into();
         let files = ProjectFiles::new(files, &paths, BTreeMap::new());
         let workspace = files.workspace(&paths, &source);
+        Self::load(files, workspace, paths, source)
+    }
 
+    /// The component at `canonical_id`, over the files this one has.
+    pub(crate) fn neighbour(&self, canonical_id: &str) -> Option<Self> {
+        let path = self.paths.external(canonical_id)?;
+        let paths = self.paths.around(path).or_else(|_| {
+            // A linked package may lie outside the root.
+            ProjectPaths::new(path, parent(path))
+        });
+        let paths = paths.ok()?;
+        let source = self.text_of(canonical_id)?;
+        let workspace = self.files.workspace(&paths, &source);
+        workspace.inject_file(self.paths.file.clone(), Arc::clone(&self.source));
+        Self::load(self.files.clone(), workspace, paths, source).ok()
+    }
+
+    fn load(
+        files: ProjectFiles,
+        workspace: MemoryWorkspace,
+        paths: ProjectPaths,
+        source: Arc<str>,
+    ) -> Result<Self, AnalyzeError> {
         let host = VerterHost::new_with_scheduler_config(
             HostConfig {
                 analysis_scope: Some(AnalysisScope::LSP),
@@ -81,7 +107,10 @@ impl Session {
         let file_language = host.language_classifier().classify(&paths.file);
         let svelte = file_language.is_svelte();
         if !svelte && file_language != verter_language::FileLanguage::vue() {
-            return Err(input.unsupported());
+            let path = paths.external(&paths.file).unwrap_or(&paths.file);
+            return Err(AnalyzeError::UnsupportedFile {
+                path: path.to_owned(),
+            });
         }
         let update = host
             .upsert(UpsertRequest {
@@ -100,6 +129,7 @@ impl Session {
             svelte,
             parse_diagnostics: update.diagnostics.diagnostics.clone(),
             files,
+            shorthands: RefCell::default(),
         })
     }
 
@@ -116,20 +146,45 @@ impl Session {
         self.files.requested()
     }
 
-    /// `span` of the file at `canonical_id` as callers see it.
-    pub(crate) fn location(&self, canonical_id: &str, span: Span) -> Option<Location> {
-        Some(Location {
-            path: self.paths.external(canonical_id)?.to_owned(),
-            range: byte_range(span),
-        })
+    /// `span` of the file at `canonical_id`, whose script declares `name`
+    /// there.
+    pub(crate) fn location(&self, canonical_id: &str, span: Span, name: &str) -> Option<Location> {
+        let path = self.paths.external(canonical_id)?;
+        let exact = self
+            .text_of(canonical_id)
+            .is_some_and(|text| is_written(&text, span, name))
+            && self.stands_alone(canonical_id, span);
+        Some(Location::at(path, byte_range(span), exact))
     }
 
-    /// `span` of the component itself.
-    pub(crate) fn own_location(&self, span: Span) -> Location {
-        Location {
-            path: self.path().to_owned(),
-            range: byte_range(span),
+    /// `span` of the component itself, whose script declares `name` there.
+    pub(crate) fn own_location(&self, span: Span, name: &str) -> Location {
+        let exact = self.is_written(span, name) && self.stands_alone(&self.paths.file, span);
+        self.written(span, exact)
+    }
+
+    /// `span` of the component itself. The caller knows whether it is exact.
+    pub(crate) fn written(&self, span: Span, exact: bool) -> Location {
+        Location::at(self.path(), byte_range(span), exact)
+    }
+
+    /// Whether `span` of the component holds `name` and nothing else.
+    pub(crate) fn is_written(&self, span: Span, name: &str) -> bool {
+        is_written(&self.source, span, name)
+    }
+
+    /// Whether the name at `span` of a script names one thing only. Not known,
+    /// and so denied, for a file whose script the engine did not read.
+    fn stands_alone(&self, canonical_id: &str, span: Span) -> bool {
+        let mut shorthands = self.shorthands.borrow_mut();
+        if !shorthands.contains_key(canonical_id) {
+            let script = self.host.scheduler_script_analysis(canonical_id);
+            let names = script.map(|script| script.shorthand_names.iter().copied().collect());
+            shorthands.insert(canonical_id.to_owned(), names);
         }
+        shorthands[canonical_id]
+            .as_ref()
+            .is_some_and(|names| !names.contains(&span))
     }
 
     /// The component's path as callers see it.
@@ -147,6 +202,10 @@ impl Session {
         }
         self.host.workspace_read().read_file(canonical_id)
     }
+}
+
+fn is_written(text: &str, span: Span, name: &str) -> bool {
+    !name.is_empty() && text.get(span.start as usize..span.end as usize) == Some(name)
 }
 
 pub(crate) fn byte_range(span: Span) -> ByteRange {

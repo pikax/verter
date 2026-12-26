@@ -1,0 +1,426 @@
+//! Where a position in a template leads.
+
+use super::support::{slice, Files};
+use verter_embed::{
+    navigate, AnalyzeError, ComponentInput, FileAccess, Location, NavigateOptions, Navigation,
+    NoFiles, RequestOutcome, ResolvedBy, TypeAnswer,
+};
+
+const PANEL: &str = r#"<script setup lang="ts">
+import Card from './Card.vue'
+import { Listed as Row, help } from './index'
+import * as Parts from './index'
+import Gone from './Gone.vue'
+import type { Entry } from './types'
+const props = defineProps<{ entries: Entry[]; size: number }>()
+const emit = defineEmits<{ done: [] }>()
+const query = 'y'
+</script>
+<template>
+  <Card :hint="query">
+    <template #header="{ label }">{{ label }}</template>
+  </Card>
+  <Row v-for="entry in entries" :entry="entry"><b>x</b></Row>
+  <Parts.Listed />
+  <Gone />
+  <Panel />
+  <Unknown />
+  <component :is="Card" />
+  <input @input="help()">{{ $props.size }} {{ $emit('done') }}
+</template>
+"#;
+
+const FORM: &str = r#"<script setup lang="ts">
+import Card from './Card.vue'
+import Gone from './Gone.vue'
+const title = 'x'
+const query = 'y'
+const open = () => {}
+</script>
+<template>
+  <Card :title item-id="1" :hint="query" @close="open" @picked="open" @row-select="open" v-model="title" v-model:query="query">
+    <template #header="{ label, wide }">{{ label }} {{ wide }}</template>
+    <template #footer>x</template>
+  </Card>
+  <Gone some="thing" />
+</template>
+"#;
+
+const LIST: &str = r#"<script setup>
+import Row from './Row.vue'
+const entries = [1]
+const keep = () => {}
+</script>
+<template><Row v-for="entry in entries" :entry="entry" @update:entry="keep" /></template>
+"#;
+
+const FIELD: &str = r#"<script setup lang="ts">
+import { vFocus, vTip as vHint, help } from './index'
+const vLocal = {}
+const open = () => {}
+</script>
+<template>
+  <input v-focus v-hint:above="1" v-local v-nowhere v-show="open" @click="open" @input="help()" @blur=" help ">
+  <i v-for="step of [open]" @click="step">x</i>
+</template>
+"#;
+
+const CARD: &str = r#"<script setup lang="ts">
+import type { Shared } from './types'
+defineProps<Shared & { title: string; itemId: string; onRowSelect?: () => void }>()
+defineEmits<{ close: []; (event: 'picked', id: number): void }>()
+const model = defineModel<string>()
+const query = defineModel<string>('query')
+defineSlots<{ header(props: { label: string; wide: boolean }): unknown }>()
+</script>
+<template><slot name="header" label="a" wide /><slot name="footer" /></template>
+"#;
+
+const ROW: &str = r#"<script>
+export default {
+  props: { entry: Object },
+  emits: ['update:entry'],
+}
+</script>
+<template><slot /></template>
+"#;
+
+const INDEX: &str = "export { default as Listed } from './Row.vue'\nexport const vFocus = {}\nexport const vTip = {}\nexport { assist as help } from './help'\n";
+const HELP: &str = "export function assist() {}\n";
+const TYPES: &str =
+    "export interface Entry { name: string }\nexport interface Shared { hint: string }\n";
+
+fn files() -> Files {
+    Files::new([
+        ("src/Card.vue", CARD),
+        ("src/Row.vue", ROW),
+        ("src/index.ts", INDEX),
+        ("src/help.ts", HELP),
+        ("src/types.ts", TYPES),
+    ])
+}
+
+/// The offset of what follows `|` in `spot`, a piece of `source` that occurs
+/// once.
+#[track_caller]
+fn offset(source: &str, spot: &str) -> usize {
+    let (before, after) = spot.split_once('|').expect("a mark");
+    let piece = format!("{before}{after}");
+    let mut found = source.match_indices(&piece);
+    let (start, _) = found.next().unwrap_or_else(|| panic!("no {piece:?}"));
+    assert_eq!(found.next(), None, "{piece:?} occurs more than once");
+    start + before.len()
+}
+
+/// `Kind file:line name`, with a `~` when the place is not exactly the name.
+fn shown(found: &Navigation, path: &str, source: &str, files: &Files) -> String {
+    let targets = found.targets.iter().map(|target| {
+        assert_eq!(target.resolved_by, ResolvedBy::Bindings);
+        let at = target.location.original().expect("an original place");
+        let text = if at.path == path {
+            source
+        } else {
+            files.text(&at.path)
+        };
+        let line = text[..at.range.start].matches('\n').count() + 1;
+        let mark = if at.exact { "" } else { "~" };
+        let name = slice(text, at.range);
+        format!("{:?} {}:{line} {name}{mark}", target.kind, at.path)
+    });
+    targets.collect::<Vec<_>>().join("; ")
+}
+
+#[track_caller]
+fn assert_leads(path: &str, source: &str, files: &Files, expected: &[(&str, &str)]) {
+    let actual: Vec<_> = expected
+        .iter()
+        .map(|(spot, _)| {
+            let input = ComponentInput::new(path, source);
+            let at = offset(source, spot);
+            let found = navigate(&input, at, files.clone(), &NavigateOptions::new())
+                .unwrap_or_else(|error| panic!("{spot}: {error}"));
+            assert_eq!(found.types, TypeAnswer::NotAsked);
+            (*spot, shown(&found, path, source, files))
+        })
+        .collect();
+    let expected: Vec<_> = expected
+        .iter()
+        .map(|(spot, leads)| (*spot, (*leads).to_owned()))
+        .collect();
+    let table: Vec<_> = actual.iter().map(|row| format!("{row:?}")).collect();
+    assert_eq!(actual, expected, "\n{}\n", table.join("\n"));
+}
+
+#[test]
+fn a_name_leads_to_the_binding_it_stands_for() {
+    assert_leads(
+        "src/Panel.vue",
+        PANEL,
+        &files(),
+        &[
+            (":hint=\"|query", "Binding src/Panel.vue:9 query"),
+            ("in |entries", "Prop src/Panel.vue:7 entries"),
+            (
+                ":entry=\"|entry\"",
+                "TemplateBinding src/Panel.vue:15 entry",
+            ),
+            ("{{ |label }}", "TemplateBinding src/Panel.vue:13 label~"),
+            (
+                "$|props.size",
+                "Declaration src/Panel.vue:7 defineProps<{ entries: Entry[]; size: number }>()~",
+            ),
+            (
+                "{{ $|emit(",
+                "Declaration src/Panel.vue:8 defineEmits<{ done: [] }>()~",
+            ),
+            // Through the module it is imported from to the one declaring it.
+            ("@input=\"|help", "Binding src/help.ts:1 assist"),
+            (":is=\"|Card", "Component src/Card.vue:1 ~"),
+        ],
+    );
+}
+
+#[test]
+fn a_tag_leads_to_the_component() {
+    assert_leads(
+        "src/Panel.vue",
+        PANEL,
+        &files(),
+        &[
+            ("<|Card :hint", "Component src/Card.vue:1 ~"),
+            ("</Car|d>", "Component src/Card.vue:1 ~"),
+            ("<|Row", "Component src/Row.vue:1 ~"),
+            ("<Parts.|Listed", "Component src/Row.vue:1 ~"),
+            ("<|Panel />", "Component src/Panel.vue:1 ~"),
+            // Its file is not there: the import is all there is.
+            ("<|Gone", "Binding src/Panel.vue:5 Gone"),
+            ("<|Unknown", ""),
+            ("<|component", ""),
+        ],
+    );
+}
+
+#[test]
+fn what_is_passed_in_leads_to_its_declaration_in_the_component() {
+    assert_leads(
+        "src/Form.vue",
+        FORM,
+        &files(),
+        &[
+            // The binding whose value it is, then the prop.
+            (
+                "<Card :|title",
+                "Binding src/Form.vue:4 title; Prop src/Card.vue:3 title",
+            ),
+            ("|item-id", "Prop src/Card.vue:3 itemId"),
+            // Declared in the type of another file.
+            (":|hint=", "Prop src/types.ts:2 hint"),
+            ("@|close", "Event src/Card.vue:4 close"),
+            ("@|picked", "Event src/Card.vue:4 'picked'~"),
+            // A listener that is declared as a prop.
+            ("@row-|select", "Prop src/Card.vue:3 onRowSelect"),
+            ("|v-model=", "Model src/Card.vue:5 defineModel<string>()~"),
+            (
+                "v-model:|query",
+                "Model src/Card.vue:6 defineModel<string>('query')~",
+            ),
+            ("#|header", "Slot src/Card.vue:7 header"),
+            ("{ |label, wide", "SlotProp src/Card.vue:7 label"),
+            ("#|footer", "Slot src/Card.vue:9 <slot name=\"footer\" />~"),
+            ("<Gone |some", ""),
+        ],
+    );
+}
+
+#[test]
+fn what_is_passed_to_an_options_component_leads_to_its_options() {
+    assert_leads(
+        "src/List.vue",
+        LIST,
+        &files(),
+        &[
+            (" |:entry=", ""),
+            (" :|entry=", "Prop src/Row.vue:3 entry"),
+            ("@|update:entry", "Event src/Row.vue:4 'update:entry'~"),
+        ],
+    );
+}
+
+#[test]
+fn a_directive_leads_to_what_it_runs() {
+    assert_leads(
+        "src/Field.vue",
+        FIELD,
+        &files(),
+        &[
+            ("<input |v-focus", "Binding src/index.ts:2 vFocus"),
+            // Imported under another name.
+            ("v-|hint:above", "Binding src/index.ts:3 vTip"),
+            ("v-hint:|above", ""),
+            ("v-|local", "Binding src/Field.vue:3 vLocal"),
+            ("v-|nowhere", ""),
+            ("v-|show", ""),
+            // The handler of an element's event.
+            ("open\" @|click", "Binding src/Field.vue:4 open"),
+            ("@|blur", "Binding src/help.ts:1 assist"),
+            ("[open]\" @|click", "TemplateBinding src/Field.vue:8 step"),
+            // It runs code of its own.
+            ("@|input", ""),
+        ],
+    );
+}
+
+#[test]
+fn a_component_leads_to_its_whole_file() {
+    let input = ComponentInput::new("src/Panel.vue", PANEL);
+    let at = offset(PANEL, "<|Card :hint");
+    let found = navigate(&input, at, files(), &NavigateOptions::new()).expect("a navigation");
+    let extent = found.targets[0].extent.expect("an extent");
+    assert_eq!(slice(CARD, extent), CARD);
+    let asked = |path: &str| {
+        let mut requests = found.requested_files.iter();
+        requests
+            .find(|request| request.path == path)
+            .map(|request| request.outcome)
+    };
+    assert_eq!(asked("src/Card.vue"), Some(RequestOutcome::Found));
+    assert_eq!(asked("src/Panel.vue"), None);
+}
+
+/// The component being edited is the one another component names, not the text
+/// its file has.
+#[test]
+fn the_given_text_is_used_wherever_the_component_is_named() {
+    let source =
+        "<script setup>\ndefineProps(['fresh'])\n</script>\n<template><Panel fresh /></template>\n";
+    let files = Files::new([(
+        "src/Panel.vue",
+        "<script setup>\ndefineProps(['stale'])\n</script>\n",
+    )]);
+    assert_leads(
+        "src/Panel.vue",
+        source,
+        &files,
+        &[("<Panel |fresh", "Prop src/Panel.vue:2 'fresh'~")],
+    );
+}
+
+#[test]
+fn a_position_in_a_script_is_left_to_the_type_host() {
+    assert_leads(
+        "src/Panel.vue",
+        PANEL,
+        &files(),
+        &[("const |query", ""), ("import |Card", "")],
+    );
+}
+
+const PAGE: &str = r#"<script lang="ts">
+  import Card from './Card.svelte'
+  let { size }: { size: number } = $props()
+  let open = $state(false)
+  const save = () => {}
+</script>
+<Card {size} title="x" bind:open onsave={save}>
+  {#snippet head(row)}{row}{/snippet}
+  <b slot="foot">x</b>
+</Card>
+{#each [1] as step}<button onclick={save}>{step}</button>{/each}
+"#;
+
+const SVELTE_CARD: &str = r#"<script lang="ts">
+  import type { Snippet } from 'svelte'
+  let { size, title, open = $bindable(), onsave, head }: {
+    size: number
+    title: string
+    open: boolean
+    onsave: () => void
+    head: Snippet<[number]>
+  } = $props()
+</script>
+{@render head(size)}
+<slot name="foot" />
+"#;
+
+#[test]
+fn svelte_markup_leads_to_the_same_kinds_of_places() {
+    assert_leads(
+        "src/Page.svelte",
+        PAGE,
+        &Files::new([("src/Card.svelte", SVELTE_CARD)]),
+        &[
+            ("<|Card", "Component src/Card.svelte:1 ~"),
+            ("</|Card", "Component src/Card.svelte:1 ~"),
+            (
+                "{|size}",
+                "Binding src/Page.svelte:3 size~; Prop src/Card.svelte:4 size",
+            ),
+            ("|title=", "Prop src/Card.svelte:5 title"),
+            (
+                "bind:|open",
+                "Binding src/Page.svelte:4 open; Prop src/Card.svelte:6 open",
+            ),
+            ("|onsave", "Prop src/Card.svelte:7 onsave"),
+            ("onsave={|save", "Binding src/Page.svelte:5 save"),
+            ("snippet |head", "Prop src/Card.svelte:8 head"),
+            (
+                "slot=\"|foot",
+                "Slot src/Card.svelte:12 <slot name=\"foot\" />~",
+            ),
+            ("{|row}", "TemplateBinding src/Page.svelte:8 row"),
+            ("{|step}", "TemplateBinding src/Page.svelte:11 step"),
+        ],
+    );
+}
+
+#[test]
+fn an_offset_that_starts_no_character_is_refused() {
+    let source = "<template>é{{ a }}</template>";
+    let inside = source.find('é').expect("a character") + 1;
+    for offset in [inside, source.len(), usize::MAX] {
+        let input = ComponentInput::new("src/Panel.vue", source);
+        assert_eq!(
+            navigate(&input, offset, NoFiles, &NavigateOptions::new()),
+            Err(AnalyzeError::InvalidOffset { offset })
+        );
+    }
+}
+
+/// Files below a root, and a linked package beside it.
+struct Linked;
+
+impl FileAccess for Linked {
+    fn read_file(&self, path: &str) -> Option<Vec<u8>> {
+        let text = match path {
+            "/kit/Button.vue" | "/work/app/node_modules/kit/Button.vue" => {
+                "<script setup>\ndefineProps(['label'])\n</script>\n"
+            }
+            "/work/app/node_modules/kit/package.json" | "/kit/package.json" => {
+                r#"{ "name": "kit" }"#
+            }
+            _ => return None,
+        };
+        Some(text.as_bytes().to_vec())
+    }
+
+    fn real_path(&self, path: &str) -> Option<String> {
+        let rest = path.strip_prefix("/work/app/node_modules/kit/");
+        Some(rest.map_or_else(|| path.to_owned(), |rest| format!("/kit/{rest}")))
+    }
+}
+
+#[test]
+fn a_component_outside_the_root_is_read_where_it_is_stored() {
+    let source = "<script setup>\nimport Button from 'kit/Button.vue'\n</script>\n<template><Button label=\"x\" /></template>\n";
+    let input = ComponentInput::new("/work/app/App.vue", source).with_root("/work/app");
+    let at = offset(source, "|label");
+    let found = navigate(&input, at, Linked, &NavigateOptions::new()).expect("a navigation");
+    let places: Vec<_> = found
+        .targets
+        .iter()
+        .filter_map(|target| target.location.original())
+        .map(|at| (at.path.as_str(), at.range.start))
+        .collect();
+    assert_eq!(places, [("/kit/Button.vue", 28)]);
+    assert!(matches!(found.targets[0].location, Location::Original(_)));
+}

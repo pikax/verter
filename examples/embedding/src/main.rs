@@ -8,7 +8,7 @@ use std::fmt::{self, Write as _};
 use std::process::ExitCode;
 
 use verter_embed::{
-    analyze, ByteRange, ComponentAnalysis, ComponentInput, ComponentTarget, FileAccess,
+    analyze, ByteRange, ComponentAnalysis, ComponentInput, ComponentTarget, FileAccess, Location,
     ReferenceTarget, RequestOutcome,
 };
 
@@ -48,6 +48,15 @@ fn report(path: &str) -> Result<String, Box<dyn std::error::Error>> {
 
 fn write_report(out: &mut String, analysis: &ComponentAnalysis, source: &str) -> fmt::Result {
     let line = |range: ByteRange| source[..range.start].matches('\n').count() + 1;
+    // Only a location in a written file has a line and a text.
+    let line_of = |at: &Location| {
+        at.original()
+            .map_or("-".to_owned(), |at| line(at.range).to_string())
+    };
+    let text_of = |at: &Location| {
+        at.original()
+            .map_or("(generated)", |at| at.range.slice(source))
+    };
 
     writeln!(out, "blocks")?;
     for block in &analysis.blocks {
@@ -75,7 +84,11 @@ fn write_report(out: &mut String, analysis: &ComponentAnalysis, source: &str) ->
         let target = match &reference.target {
             ReferenceTarget::Script(binding) => format!("{:?} in the script", binding.kind),
             ReferenceTarget::Template(binding) => {
-                format!("{:?} on line {}", binding.kind, line(binding.declaration))
+                format!(
+                    "{:?} on line {}",
+                    binding.kind,
+                    line_of(&binding.declaration)
+                )
             }
             ReferenceTarget::Builtin => "built in".to_owned(),
             _ => "not found".to_owned(),
@@ -83,8 +96,8 @@ fn write_report(out: &mut String, analysis: &ComponentAnalysis, source: &str) ->
         writeln!(
             out,
             "  {:<4} {} ({:?}): {target}",
-            line(reference.range),
-            reference.range.slice(source),
+            line_of(&reference.location),
+            text_of(&reference.location),
             reference.access,
         )?;
     }
@@ -102,10 +115,10 @@ fn write_report(out: &mut String, analysis: &ComponentAnalysis, source: &str) ->
             usage.name
         )?;
         for prop in &usage.props {
-            writeln!(out, "       prop {}", prop.name_range.slice(source))?;
+            writeln!(out, "       prop {}", text_of(&prop.name_location))?;
         }
         for event in &usage.events {
-            writeln!(out, "       event {}", event.name_range.slice(source))?;
+            writeln!(out, "       event {}", text_of(&event.name_location))?;
         }
         for slot in &usage.slots {
             writeln!(out, "       slot {}", slot.name.as_deref().unwrap_or("?"))?;

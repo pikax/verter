@@ -1,6 +1,6 @@
 //! Svelte components, through the same calls as Vue ones.
 
-use super::support::{assert_lines, Files, Texts};
+use super::support::{assert_lines, original, Files, Texts};
 use verter_embed::{
     analyze, component_of_virtual_file, support, virtual_document, virtual_project, BlockKind,
     ByteRange, ComponentAnalysis, ComponentInput, ComponentLanguage, ConstructKind, NoFiles,
@@ -155,7 +155,7 @@ fn a_surface_has_types_defaults_and_declarations() {
         r#"
         name Panel @ -
         prop title!: string @ title
-        prop max-size?: number = 3 @ 'max-size'
+        prop max-size?: number = 3 @ 'max-size'~
         prop row?: Snippet<[number]> @ row
         slot row? (arg0: -) @ row
         exposed focus: () => void @ focus
@@ -172,7 +172,7 @@ fn a_surface_without_runes_is_read_from_its_exports() {
         name Panel @ -
         prop title!: - @ title
         prop size?: - = 3 @ size
-        slot foot? (double: -) @ <slot name="foot" {double}>
+        slot foot? (double: -) @ <slot name="foot" {double}>~
         exposed reset: - @ reset
         "#,
     );
@@ -212,17 +212,17 @@ fn markup_names_lead_to_what_declares_them() {
         r#"
         count Read -> Let count @ count
         LIMIT Read -> Const LIMIT @ LIMIT
-        title Read -> Let title @ title
+        title Read -> Let title @ title~
         missing Read -> Unresolved
-        title Read -> Let title @ title
+        title (written title~) Read -> Let title @ title~
         item Read -> ForAlias item on line 18
         count Write -> Let count @ count
         count Write -> Let count @ count
         cell Read -> SlotProp cell on line 20
-        $theme Read -> Import theme @ theme
+        $theme (written $theme~) Read -> Import theme @ theme~
         item Read -> ForAlias item on line 18
         index Read -> ForAlias index on line 18
-        row Call -> Let row @ row
+        row Call -> Let row @ row~
         size Read -> Let size @ size
         input Write -> Let input @ input
         "#,
@@ -239,7 +239,7 @@ fn implicit_and_provided_names_are_told_from_unknown_ones() {
         title Read -> Let title @ title
         double Read -> Let double @ double
         $$props Read -> Builtin
-        double Read -> Let double @ double
+        double (written double~) Read -> Let double @ double
         "#,
     );
 }
@@ -251,11 +251,11 @@ fn a_usage_lists_what_it_hands_over() {
         &texts(PANEL, &files).usages(&analysed(PANEL)),
         r#"
         <Card> import Import Card @ Card from ./Card.svelte = app/Card.svelte
-          prop title [title] bound title in {title}
+          prop title [title~] bound title in {title}
           prop size [size] bound item in size={item}
           prop open [open] bound count in bind:open={count}
           event done [done] ["once"] () => count++ in on:done|once={() => count++}
-          slot head {#snippet head(cell)}{cell} {$theme}{/snippet} content "{cell} {$theme}"
+          slot head [head~] {#snippet head(cell)}{cell} {$theme}{/snippet} content "{cell} {$theme}"
           slot default {item}{index} content "{item}{index}"
           v-bind open [] count in bind:open={count}
         "#,
@@ -266,12 +266,12 @@ fn a_usage_lists_what_it_hands_over() {
     assert_lines(
         &texts(source, &files).usages(&analysed(source)),
         r#"
-        <ui.Card> import Import ui @ ui from ./ui = -
+        <ui.Card~> import Import ui @ ui from ./ui = -
           v-spread - [] Shown in {...Shown}
         <Shown> Let Shown @ Shown
           v-let a [] - in let:a
         <svelte:component> Dynamic
-        <svelte:self> SelfReference
+        <svelte:self~> SelfReference
         <Tab> ForAlias Tab on line 3
         <Gone> Unresolved
         "#,
@@ -304,7 +304,10 @@ fn what_is_not_supported_is_reported_and_leaves_the_result_incomplete() {
         // What is understood is still there.
         let last = analysis.references.last().expect("`b` is read");
         assert_eq!(
-            (last.name.as_str(), last.range.start),
+            (
+                last.name.as_str(),
+                original(Some(last.location.clone())).range.start
+            ),
             ("b", source.rfind("b}").unwrap())
         );
 
@@ -349,7 +352,11 @@ fn what_is_not_supported_is_reported_and_leaves_the_result_incomplete() {
             false,
         ),
         (
-            "<script lang=\"ts\">let props: Record<'a' | 'b', string> = $props()</script>",
+            "<script lang=\"ts\">let props: Record<string, unknown> = $props()</script>",
+            false,
+        ),
+        (
+            "<script lang=\"ts\">let props: { a: string } = $props()</script>",
             true,
         ),
     ] {
@@ -467,6 +474,8 @@ fn the_support_report_needs_no_file_and_agrees_with_the_results() {
         svelte.bindings,
         svelte.usages,
         svelte.virtual_code,
+        svelte.compilation,
+        svelte.navigation,
     ] {
         assert_eq!(level, SupportLevel::Experimental);
     }
@@ -542,7 +551,7 @@ fn a_document_is_named_after_the_component_and_its_script() {
     let found = panel.to_generated(written);
     assert!(!found.is_empty());
     for found in found {
-        let back = panel.to_original(found.range).expect("written");
+        let back = original(panel.to_original(found.range));
         assert_eq!((back.range, back.exact), (written, true));
     }
 }

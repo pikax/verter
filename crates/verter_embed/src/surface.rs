@@ -29,9 +29,10 @@ use verter_type_expr::facts::{ConstructorBindingEntry, RuntimeConstructorIdentit
 use verter_type_expr::MemberVisibility;
 
 use crate::input::AnalyzeError;
+use crate::location::Location;
 use crate::model::{
     Block, BlockKind, ComponentName, ComponentSurface, DefaultValue, Diagnostic, Event, Exposed,
-    Generic, Location, Model, Prop, Severity, Slot, SlotProp,
+    Generic, Model, Prop, Severity, Slot, SlotProp,
 };
 use crate::session::{byte_range, internal, Session};
 use crate::template::{Outlet, Template};
@@ -157,7 +158,7 @@ pub(crate) fn surface(
             .map(|field| Exposed {
                 name: field.name.clone(),
                 type_text: None,
-                declaration: Some(session.own_location(field.span)),
+                declaration: Some(session.own_location(field.span, &field.name)),
             })
             .collect();
     }
@@ -186,7 +187,7 @@ fn add_outlets(session: &Session, outlets: &[Outlet<'_>], slots: &mut Vec<Slot>)
                     type_text: None,
                     required: false,
                     props: Vec::new(),
-                    declaration: Some(session.own_location(outlet.span)),
+                    declaration: Some(session.written(outlet.span, false)),
                 });
                 slots.len() - 1
             });
@@ -218,7 +219,7 @@ fn name(session: &Session, facts: &FileAnalysisSnapshot) -> Option<ComponentName
     match declared {
         Some(field) => Some(ComponentName {
             name: field.name.clone(),
-            declaration: Some(session.own_location(field.span)),
+            declaration: Some(session.own_location(field.span, &field.name)),
         }),
         None => Some(ComponentName {
             name: file_name(session)?.to_owned(),
@@ -248,7 +249,7 @@ fn models(session: &Session, facts: &FileAnalysisSnapshot) -> Vec<Model> {
                             .map(|default| default.value.clone()),
                     },
                 ),
-                declaration: session.own_location(call.span),
+                declaration: session.written(call.span, false),
             }
         })
         .collect()
@@ -282,10 +283,13 @@ fn generics(session: &Session, blocks: &[Block]) -> Vec<Generic> {
             name: slice(parameter.name_span),
             constraint: parameter.constraint_span.map(slice),
             default: parameter.default_span.map(slice),
-            declaration: session.own_location(Span::new(
-                offset + parameter.name_span.start,
-                offset + parameter.name_span.end,
-            )),
+            declaration: session.written(
+                Span::new(
+                    offset + parameter.name_span.start,
+                    offset + parameter.name_span.end,
+                ),
+                true,
+            ),
         })
         .collect()
 }
@@ -347,11 +351,11 @@ impl Sites {
                 add(
                     &mut sites.props,
                     &prop.name,
-                    here(session, prop.span, type_text),
+                    here(session, prop.span, &prop.name, type_text),
                 );
             }
             for event in &options.emits {
-                let site = here(session, event.span, event.payload_type.clone());
+                let site = here(session, event.span, &event.name, event.payload_type.clone());
                 add(&mut sites.events, &event.name, site);
             }
         }
@@ -360,20 +364,16 @@ impl Sites {
             if call.kind == AnalyzedMacroKind::DefineModel {
                 let name = model_name(call);
                 let type_text = call.prop_fields.first().and_then(prop_type);
-                add(&mut sites.props, name, here(session, call.span, type_text));
-                add(
-                    &mut sites.events,
-                    &format!("update:{name}"),
-                    here(session, call.span, None),
-                );
+                let site = |type_text| Site {
+                    location: Some(session.written(call.span, false)),
+                    type_text,
+                };
+                add(&mut sites.props, name, site(type_text));
+                add(&mut sites.events, &format!("update:{name}"), site(None));
             }
         }
         for outlet in outlets {
-            add(
-                &mut sites.slots,
-                outlet.name,
-                here(session, outlet.span, None),
-            );
+            add(&mut sites.slots, outlet.name, outlet_site(session, outlet));
         }
         sites
     }
@@ -382,16 +382,22 @@ impl Sites {
         let mut sites = Self::default();
         let file = &session.paths.file;
         let mut takes_any_name = false;
+        let mut declared_props = 0;
         if let Ok(declared) = session.host.svelte_declared_surfaces(file) {
             let props = declared.props.as_ref();
             takes_any_name = props.is_some_and(|props| props.has_index_signature);
+            declared_props = props.map_or(0, |props| props.members.len());
             for member in declared.props.iter().flat_map(|props| props.members.iter()) {
                 if let Some(name) = member.published_name() {
                     // A snippet is a prop, a callback prop an event: the
                     // metadata says which of them a member is.
-                    add(&mut sites.props, &name, member_site(session, member));
-                    add(&mut sites.slots, &name, member_site(session, member));
-                    add(&mut sites.events, &name, member_site(session, member));
+                    add(&mut sites.props, &name, member_site(session, member, &name));
+                    add(&mut sites.slots, &name, member_site(session, member, &name));
+                    add(
+                        &mut sites.events,
+                        &name,
+                        member_site(session, member, &name),
+                    );
                 }
             }
             for member in declared
@@ -400,7 +406,11 @@ impl Sites {
                 .flat_map(|events| events.members.iter())
             {
                 if let Some(name) = member.published_name() {
-                    add(&mut sites.events, &name, member_site(session, member));
+                    add(
+                        &mut sites.events,
+                        &name,
+                        member_site(session, member, &name),
+                    );
                 }
             }
         }
@@ -410,17 +420,20 @@ impl Sites {
                     .defaults
                     .insert(default.key.clone(), default.value.clone());
             }
+            // A type that lists no name (`Record<string, unknown>`) says as
+            // little about the rest as no type.
+            let names_none = syntax.props_type.is_none() || declared_props == 0;
             for call in syntax.props_calls().iter() {
-                if takes_any_name || call.has_rest && syntax.props_type.is_none() {
+                if takes_any_name || call.has_rest && names_none {
                     sites.open.push(call.call_span);
                 }
                 for key in &call.public_keys {
-                    let site = here(session, key.span, None);
+                    let site = here(session, key.span, &key.name, None);
                     add(&mut sites.props, &key.name, site);
                 }
             }
             for prop in syntax.legacy_props.iter() {
-                let site = here(session, prop.name_span, prop.type_text.clone());
+                let site = here(session, prop.name_span, &prop.name, prop.type_text.clone());
                 add(&mut sites.props, &prop.name, site);
                 if let Some(text) = &prop.default_value {
                     sites.defaults.insert(prop.name.clone(), text.clone());
@@ -430,13 +443,14 @@ impl Sites {
                 sites.exports.push(Exposed {
                     name: export.exported_name.clone(),
                     type_text: export.type_text.clone(),
-                    declaration: Some(session.own_location(export.source_span)),
+                    declaration: Some(
+                        session.own_location(export.source_span, &export.exported_name),
+                    ),
                 });
             }
         }
         for outlet in outlets {
-            let site = here(session, outlet.span, None);
-            add(&mut sites.slots, outlet.name, site);
+            add(&mut sites.slots, outlet.name, outlet_site(session, outlet));
         }
         sites
     }
@@ -445,20 +459,21 @@ impl Sites {
     fn add_written_members(&mut self, session: &Session, call: &AnalyzedMacro) {
         if call.kind == AnalyzedMacroKind::DefineProps {
             for prop in &call.prop_fields {
-                let site = here(session, prop.span, prop_type(prop));
+                let site = here(session, prop.span, &prop.name, prop_type(prop));
                 add(&mut self.props, &prop.name, site);
             }
         }
         for event in &call.emit_fields {
-            let site = here(session, event.span, event.payload_type.clone());
+            let site = here(session, event.span, &event.name, event.payload_type.clone());
             add(&mut self.events, &event.name, site);
         }
         for slot in &call.slot_fields {
-            add(&mut self.slots, &slot.name, here(session, slot.span, None));
+            let site = here(session, slot.span, &slot.name, None);
+            add(&mut self.slots, &slot.name, site);
         }
         self.add_slot_props(&call.slot_fields);
         for member in &call.expose_fields {
-            let site = here(session, member.span.unwrap_or_default(), None);
+            let site = here(session, member.span.unwrap_or_default(), &member.name, None);
             add(&mut self.exposed, &member.name, site);
         }
     }
@@ -487,7 +502,7 @@ impl Sites {
                 continue;
             }
             if let Some(name) = member.published_name() {
-                add(sites, &name, member_site(session, member));
+                add(sites, &name, member_site(session, member, &name));
             }
         }
         match call.kind {
@@ -505,7 +520,8 @@ impl Sites {
                         .filter_map(|signature| signature.signature_span.as_ref())
                         .find(|signature| signature.span == event.span);
                     let site = Site {
-                        location: signature.and_then(|at| session.location(&at.file, at.span)),
+                        location: signature
+                            .and_then(|at| session.location(&at.file, at.span, &event.name)),
                         type_text: event.payload_type.clone(),
                     };
                     add(&mut self.events, &event.name, site);
@@ -535,15 +551,23 @@ impl Sites {
     }
 }
 
-fn here(session: &Session, span: Span, type_text: Option<String>) -> Site {
+fn here(session: &Session, span: Span, name: &str, type_text: Option<String>) -> Site {
     Site {
         // The empty default span stands for "not written in this file".
-        location: (span != Span::default()).then(|| session.own_location(span)),
+        location: (span != Span::default()).then(|| session.own_location(span, name)),
         type_text,
     }
 }
 
-fn member_site(session: &Session, member: &TypeInfoSurfaceMember) -> Site {
+/// A `<slot>` element, which declares its slot as a whole.
+fn outlet_site(session: &Session, outlet: &Outlet<'_>) -> Site {
+    Site {
+        location: Some(session.written(outlet.span, false)),
+        type_text: None,
+    }
+}
+
+fn member_site(session: &Session, member: &TypeInfoSurfaceMember, name: &str) -> Site {
     let text = |at: &CanonicalSpan| {
         let text = session.text_of(&at.file)?;
         text.get(at.span.start as usize..at.span.end as usize)
@@ -557,7 +581,7 @@ fn member_site(session: &Session, member: &TypeInfoSurfaceMember) -> Site {
         location: member
             .name_span
             .as_ref()
-            .and_then(|at| session.location(&at.file, at.span)),
+            .and_then(|at| session.location(&at.file, at.span, name)),
         type_text: type_text.map(|text| {
             let text = text.trim();
             let text = text.strip_prefix('?').unwrap_or(text);

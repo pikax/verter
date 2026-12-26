@@ -330,10 +330,33 @@ function describe(declaration) {
   const source = declaration.getSourceFile();
   const range = (node) => [node.getStart(source), node.end];
   if (ts.isSourceFile(declaration)) {
-    return { file: source.fileName, range: [0, source.end], name: [0, 0] };
+    return { file: source.fileName, range: [0, source.end], name: [0, 0], exact: false };
   }
-  const name = ts.getNameOfDeclaration(declaration) ?? declaration;
-  return { file: source.fileName, range: range(declaration), name: range(name) };
+  const name = ts.getNameOfDeclaration(declaration);
+  return {
+    file: source.fileName,
+    range: range(declaration),
+    name: range(name ?? declaration),
+    exact: isOwnName(declaration, name),
+  };
+}
+
+/** Whether `name` is an identifier that names `declaration` and nothing else. */
+function isOwnName(declaration, name) {
+  if (!name || !(ts.isIdentifier(name) || ts.isPrivateIdentifier(name))) return false;
+  if (ts.isShorthandPropertyAssignment(declaration) || ts.isExportAssignment(declaration)) {
+    return false;
+  }
+  if (ts.isImportSpecifier(declaration) || ts.isExportSpecifier(declaration)) {
+    return declaration.propertyName !== undefined;
+  }
+  // `{ title }` names a property as well, `{ ...rest }` and `[first]` do not.
+  return !(
+    ts.isBindingElement(declaration) &&
+    ts.isObjectBindingPattern(declaration.parent) &&
+    !declaration.propertyName &&
+    !declaration.dotDotDotToken
+  );
 }
 
 /** The symbol an import stands for in the end, if that can be found. */
