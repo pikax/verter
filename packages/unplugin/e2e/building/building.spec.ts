@@ -35,10 +35,9 @@ function run(cwd: string, command: string): Promise<{ status: number | null; out
   });
 }
 
-/** Runs a script of the project in `cwd` the way its reader would. */
-async function succeeds(cwd: string, script: string): Promise<void> {
-  const { status, output } = await run(cwd, `pnpm run ${script}`);
-  if (status !== 0) throw new Error(`"${script}" of ${cwd} ended with ${status}:\n${output}`);
+async function succeeds(cwd: string, command: string): Promise<void> {
+  const { status, output } = await run(cwd, command);
+  if (status !== 0) throw new Error(`"${command}" of ${cwd} ended with ${status}:\n${output}`);
 }
 
 /** The place in the original source `needle` of the built module comes from. */
@@ -59,8 +58,8 @@ function origin(directory: string, file: string, needle: string) {
 }
 
 beforeAll(async () => {
-  await succeeds(componentPackage, "build");
-  await Promise.all([succeeds(app, "build"), succeeds(host, "build")]);
+  await succeeds(componentPackage, "pnpm run build");
+  await Promise.all([succeeds(app, "pnpm run build"), succeeds(host, "pnpm run build")]);
 }, 180_000);
 
 describe("the application", () => {
@@ -131,7 +130,7 @@ describe("the host", () => {
   });
 
   it("type-checks with plain TypeScript", async () => {
-    await succeeds(host, "typecheck");
+    await succeeds(host, "pnpm run typecheck");
   }, 60_000);
 
   it("reports every wrong use of a component, at the use", () => {
@@ -182,7 +181,8 @@ describe("a component package whose entry is below the root of its sources", () 
         .replace("declarations: true", 'declarations: { tsconfig: "tsconfig.build.json" }'),
     );
     symlinkSync(join(componentPackage, "node_modules"), join(nested, "node_modules"), "junction");
-    await succeeds(nested, "build");
+    // pnpm would install the copy first, and its workspace is out of reach there.
+    await succeeds(nested, "node --run build");
 
     for (const name of ["package.json", "tsconfig.json", "src"]) {
       cpSync(join(host, name), join(user, name), { recursive: true });
@@ -197,7 +197,7 @@ describe("a component package whose entry is below the root of its sources", () 
       );
     }
     symlinkSync(nested, join(installed, "@verter-examples/building-component-package"), "junction");
-    await succeeds(user, "typecheck");
+    await succeeds(user, "node node_modules/typescript/bin/tsc");
   }, 60_000);
 });
 
