@@ -105,12 +105,18 @@ const colorOf = (selector: string): string =>
   window.getComputedStyle(window.document.querySelector(selector)!).color;
 
 describe.each(bundlers)("inline styles under %s", (name, load) => {
-  // The first build of a process loads the hundreds of modules of the bundler and
-  // of its loaders, which takes seconds from a cold disk. No test measures that.
+  // The first build of a process loads the native compiler and the hundreds of
+  // modules of the bundler, of its loaders and of Vue, which takes seconds from a
+  // cold disk. No test measures that.
   beforeAll(async () => {
-    const plain = join(directory, "plain.less");
-    writeFileSync(plain, ".plain { color: red; }\n");
-    await bundle(name, load(), plain);
+    writeFileSync(join(directory, "plain.less"), ".plain { color: red; }\n");
+    const component = join(directory, "Plain.vue");
+    writeFileSync(
+      component,
+      '<script setup>\nimport "./plain.less";\n</script>\n<template><p>plain</p></template>\n',
+    );
+    await bundle(name, load(), component);
+    require("vue");
   }, 60_000);
 
   it("compiles Less with the bundler's own loader and scopes the result", async () => {

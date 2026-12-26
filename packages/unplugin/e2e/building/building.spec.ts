@@ -1,7 +1,6 @@
 import { spawn } from "node:child_process";
 import {
   cpSync,
-  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -11,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { decode } from "@jridgewell/sourcemap-codec";
 import ts from "typescript";
@@ -55,6 +54,12 @@ function origin(directory: string, file: string, needle: string) {
     text: map.sourcesContent[source].split(/\r?\n/)[line].slice(start),
     original: map.sourcesContent[source].replaceAll("\r\n", "\n"),
   };
+}
+
+/** The compiler options of the plain host. */
+function hostOptions(): ts.CompilerOptions {
+  const { config } = ts.readConfigFile(join(host, "tsconfig.json"), ts.sys.readFile);
+  return ts.parseJsonConfigFileContent(config, ts.sys, host).options;
 }
 
 beforeAll(async () => {
@@ -134,8 +139,7 @@ describe("the host", () => {
   }, 60_000);
 
   it("reports every wrong use of a component, at the use", () => {
-    const { config } = ts.readConfigFile(join(host, "tsconfig.json"), ts.sys.readFile);
-    const { options } = ts.parseJsonConfigFileContent(config, ts.sys, host);
+    const options = hostOptions();
     const contract = join(host, "src/contract.ts");
     // The contract file expects its errors; without the directives they show.
     const source = read(contract).replaceAll("// @ts-expect-error", "// wrong:");
@@ -165,15 +169,10 @@ describe("a component package whose entry is below the root of its sources", () 
 
   it("puts each declaration where the ones of TypeScript import it from", async () => {
     const nested = join(directory, "component-package");
-    const user = join(directory, "host");
-    for (const name of ["tsconfig.json", "tsconfig.build.json"]) {
+    for (const name of ["package.json", "tsconfig.json", "tsconfig.build.json"]) {
       cpSync(join(componentPackage, name), join(nested, name));
     }
     cpSync(join(componentPackage, "src"), join(nested, "src/ui"), { recursive: true });
-    writeFileSync(
-      join(nested, "package.json"),
-      read(componentPackage, "package.json").replaceAll("dist/index.d.ts", "dist/ui/index.d.ts"),
-    );
     writeFileSync(
       join(nested, "vite.config.ts"),
       read(componentPackage, "vite.config.ts")
@@ -188,20 +187,23 @@ describe("a component package whose entry is below the root of its sources", () 
     // pnpm would install the copy first, and its workspace is out of reach there.
     await succeeds(nested, "node --run build");
 
-    for (const name of ["package.json", "tsconfig.json", "src"]) {
-      cpSync(join(host, name), join(user, name), { recursive: true });
-    }
-    const installed = join(user, "node_modules");
-    mkdirSync(join(installed, "@verter-examples"), { recursive: true });
-    for (const name of ["typescript", "vite", "vue"]) {
-      symlinkSync(
-        realpathSync(join(host, "node_modules", name)),
-        join(installed, name),
-        "junction",
-      );
-    }
-    symlinkSync(nested, join(installed, "@verter-examples/building-component-package"), "junction");
-    await succeeds(user, "node node_modules/typescript/bin/tsc");
+    const dist = join(nested, "dist");
+    const program = ts.createProgram([join(dist, "ui/index.d.ts")], {
+      ...hostOptions(),
+      types: [],
+    });
+    const declarations = program
+      .getSourceFiles()
+      .filter(({ fileName }) => resolve(fileName).startsWith(dist));
+    expect(declarations.map(({ fileName }) => relative(dist, fileName)).sort()).toEqual(
+      ["ChoiceList.d.vue.ts", "NumberField.d.vue.ts", "index.d.ts", "types.d.ts"].map((name) =>
+        join("ui", name),
+      ),
+    );
+    const problems = declarations.flatMap((file) => program.getSemanticDiagnostics(file));
+    expect(
+      problems.map(({ messageText }) => ts.flattenDiagnosticMessageText(messageText, "\n")),
+    ).toEqual([]);
   }, 60_000);
 });
 
