@@ -105,6 +105,14 @@ const colorOf = (selector: string): string =>
   window.getComputedStyle(window.document.querySelector(selector)!).color;
 
 describe.each(bundlers)("inline styles under %s", (name, load) => {
+  // The first build of a process loads the hundreds of modules of the bundler and
+  // of its loaders, which takes seconds from a cold disk. No test measures that.
+  beforeAll(async () => {
+    const plain = join(directory, "plain.less");
+    writeFileSync(plain, ".plain { color: red; }\n");
+    await bundle(name, load(), plain);
+  }, 60_000);
+
   it("compiles Less with the bundler's own loader and scopes the result", async () => {
     mount(await bundle(name, load(), lessDemo));
 
