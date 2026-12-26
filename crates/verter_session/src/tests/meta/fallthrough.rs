@@ -5440,3 +5440,48 @@ const cond = true
         "the shared closed source materializes the exact child type"
     );
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn declared_members_are_read_without_the_inherited_ones_and_replace_no_result() {
+    let project = make_project();
+    project
+        .upsert_base(
+            "/Field.vue",
+            r#"<script setup lang="ts">
+defineProps<{ label: string; hint?: string }>()
+defineEmits<{ change: [value: string] }>()
+defineSlots<{ icon(): void }>()
+</script>
+<template><input /></template>"#,
+        )
+        .unwrap();
+
+    project.host().resolver_runtime().reset_counters();
+    let declared = project
+        .host()
+        .try_get_declared_component_meta("/Field.vue")
+        .expect("nothing aborts the read")
+        .expect("the component exists");
+    let nodes = project.host().resolver_runtime().counter_snapshot();
+    let full = get_meta(&project, "/Field.vue");
+
+    assert!(declared.is_complete());
+    let declared = declared.analysis();
+    assert!(declared.accepted_props.is_empty() && declared.accepted_events.is_empty());
+    assert_eq!(
+        nodes.node_cache_misses, 0,
+        "the attributes of `<input>` are not looked at: {nodes:?}"
+    );
+    assert!(
+        full.accepted_props.iter().any(|prop| prop.name == "value"),
+        "the read of the members alone must not stand in for the component's metadata"
+    );
+    assert_eq!(format!("{:?}", declared.props), format!("{:?}", full.props));
+    assert_eq!(
+        format!("{:?}", declared.events),
+        format!("{:?}", full.events)
+    );
+    assert_eq!(format!("{:?}", declared.slots), format!("{:?}", full.slots));
+    assert_eq!(declared.props.len(), 2);
+}

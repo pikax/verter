@@ -454,6 +454,77 @@ impl VerterHost {
         })
     }
 
+    /// The component's declared members only: [`Self::try_get_component_meta`]
+    /// without the attributes and listeners it passes on to its root.
+    ///
+    /// Those take every attribute type of the root element, which costs far
+    /// more than the members do. Their fields stay empty here, so this
+    /// answer is not the component's metadata: it is never published as its
+    /// result, and each call computes it anew. A component whose inherited
+    /// surface alone is partial is complete here.
+    pub fn try_get_declared_component_meta(
+        &self,
+        canonical_or_alias: &str,
+    ) -> Result<
+        Option<crate::ComponentMetaDelivery>,
+        verter_type_engine::semantic_query::ExecutionAbort,
+    > {
+        let canonical = self.resolve_alias_or_canonical(canonical_or_alias);
+        let _ctx_guard = self.install_request_budget_context_if_none(
+            self.next_request_id(),
+            canonical.as_str(),
+            false,
+        );
+        // One capture serves the resolve and the extraction, as it does for
+        // the published result.
+        let view = crate::session_view::HostViewRef::new(self);
+        let fixed = self.capture_batch_fixed_view(&view);
+        let (executor_view, executor_fp) = fixed.executor_fixed_view();
+        let resolved = self.resolve_component_meta_with_view_and_fixed(
+            canonical.as_str(),
+            verter_type_engine::semantic_query::ProjectionMode::Expanded,
+            &view,
+            Some((executor_view, executor_fp, fixed.is_current())),
+        );
+        let overlay = std::sync::Arc::new(crate::resolver_core::CanonicalCompletionOverlay::new());
+        verter_audit::specialise!(crate::capture::installed_mode() => M, {
+            let host_ctx = crate::resolver_core::HostResolverContext::<'_, M>::from_cold_seed(
+                self,
+                fixed.cold_seed(),
+                overlay,
+            );
+            let ctx: &dyn crate::resolver_core::HostRequestContext<M> = &host_ctx;
+            let Some(resolved) = resolved else {
+                return absent_unless_aborted(ctx);
+            };
+            let dispatch =
+                &verter_type_engine::project_semantic_dispatch::ProjectSemanticDispatch::new(ctx);
+            let extract = extract_component_meta_from_resolved(
+                self,
+                canonical.as_str(),
+                &resolved,
+                false, // include_fallthrough
+                ctx,
+                dispatch,
+            );
+            let completeness = crate::meta_resolve::PublishedCompleteness::merged(
+                resolved.completeness,
+                extract.completeness,
+            );
+            if let Some(abort) =
+                verter_type_engine::semantic_query::ExecutionAbort::observed_in(completeness.get())
+            {
+                return Err(abort);
+            }
+            Ok(Some(crate::ComponentMetaDelivery::from_completeness(
+                crate::component_meta_cached_result::shared_component_meta_analysis(
+                    extract.analysis,
+                ),
+                completeness.get(),
+            )))
+        })
+    }
+
     /// Output-bearing BASE-HOST component-meta entry: produce the
     /// session-owned [`crate::meta_resolve::ComponentMetaOutput`] envelope
     /// (all 11 materialized wire type lanes), warm-cache-aware, with the

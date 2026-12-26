@@ -46,7 +46,7 @@ pub(crate) fn surface(
 ) -> Result<(ComponentSurface, Vec<Diagnostic>), AnalyzeError> {
     let delivery = session
         .host
-        .try_get_component_meta(&session.paths.file)
+        .try_get_declared_component_meta(&session.paths.file)
         .map_err(|abort| internal(format!("component metadata: {abort:?}")))?;
     let mut surface = ComponentSurface {
         name: name(session, facts),

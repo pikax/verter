@@ -435,6 +435,8 @@ The shared Rust pipeline owns all fallthrough and root inheritance semantics. `v
 
 **Authority chain**: analysis extracts `RootReachability` -- host resolves `FallthroughResolution` -- `get_component_meta()` populates `accepted_*` and `fallthrough_surface` -- FFI maps to JSON -- TS consumes.
 
+**Declared members only**: `try_get_declared_component_meta()` skips the inherited surface, whose attribute types cost far more than the members do. It leaves `accepted_*` empty and never publishes its answer as the component's result. The embedding library reads through it because it returns no inherited member.
+
 **Two consumers, one resolver.** The resolved surface answers two different questions and BOTH consume it, neither re-derives it:
 
 - READ — "what may this component pull out of `$attrs`?" -- the `$attrs` instance member (`tsc/script.rs`) and `___VERTER___Attrs` (`ide/script/type_constructs.rs`).
