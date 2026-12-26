@@ -323,13 +323,19 @@ impl Found {
     }
 
     /// The canonical id of the path as stored, for a host over `root`. It is
-    /// what is loaded, so it has to lead back to what was checked: a path that
-    /// an id spells differently in any way is refused.
+    /// what is loaded, so it has to be the path that was checked: one that an id
+    /// spells differently is refused, and where the other spelling leads is not
+    /// looked at. On Windows an id always has other separators and no `\\?\`, so
+    /// there it has to lead back.
     fn id(&self, root: &ProjectPaths) -> Result<String, TypeHostError> {
         let id = self.stored.to_str().and_then(|path| root.internal(path));
         id.filter(|id| {
-            let back = Path::new(id).canonicalize();
-            back.is_ok_and(|back| back == self.stored)
+            if cfg!(windows) {
+                let back = Path::new(id).canonicalize();
+                back.is_ok_and(|back| back == self.stored)
+            } else {
+                self.stored.as_os_str() == id.as_str()
+            }
         })
         .ok_or_else(|| TypeHostError::InvalidPath {
             path: self.stored.display().to_string(),

@@ -183,6 +183,8 @@ fn a_path_the_system_does_not_follow_names_no_compiler() {
 #[cfg(unix)]
 #[test]
 fn a_compiler_is_judged_by_where_it_is_and_not_by_another_reading_of_its_path() {
+    use std::os::unix::fs::symlink;
+
     let directory = tempfile::tempdir().expect("a directory");
     let base = directory.path().canonicalize().expect("it exists");
     let root = spelled(&base.join("root"));
@@ -207,6 +209,18 @@ fn a_compiler_is_judged_by_where_it_is_and_not_by_another_reading_of_its_path() 
     assert!(
         matches!(unspeakable, TypeHostError::InvalidPath { .. }),
         "{unspeakable:?}"
+    );
+    // The other reading leads to the same file, over a link the project has.
+    let same = package(&base, "y\\..\\alias/typescript");
+    std::fs::create_dir(base.join("root/links")).expect("a directory");
+    symlink(base.join("y\\..\\alias"), base.join("root/links/alias")).expect("a link");
+    symlink(base.join("root/links/alias"), base.join("alias")).expect("a link");
+    let alias = base.join("alias/typescript").canonicalize();
+    assert_eq!(alias.expect("it exists"), same);
+    let elsewhere = start(&same);
+    assert!(
+        matches!(elsewhere, TypeHostError::InvalidPath { .. }),
+        "{elsewhere:?}"
     );
 }
 
