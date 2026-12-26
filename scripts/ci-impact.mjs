@@ -534,10 +534,8 @@ export const PATH_FILTERS = Object.freeze({
     ...CACHED_BUILD_INPUTS,
     "packages/typescript-plugin/**",
     "packages/language-shared/**",
-    // The embedding library's example program and its live cases' packages.
-    "examples/embedding/**",
-    // The example application, whose every component its live cases check in
-    // the project the application is.
+    // The example application, whose every component the embedding library's
+    // live cases check in the project the application is.
     "examples/src/**",
     "examples/*.d.ts",
     "examples/package.json",
@@ -552,6 +550,9 @@ export const PATH_FILTERS = Object.freeze({
     "pnpm-lock.yaml",
     "pnpm-workspace.yaml",
   ],
+  // The program outside the workspace that embeds the library; its crate half
+  // is the library's dependency closure.
+  embedding: ["examples/embedding/**"],
   // Non-crate inputs of the native/WASM transport equivalence check (both
   // probes live in their packages); its crate half is either artifact's
   // dependency closure.
@@ -734,6 +735,8 @@ export const LANE_ROOTS = Object.freeze({
   editors: ["verter_lsp", "verter-editor-client"],
   // The serial real-provider lane: every package its selectors own.
   providers: [...PROVIDER_PACKAGES],
+  // The example program that has the embedding library as a dependency.
+  embedding: ["verter_embed"],
   // Compile-fail contracts: the runner crates plus every owner whose fixtures
   // the runner compiles, the isolated verter_compiler build, and the
   // generated Svelte artifact check.
@@ -793,6 +796,7 @@ export const LANE_GATES = Object.freeze({
   editor_lsp: { filters: ["editor_lsp"], impact: ["lsp"] },
   editors: { filters: ["editors"], impact: ["editors"] },
   providers: { filters: ["providers"], impact: ["providers"] },
+  embedding: { filters: ["embedding"], impact: ["embedding"] },
   compiler_contracts: { filters: ["compiler_contracts"], impact: ["compiler_contracts"] },
   bf2: { filters: ["bf2"], impact: ["bf2"] },
   svelte_conformance: { filters: ["svelte_oracle"], impact: ["svelte_conformance"] },

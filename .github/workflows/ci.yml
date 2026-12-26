@@ -63,6 +63,7 @@ jobs:
       jetbrains: ${{ steps.gates.outputs.gate_jetbrains }}
       native: ${{ steps.gates.outputs.gate_native }}
       providers: ${{ steps.gates.outputs.gate_providers }}
+      embedding: ${{ steps.gates.outputs.gate_embedding }}
       compiler_contracts: ${{ steps.gates.outputs.gate_compiler_contracts }}
       bf2: ${{ steps.gates.outputs.gate_bf2 }}
       svelte_conformance: ${{ steps.gates.outputs.gate_svelte_conformance }}
@@ -569,10 +570,6 @@ jobs:
           else
             node scripts/run-cached.mjs -- 'node scripts/provider-ci.mjs run tsgo'
           fi
-      # A workspace of its own, which no workspace build compiles. This lane
-      # already runs whenever the embedding library or its dependencies change.
-      - name: Run the embedding example
-        run: cargo run --locked --manifest-path examples/embedding/Cargo.toml
       - name: Upload provider test timings
         if: always()
         continue-on-error: true
@@ -581,6 +578,33 @@ jobs:
           name: provider-test-timings
           path: ${{ format('{0}/provider-timings/*.json', env.CARGO_TARGET_DIR || 'target') }}
           if-no-files-found: warn
+  # The program outside Verter's workspace that has the embedding library as its
+  # only Verter dependency, on every system the library is offered for. No
+  # workspace build compiles it.
+  embedding-example:
+    name: Embedding Example (${{ matrix.os }})
+    needs: detect-changes
+    if: needs.detect-changes.outputs.embedding == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.97.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          key: embedding-example
+          workspaces: examples/embedding
+      - name: Check what an embedding program relies on
+        run: cargo test --locked --manifest-path examples/embedding/Cargo.toml
+      - name: Run the example
+        run: cargo run --locked --manifest-path examples/embedding/Cargo.toml
   # Required and parallel with the shared archive build. Compile-fail fixtures
   # are standalone Cargo work, not test cases, so this job owns their cached
   # execution outside the nextest inventory.
@@ -2446,6 +2470,7 @@ jobs:
       - rust-test
       - rust-observe
       - rust-providers-live
+      - embedding-example
       - compiler-contracts
       - bf2-authoritative
       - js-build-test
