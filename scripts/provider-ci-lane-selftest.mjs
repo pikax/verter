@@ -286,13 +286,14 @@ test("provider runners use serial libtest commands instead of nextest", () => {
     const invocations = providerCargoInvocations(lane);
     assert.ok(invocations.length > 0);
     const pr = providerCargoInvocations(lane, { pullRequest: true });
-    const paired = invocations.findIndex(({ args }) => args.includes("real_provider_tests::"));
-    assert.notEqual(paired, -1);
-    assert.ok(!invocations[paired].args.includes("::nightly_scale::"));
+    assert.ok(invocations.every(({ args }) => !args.includes("::nightly_scale::")));
+    // A test asked for by its whole name is none of that tier.
     assert.deepEqual(
       pr,
-      invocations.map((call, index) =>
-        index === paired ? { ...call, args: [...call.args, "--skip", "::nightly_scale::"] } : call,
+      invocations.map((call) =>
+        call.args.includes("--exact")
+          ? call
+          : { ...call, args: [...call.args, "--skip", "::nightly_scale::"] },
       ),
     );
     for (const invocation of invocations) {

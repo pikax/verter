@@ -654,7 +654,7 @@ export const shared = 1
 "#,
         r#"
         "data-id": ComponentUse Field
-        $props: Component, the whole file
+        $props: Props { depth: number; pick?: Item }
         __VerterPublicComponent: Component, the whole file
         __VerterSelfProps: Props { depth: number; pick?: Item }
         __verter_self: Component, the whole file
@@ -1101,14 +1101,86 @@ impl Census {
 #[derive(Clone)]
 struct Examples {
     on_disk: PathBuf,
+    /// The directory of the project, and that of the examples in it.
+    root: String,
     shown: String,
+    /// The Vue ones, by their paths below `src`.
+    texts: BTreeMap<String, String>,
 }
 
 impl Examples {
+    fn new() -> Self {
+        let root = spelled(&installed());
+        let on_disk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        Self {
+            shown: format!("{root}/virtual-examples"),
+            texts: examples_below(&on_disk.join("src")),
+            on_disk,
+            root,
+        }
+    }
+
     /// Where one of the examples is on disk.
     fn on_disk(&self, path: &str) -> Option<PathBuf> {
         let rest = path.strip_prefix(&self.shown)?.strip_prefix('/')?;
         Some(self.on_disk.join(rest))
+    }
+
+    /// Follows every name in the examples `chosen` to its declarations, in one
+    /// program over them, and counts each declaration once.
+    ///
+    /// A number changes with the examples, and with which declarations a name
+    /// in them leads to.
+    fn lead_to(&self, chosen: &[&str], expected: &str) {
+        let below = format!("{}/src/", self.shown);
+        let shown: Vec<_> = chosen
+            .iter()
+            .map(|path| (format!("{below}{path}"), self.texts.get(*path).expect(path)))
+            .collect();
+        let inputs: Vec<_> = shown
+            .iter()
+            .map(|(path, text)| ComponentInput::new(path, text).with_root(&self.root))
+            .collect();
+        let project = virtual_project(&inputs, self.clone()).expect("the project");
+        let documents: Vec<(&VirtualDocument, &str)> = project
+            .documents
+            .iter()
+            .filter_map(|document| {
+                let path = document.path.strip_prefix(&below)?;
+                let given = chosen.contains(&path);
+                given.then(|| (document, &*self.texts[path]))
+            })
+            .collect();
+        assert_eq!(documents.len(), chosen.len(), "one for each example");
+
+        let mut census = Census::default();
+        let mut declarations: BTreeMap<&str, Vec<ByteRange>> = BTreeMap::new();
+        let follow: Vec<&str> = documents.iter().map(|(made, _)| &*made.file_name).collect();
+        for led in led(&installed(), &project, &follow) {
+            let path = led.to.path.strip_prefix(&below).expect("an example");
+            let source = self.texts.get(path).expect("an example");
+            census.count(led.to, source, led.declared);
+            let here = declarations.entry(&led.to.path).or_default();
+            here.push(led.declared);
+        }
+
+        // The census notices what nothing is known of. Each document has such a
+        // place: two declarations next to each other, taken as one.
+        for (document, source) in &documents {
+            let mut here = declarations.remove(&*document.path).unwrap_or_default();
+            here.sort_by_key(|declared| declared.start);
+            let noticed = here.windows(2).any(|pair| {
+                let mut both = Census::default();
+                let range = ByteRange::new(pair[0].start, pair[1].end);
+                both.count(document, source, range);
+                !both.unknown.is_empty()
+            });
+            assert!(noticed, "{}", document.path);
+        }
+
+        let counts = census.known();
+        let line = |(kind, count): (&String, &usize)| format!("{kind} {count}");
+        assert_lines(&counts.iter().map(line).collect::<Vec<_>>(), expected);
     }
 }
 
@@ -1128,60 +1200,99 @@ impl FileAccess for Examples {
     }
 }
 
-/// Follows every name in the examples to its declarations, in one program over
-/// all of them, and counts each declaration once.
-///
-/// A number changes with the examples, and with which declarations a name in
-/// them leads to. This is the largest program of the suite. Beside the other
-/// tests it has taken more than ten seconds, so it is for the Linux lane of the
-/// installed providers, which runs one test at a time. The other platforms
-/// leave it out, and none of them would count differently.
+/// One example of each feature that has any, and where one does not hold what
+/// only this feature does, a second.
+const OF_EACH_FEATURE: &[&str] = &[
+    "async/Async.setup.ts.vue",
+    "attrs/Attrs.setup.ts.vue",
+    "bindings/Bindings.setup.ts.vue",
+    "blocks/MultipleBlocks.vue",
+    "builtins/BuiltinComponents.vue",
+    "composables/App.vue",
+    "computed/Computed.vue",
+    "conditionals/Conditionals.vue",
+    "css/CssModules.vue",
+    "define-options/Full.vue",
+    "directives/CustomDirectives.vue",
+    "dynamic/Dynamic.setup.ts.vue",
+    "edge-cases/EdgeCases.vue",
+    "emits/EmitsPatterns.vue",
+    "events/Events.setup.ts.vue",
+    "expose/GenericExpose.vue",
+    "functional/Functional.setup.ts.vue",
+    "generic/App.vue",
+    "generics/Generics.setup.ts.vue",
+    "import/App.vue",
+    "imports/ImportPatterns.vue",
+    "infer/Function.setup.ts.vue",
+    "jsx/UseJsx.vue",
+    "lifecycle/LifecycleHooks.vue",
+    "model/Comp.vue",
+    "options/Comp.setup.vue",
+    "options/OptionsComplete.parser.vue",
+    "props-emits/PropsEmits.setup.ts.vue",
+    "props/PropsPatterns.vue",
+    "provide-inject/Provider.vue",
+    "reactivity/Reactivity.vue",
+    "refs/TemplateRefs.vue",
+    "simple/App.setup.vue",
+    "slot/Comp.vue",
+    "slots/GenericSlots.vue",
+    "slots/UseSlots.vue",
+    "template-refs/TemplateRefs.setup.ts.vue",
+    "templates/TemplateExpressions.vue",
+    "typescript/TypeScriptPatterns.vue",
+    "v-for/VForPatterns.vue",
+    "v-if/compound.vue",
+    "v-model/VModelModifiers.vue",
+    "watch/Watch.vue",
+];
+
+/// The smaller version of [`nightly_scale`]'s, which keeps its guarantees: it
+/// follows every name of an example of each feature, and the numbers hold every
+/// kind of declaration that all the examples have.
 #[test]
-#[cfg_attr(
-    not(target_os = "linux"),
-    ignore = "runs in the Linux provider lane only: over ten seconds beside other tests"
-)]
-fn what_the_examples_lead_to_is_accounted_for() {
-    let package = installed();
-    let root = spelled(&package);
-    let examples = Examples {
-        on_disk: Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples"),
-        shown: format!("{root}/virtual-examples"),
-    };
-    let mut paths = Vec::new();
-    sources(&examples.on_disk.join("src"), &mut paths);
-    paths.retain(|path| path.extension().is_some_and(|extension| extension == "vue"));
-    paths.sort();
-    let texts: BTreeMap<String, String> = paths
-        .iter()
-        .map(|path| {
-            let shown = path.strip_prefix(&examples.on_disk).expect("below it");
-            let shown = format!("{}/{}", examples.shown, spelled(shown));
-            let text = std::fs::read_to_string(path).expect("a UTF-8 example");
-            (shown, text)
-        })
-        .collect();
-
-    let inputs: Vec<_> = texts
-        .iter()
-        .map(|(path, text)| ComponentInput::new(path, text).with_root(&root))
-        .collect();
-    let project = virtual_project(&inputs, examples.clone()).expect("the project");
-    let documents = project.documents.iter();
-    let follow: Vec<&str> = documents.map(|document| &*document.file_name).collect();
-    assert!(inputs.len() > 100, "the examples were found");
-    assert_eq!(follow.len(), inputs.len(), "a document for each example");
-
-    let mut census = Census::default();
-    for led in led(&package, &project, &follow) {
-        let source = texts.get(&led.to.path).expect("an example");
-        census.count(led.to, source, led.declared);
-    }
-    let counts = census.known();
-    let line = |(kind, count): (&String, &usize)| format!("{kind} {count}");
-    assert_lines(
-        &counts.iter().map(line).collect::<Vec<_>>(),
+fn what_an_example_of_each_feature_leads_to_is_accounted_for() {
+    let examples = Examples::new();
+    let feature = |path: &str| path.split('/').next().map(str::to_owned);
+    let features: BTreeSet<_> = examples.texts.keys().map(|path| feature(path)).collect();
+    let chosen: BTreeSet<_> = OF_EACH_FEATURE.iter().map(|path| feature(path)).collect();
+    assert_eq!(chosen, features, "the features with an example here");
+    examples.lead_to(
+        OF_EACH_FEATURE,
         r"
+        Component 134
+        ComponentUse 74
+        Element 276
+        Emits 5
+        EventHandler 37
+        Exposed 2
+        GenericParameter 16
+        Helper 5085
+        Model 4
+        Props 31
+        ProvidedSlot 1
+        ScriptBinding 214
+        Slots 2
+        TemplateExpression 33
+        TemplateRef 15
+        written 484
+        ",
+    );
+}
+
+/// The largest program of the suite, which takes too long beside other tests.
+mod nightly_scale {
+    use super::Examples;
+
+    #[test]
+    fn what_all_the_examples_lead_to_is_accounted_for() {
+        let examples = Examples::new();
+        let all: Vec<&str> = examples.texts.keys().map(|path| &**path).collect();
+        assert!(all.len() > 100, "the examples were found");
+        examples.lead_to(
+            &all,
+            r"
         Component 740
         ComponentUse 262
         Element 1561
@@ -1198,18 +1309,32 @@ fn what_the_examples_lead_to_is_accounted_for() {
         TemplateExpression 135
         TemplateRef 31
         written 2435
-        ",
-    );
+            ",
+        );
+    }
+}
+
+/// The Vue examples below `root`: the path of each from there, and its text.
+fn examples_below(root: &Path) -> BTreeMap<String, String> {
+    let mut paths = Vec::new();
+    sources(root, &mut paths);
+    paths.retain(|path| path.extension().is_some_and(|extension| extension == "vue"));
+    let below = |path: PathBuf| {
+        let shown = spelled(path.strip_prefix(root).expect("below it"));
+        let text = std::fs::read_to_string(path).expect("a UTF-8 example");
+        (shown, text)
+    };
+    paths.into_iter().map(below).collect()
 }
 
 #[test]
 fn every_declaration_in_the_first_half_of_the_examples_is_accounted_for() {
-    inventoried(|paths| &paths[..paths.len() / 2]);
+    inventoried(|all| &all[..all.len() / 2]);
 }
 
 #[test]
 fn every_declaration_in_the_second_half_of_the_examples_is_accounted_for() {
-    inventoried(|paths| &paths[paths.len() / 2..]);
+    inventoried(|all| &all[all.len() / 2..]);
 }
 
 /// Asks what each declaration stands for in the documents of the examples
@@ -1217,21 +1342,15 @@ fn every_declaration_in_the_second_half_of_the_examples_is_accounted_for() {
 ///
 /// This also holds those no name leads to. TypeScript finds them when it binds
 /// the documents, so the types of Vue and of the browser are not needed.
-fn inventoried(half: fn(&[PathBuf]) -> &[PathBuf]) {
+fn inventoried(half: fn(&[(String, String)]) -> &[(String, String)]) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/src");
-    let mut paths = Vec::new();
-    sources(&root, &mut paths);
-    paths.retain(|path| path.extension().is_some_and(|extension| extension == "vue"));
-    paths.sort();
-    let paths = half(&paths);
-    assert!(paths.len() > 50, "the examples were found");
-    let examples: Vec<_> = paths
+    let examples: Vec<_> = examples_below(&root).into_iter().collect();
+    let examples = half(&examples);
+    assert!(examples.len() > 50, "the examples were found");
+    let examples: Vec<_> = examples
         .iter()
-        .map(|path| {
-            let shown = path.strip_prefix(&root).expect("below the root");
-            let shown = format!("/{}", shown.to_string_lossy().replace('\\', "/"));
-            let source = std::fs::read_to_string(path).expect("a UTF-8 example");
-            let document = virtual_document(&ComponentInput::new(&shown, &source));
+        .map(|(path, source)| {
+            let document = virtual_document(&ComponentInput::new(&format!("/{path}"), source));
             (document.expect("a component"), source)
         })
         .collect();
