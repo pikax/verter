@@ -510,6 +510,15 @@ hosts share nothing and can run side by side.
   `index` under `classic` too. TypeScript files and declarations in a directory
   come before JavaScript of the same name beside it, as in `node10`, under every
   `moduleResolution`.
+- Known on 26 December 2026, repaired in a follow-up: in a virtual program whose
+  inputs have different roots, a declaration that the input of an earlier root
+  reached only over a link that later disappears keeps that root for its own
+  package lookups, so a package above it can be missed (`Walk::settle` in
+  `virtual_project.rs`).
+- Known on 26 December 2026, repaired in a follow-up: under `node10`, a `paths`
+  mapping that names a JavaScript file explicitly after a wildcard that leads to
+  the same file prefers the package of declarations (`@types`) to that file
+  (`tsconfig_paths_resolution.rs`).
 - `typesVersions` in a `package.json` and `${configDir}` in a `tsconfig.json` are
   not read.
 - The `exports` of a package are followed under every `moduleResolution`, and their
