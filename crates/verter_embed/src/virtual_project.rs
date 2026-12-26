@@ -296,7 +296,7 @@ impl Group {
     fn program(&self, files: &ProjectFiles) -> Program {
         let config = self.configuration.as_ref();
         let config = config.and_then(|config| config.tsconfig_path.as_deref());
-        files.program(config, self.inputs.iter().map(|input| &*input.root))
+        files.program(config, &self.inputs)
     }
 
     /// Everything the program over the inputs needs, without the paths that

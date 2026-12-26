@@ -215,20 +215,9 @@ impl ProjectFiles {
         workspace
     }
 
-    /// The program that `configuration` gives its options, over inputs below
-    /// `roots`.
-    pub(crate) fn program<'a>(
-        &self,
-        configuration: Option<&str>,
-        roots: impl IntoIterator<Item = &'a str>,
-    ) -> Program {
-        // A directory sorts before what is inside it.
-        let mut outermost: Vec<&str> = Vec::new();
-        for root in roots.into_iter().collect::<BTreeSet<_>>() {
-            if !outermost.iter().any(|outer| is_inside(root, outer)) {
-                outermost.push(root);
-            }
-        }
+    /// The program that `configuration` gives its options, over `inputs`.
+    pub(crate) fn program(&self, configuration: Option<&str>, inputs: &[ProjectPaths]) -> Program {
+        let roots: BTreeSet<&str> = inputs.iter().map(|input| &*input.root).collect();
         let scope = |root: &str| {
             // Without the projects the configuration refers to: each is a
             // program of its own, and its options say nothing of this one.
@@ -251,7 +240,11 @@ impl ProjectFiles {
             })
         };
         Program {
-            scopes: outermost.into_iter().map(scope).collect(),
+            scopes: roots.into_iter().map(scope).collect(),
+            inputs: inputs
+                .iter()
+                .map(|input| (input.file.clone(), input.root.clone()))
+                .collect(),
         }
     }
 
@@ -318,16 +311,26 @@ impl ProjectFiles {
 /// the options of that program's configuration, as TypeScript does it, and not
 /// with those of a configuration that lies nearer to the importing file.
 pub(crate) struct Program {
-    /// One for each root that is in no other, in path order.
+    /// One for each root an input names, in path order.
     scopes: Vec<Rc<Scope>>,
+    /// The root of each input.
+    inputs: HashMap<String, String>,
 }
 
 impl Program {
-    /// Where the file at `canonical_id` belongs. This depends on the file and
-    /// on the roots alone, not on which input leads to it.
+    /// Where the file at `canonical_id` belongs: an input to its own root, and
+    /// any other file to the narrowest root around it, so that nobody's lookup
+    /// gets wider because of another input. This depends on the file and on the
+    /// inputs, not on which of them leads to it.
     pub(crate) fn scope(&self, canonical_id: &str) -> Rc<Scope> {
-        let holds = |scope: &&Rc<Scope>| is_inside(canonical_id, &scope.root);
-        Rc::clone(self.scopes.iter().find(holds).unwrap_or(&self.scopes[0]))
+        let own = self.inputs.get(canonical_id);
+        let belongs = |scope: &&Rc<Scope>| match own {
+            Some(root) => scope.root == *root,
+            None => is_inside(canonical_id, &scope.root),
+        };
+        // A directory sorts before what is inside it.
+        let narrowest = self.scopes.iter().rfind(belongs);
+        Rc::clone(narrowest.unwrap_or(&self.scopes[0]))
     }
 
     #[cfg(test)]
