@@ -37,6 +37,7 @@ mod completion_detail;
 mod definition;
 mod diagnostics;
 mod document_symbols;
+mod embedding;
 mod external_ts_baseline;
 mod flow_check;
 mod flow_narrowing;
