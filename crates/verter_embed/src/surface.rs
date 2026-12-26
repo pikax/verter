@@ -381,7 +381,10 @@ impl Sites {
     fn of_svelte(session: &Session, outlets: &[Outlet<'_>]) -> Self {
         let mut sites = Self::default();
         let file = &session.paths.file;
+        let mut takes_any_name = false;
         if let Ok(declared) = session.host.svelte_declared_surfaces(file) {
+            let props = declared.props.as_ref();
+            takes_any_name = props.is_some_and(|props| props.has_index_signature);
             for member in declared.props.iter().flat_map(|props| props.members.iter()) {
                 if let Some(name) = member.published_name() {
                     // A snippet is a prop, a callback prop an event: the
@@ -408,7 +411,7 @@ impl Sites {
                     .insert(default.key.clone(), default.value.clone());
             }
             for call in syntax.props_calls().iter() {
-                if call.has_rest && syntax.props_type.is_none() {
+                if takes_any_name || call.has_rest && syntax.props_type.is_none() {
                     sites.open.push(call.call_span);
                 }
                 for key in &call.public_keys {

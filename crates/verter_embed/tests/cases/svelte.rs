@@ -336,6 +336,22 @@ fn what_is_not_supported_is_reported_and_leaves_the_result_incomplete() {
             "<script lang=\"ts\">let { a, ...rest }: { a: string } = $props()</script>",
             true,
         ),
+        (
+            "<script lang=\"ts\">let props: { [key: string]: string } = $props()</script>",
+            false,
+        ),
+        (
+            "<script lang=\"ts\">interface Any { a: string; [key: `on${string}`]: string }\nlet { a }: Any = $props()</script>",
+            false,
+        ),
+        (
+            "<script lang=\"ts\">type Any = { a: string } & { [key: string]: string }\nlet props: Any = $props()</script>",
+            false,
+        ),
+        (
+            "<script lang=\"ts\">let props: Record<'a' | 'b', string> = $props()</script>",
+            true,
+        ),
     ] {
         let source = format!("{script}\n<p></p>\n");
         let analysis = analysed(&source);
