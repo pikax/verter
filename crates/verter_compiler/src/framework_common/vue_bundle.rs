@@ -21,8 +21,8 @@ use crate::compile_request::{
 };
 use crate::framework_common::carrier_compiler::{
     CarrierCompileOutcome, CompileUnsupported, IdeOutput, QualifiedRuntimeStyle,
-    RuntimeCompileOptions, RuntimeCompileOutput, RuntimeDiagnostic, RuntimeOutputDescriptor,
-    RuntimeScriptBlock, RuntimeTemplateBlock, SourceMapFidelity,
+    RuntimeCompileOptions, RuntimeCompileOutput, RuntimeDiagnostic, RuntimeDiagnosticSeverity,
+    RuntimeOutputDescriptor, RuntimeScriptBlock, RuntimeTemplateBlock, SourceMapFidelity,
 };
 use crate::framework_common::vue_carrier_frontend::VueCarrierFrontend;
 use crate::framework_common::FrameworkParseArtifact;
@@ -307,10 +307,63 @@ pub(crate) fn vue_carrier_bundle(
         }
     }
     if opts.want_main && !bundle.has_errors() {
-        emit_assembled_vue_main(&mut bundle, parsed, opts)
-            .map_err(|failure| CompileUnsupported::VueMainAssemblyFailed(failure.to_string()))?;
+        if let Err(failure) = emit_assembled_vue_main(&mut bundle, parsed, opts) {
+            let syntax_errors = authored_syntax_errors(artifact, parsed, source, opts);
+            if syntax_errors.is_empty() {
+                return Err(CompileUnsupported::VueMainAssemblyFailed(
+                    failure.to_string(),
+                ));
+            }
+            // Lowering reports a broken expression as a warning, because an
+            // editor still wants its output. Without a module it is an error.
+            bundle.diagnostics.retain(|diagnostic| {
+                !syntax_errors
+                    .iter()
+                    .any(|error| error.span == diagnostic.span && error.code == diagnostic.code)
+            });
+            bundle.diagnostics.extend(syntax_errors);
+        }
     }
     Ok(CarrierCompileOutcome::Produced(bundle))
+}
+
+/// The places where the carrier's own scripts and template expressions do not
+/// parse. A generated module that does not parse says nothing about the
+/// authored text; these errors do. A block whose bytes come from elsewhere has
+/// no place in `source` and is left out.
+fn authored_syntax_errors(
+    artifact: &FrameworkParseArtifact,
+    parsed: &ParsedSfc,
+    source: &str,
+    opts: &RuntimeCompileOptions,
+) -> Vec<RuntimeDiagnostic> {
+    use super::registered_carrier_projection::{template_facts_from_catalog, TemplateFactsBasis};
+
+    let content = &opts.block_content;
+    let mut errors = Vec::new();
+    if content.script.is_none() && content.script_setup.is_none() {
+        for error in crate::script::prepared::syntax_errors(source, parsed) {
+            errors.push(RuntimeDiagnostic {
+                severity: RuntimeDiagnosticSeverity::Error,
+                code: "XInvalidExpression".to_string(),
+                message: error.message,
+                span: error.span,
+            });
+        }
+    }
+    if content.template.is_none() {
+        let facts = template_facts_from_catalog(artifact, source, TemplateFactsBasis::Recovered);
+        errors.extend(
+            facts
+                .into_iter()
+                .flat_map(|facts| facts.diagnostics)
+                .map(|diagnostic| RuntimeDiagnostic {
+                    severity: RuntimeDiagnosticSeverity::Error,
+                    ..diagnostic
+                }),
+        );
+    }
+    errors
 }
 
 fn vue_ide_only_request(
@@ -3741,6 +3794,61 @@ mod tests {
             .expect("Main demand assembles");
         assert_eq!(crate::assembly::vue_main_assembly_count(), 1);
         assert!(assembled.main.is_some());
+    }
+
+    /// Naming only the generated module would leave the author without a place
+    /// to look.
+    #[test]
+    fn authored_syntax_errors_replace_a_failed_assembly() {
+        for (source, at) in [
+            (
+                "<script setup>\nconst a = ;\n</script>\n<template><i>{{ a }}</i></template>",
+                "const a = ".len() + "<script setup>\n".len(),
+            ),
+            (
+                "<script>\nexport default {\n  name: 'A' 'B'\n}\n</script>",
+                "<script>\nexport default {\n  name: 'A' ".len(),
+            ),
+            (
+                "<template>\n  <i :title=\"b +\">x</i>\n</template>",
+                "<template>\n  <i :title=\"".len(),
+            ),
+            (
+                "<template>\n  <i>{{ a + }}</i>\n</template>",
+                "<template>\n  <i>{{ ".len(),
+            ),
+        ] {
+            let artifact = artifact_for(source);
+            let alloc = oxc_allocator::Allocator::new();
+            let bundle = DirectBundleDriver
+                .compile_bundle_expect_produced(
+                    source,
+                    &artifact,
+                    &RuntimeCompileOptions {
+                        want_runtime: true,
+                        want_main: true,
+                        filename: Some("Broken.vue".to_string()),
+                        ..Default::default()
+                    },
+                    &alloc,
+                )
+                .unwrap_or_else(|refusal| panic!("{source}: {refusal:?}"));
+            assert!(bundle.main.is_none(), "{source}");
+            let errors: Vec<_> = bundle
+                .diagnostics
+                .iter()
+                .filter(|diagnostic| diagnostic.severity == RuntimeDiagnosticSeverity::Error)
+                .collect();
+            let [error] = errors.as_slice() else {
+                panic!("{source}: {:?}", bundle.diagnostics);
+            };
+            let span = error.span;
+            assert!(
+                (at..at + 6).contains(&(span.start as usize)),
+                "{source}: {span:?} {}",
+                error.message
+            );
+        }
     }
 
     #[test]

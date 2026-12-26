@@ -12,7 +12,7 @@
 //! object/array shapes, binding kinds) come from the single parse. Semantic
 //! normalization and type resolution arrive separately through macro DTOs.
 
-use crate::parser::types::RootNodeScript;
+use crate::parser::types::{ParsedSfc, RootNodeScript};
 use crate::utils::oxc::vue::{parse_script, ScriptMode, ScriptParseResult};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::Program;
@@ -210,4 +210,47 @@ impl<'alloc> PreparedCompanion<'alloc> {
     pub fn parse_result(&self) -> &ScriptParseResult<'alloc> {
         &self.parse_result
     }
+}
+
+/// A place where a script does not parse, in carrier coordinates.
+pub(crate) struct ScriptSyntaxError {
+    pub message: String,
+    pub span: crate::common::Span,
+}
+
+/// The syntax errors of the carrier's script blocks, in source order.
+///
+/// Parses the blocks again, so it is for a compile that has already failed.
+pub(crate) fn syntax_errors(source: &str, parsed: &ParsedSfc) -> Vec<ScriptSyntaxError> {
+    let mut found = Vec::new();
+    for script in [parsed.script(), parsed.script_setup()]
+        .into_iter()
+        .flatten()
+    {
+        let Some(content) = script.content else {
+            continue;
+        };
+        let text = &source[content.start as usize..content.end as usize];
+        let allocator = Allocator::new();
+        let source_type = source_type_from_lang(script.lang.as_ref());
+        for error in Parser::new(&allocator, text, source_type)
+            .parse()
+            .diagnostics
+        {
+            let label = error
+                .labels
+                .iter()
+                .find(|label| label.primary())
+                .or_else(|| error.labels.first());
+            let (start, end) = label.map_or((0, text.len() as u32), |label| {
+                (label.offset(), label.offset() + label.len())
+            });
+            found.push(ScriptSyntaxError {
+                message: error.message.to_string(),
+                span: crate::common::Span::new(content.start + start, content.start + end),
+            });
+        }
+    }
+    found.sort_by_key(|error| error.span.start);
+    found
 }
