@@ -60,31 +60,36 @@ export async function checkTypes(root: string, options: TypeCheckOptions): Promi
   if (!existsSync(tsconfig)) {
     throw new Error(`[verter] "typeCheck" needs a tsconfig, and ${tsconfig} does not exist`);
   }
-  const run = await runChecker(checkerLauncher(root), tsconfig, root);
+  const run = await runNode([checkerLauncher(root), "-p", tsconfig], root);
   const failure = checkerFailure(tsconfig, run);
   if (failure) throw failure;
 }
 
 /** The launcher of the `verter-tsc` package installed for the project, or for this package. */
 function checkerLauncher(root: string): string {
-  for (const from of [join(resolve(root), "package.json"), import.meta.url]) {
-    try {
-      return join(dirname(createRequire(from).resolve("verter-tsc/package.json")), "bin/run.js");
-    } catch {
-      // Not installed there.
-    }
-  }
+  const directory = installedPackage(root, "verter-tsc");
+  if (directory !== null) return join(directory, "bin/run.js");
   throw new Error(
     `[verter] "typeCheck" needs the "verter-tsc" package, which is not installed for ${root}`,
   );
 }
 
-function runChecker(launcher: string, tsconfig: string, cwd: string): Promise<CheckerRun> {
+/** The directory of a package installed for the project, or for this package. */
+export function installedPackage(root: string, name: string): string | null {
+  for (const from of [join(resolve(root), "package.json"), import.meta.url]) {
+    try {
+      return dirname(createRequire(from).resolve(`${name}/package.json`));
+    } catch {
+      // Not installed there.
+    }
+  }
+  return null;
+}
+
+/** Runs a script of an installed package in a process of its own. */
+export function runNode(args: readonly string[], cwd: string): Promise<CheckerRun> {
   return new Promise((done, fail) => {
-    const child = spawn(process.execPath, [launcher, "-p", tsconfig], {
-      cwd,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const child = spawn(process.execPath, args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
     child.stdout.setEncoding("utf8").on("data", (text: string) => (stdout += text));

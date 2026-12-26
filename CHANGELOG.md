@@ -17,7 +17,7 @@ For programs that embed Verter (`verter_embed`), covered by the
 For Vue builds with `@verter/unplugin`, described in
 [Building](docs/building.md):
 
-- Write a declaration file for each Vue component of a library build (`declarations`), so a host type-checks with plain TypeScript
+- Write a declaration file for each Vue component of a library build (`declarations`), in the layout of the tsconfig's `rootDir`, so a host type-checks with plain TypeScript
 - Run Verter's checker in the build (`typeCheck`), which then fails at the error's place in the `.vue` file
 - Set Vue's feature flags under Vite unless the project sets them
 

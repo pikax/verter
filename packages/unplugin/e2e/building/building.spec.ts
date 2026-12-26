@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import {
   cpSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -156,6 +157,47 @@ describe("the host", () => {
       return file?.getLineAndCharacterOfPosition(start).line;
     });
     expect(reported).toEqual(wrong.map((row) => row + 1));
+  }, 60_000);
+});
+
+describe("a component package whose entry is below the root of its sources", () => {
+  const directory = realpathSync.native(mkdtempSync(join(tmpdir(), "verter-nested-")));
+  afterAll(() => rmSync(directory, { recursive: true, force: true }));
+
+  it("puts each declaration where the ones of TypeScript import it from", async () => {
+    const nested = join(directory, "component-package");
+    const user = join(directory, "host");
+    for (const name of ["tsconfig.json", "tsconfig.build.json"]) {
+      cpSync(join(componentPackage, name), join(nested, name));
+    }
+    cpSync(join(componentPackage, "src"), join(nested, "src/ui"), { recursive: true });
+    writeFileSync(
+      join(nested, "package.json"),
+      read(componentPackage, "package.json").replaceAll("dist/index.d.ts", "dist/ui/index.d.ts"),
+    );
+    writeFileSync(
+      join(nested, "vite.config.ts"),
+      read(componentPackage, "vite.config.ts")
+        .replace("src/index.ts", "src/ui/index.ts")
+        .replace("declarations: true", 'declarations: { tsconfig: "tsconfig.build.json" }'),
+    );
+    symlinkSync(join(componentPackage, "node_modules"), join(nested, "node_modules"), "junction");
+    await succeeds(nested, "build");
+
+    for (const name of ["package.json", "tsconfig.json", "src"]) {
+      cpSync(join(host, name), join(user, name), { recursive: true });
+    }
+    const installed = join(user, "node_modules");
+    mkdirSync(join(installed, "@verter-examples"), { recursive: true });
+    for (const name of ["typescript", "vite", "vue"]) {
+      symlinkSync(
+        realpathSync(join(host, "node_modules", name)),
+        join(installed, name),
+        "junction",
+      );
+    }
+    symlinkSync(nested, join(installed, "@verter-examples/building-component-package"), "junction");
+    await succeeds(user, "typecheck");
   }, 60_000);
 });
 

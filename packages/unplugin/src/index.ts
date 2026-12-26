@@ -26,7 +26,13 @@ import {
   transformIncludes,
 } from "./core/pipeline/plan";
 import type { HookOutput } from "./core/pipeline/plan";
-import { commonDirectory, componentDeclaration, declarationName } from "./core/declarations";
+import {
+  commonDirectory,
+  componentDeclaration,
+  declarationName,
+  declarationRoot,
+} from "./core/declarations";
+import { locatedError } from "./core/diagnostics";
 import { checkTypes } from "./core/type-check";
 import { styleRequestOf, type ScopedStyleLoaderOptions } from "./scoped-style-loader";
 
@@ -35,6 +41,7 @@ export type {
   VerterFrameworkLanguage,
   HmrStrategy,
   Options,
+  DeclarationOptions,
   TypeCheckOptions,
 } from "./core/types";
 
@@ -216,12 +223,25 @@ function createFrameworkFactory(
         }
       }
 
+      if (declarations.size === 0) return;
+
       const entries = Object.values(bundle)
         .filter((chunk) => chunk.isEntry && chunk.facadeModuleId)
         .map((chunk) => canonicalizeId(chunk.facadeModuleId as string))
         .filter(owned);
-      const base = commonDirectory([...entries, ...declarations.keys()]);
+      const stated = await declarationRoot(
+        active.binding.root,
+        opts.declarations === true ? {} : opts.declarations,
+      );
+      const base =
+        stated === null
+          ? commonDirectory([...entries, ...declarations.keys()])
+          : canonicalizeId(stated);
       for (const [carrier, source] of declarations) {
+        if (!carrier.startsWith(`${base}/`)) {
+          const message = `cannot write a declaration file: it is outside "rootDir", ${base}`;
+          throw locatedError([{ file: carrier, message }]);
+        }
         const fileName = declarationName(carrier.slice(base.length + 1));
         this.emitFile({ type: "asset", fileName, source });
       }

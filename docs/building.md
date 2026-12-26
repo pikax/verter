@@ -113,10 +113,17 @@ after Vite, with a tsconfig that finds the components' declarations in `dist`:
 }
 ```
 
-Declaration files keep the layout of the sources, starting at the deepest
-directory that holds the entry and every component, as `tsc` does with its own.
-A declaration imports `./types` when its component does, so both have to land in
-the same directory: here `src/` becomes `dist/` for either tool.
+A declaration imports `./types` when its component does, so both tools have to
+write the same layout: here `src/` becomes `dist/` for either. `tsc` starts at
+its `rootDir`. Verter reads the `rootDir` of `tsconfig.json`; when that states
+none, it starts at the deepest directory that holds the entry and every
+component. That is another directory when the entry is nested, say
+`src/ui/index.ts` with `rootDir` `src`. Name the tsconfig `tsc` runs with, and
+Verter takes its `rootDir`:
+
+```ts
+verter({ declarations: { tsconfig: "tsconfig.build.json" } });
+```
 
 ### Using the package
 

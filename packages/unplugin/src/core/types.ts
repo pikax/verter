@@ -15,6 +15,16 @@ export type BlockPreprocessor = (
 
 export type VerterFrameworkLanguage = "auto" | "vue" | "sveltejs";
 
+/** How `declarations` lays out its files. */
+export interface DeclarationOptions {
+  /**
+   * The tsconfig `tsc` writes the declarations of the `.ts` files with, from
+   * the project root. It has to state its `rootDir`.
+   * @default "tsconfig.json"
+   */
+  tsconfig?: string;
+}
+
 export interface TypeCheckOptions {
   /**
    * The tsconfig that covers the components, from the project root.
@@ -64,10 +74,12 @@ export interface VerterPluginOptions {
    * output, from Verter's own analysis: props, emitted events, slots and
    * generic parameters. `src/Field.vue` gives `Field.d.vue.ts`, the name
    * TypeScript looks up for `import … from "./Field.vue"`. Offered under Vite,
-   * Rollup and Rolldown, for Vue components.
+   * Rollup and Rolldown, for Vue components. The files keep the layout of the
+   * sources below the `rootDir` of the tsconfig, or below the deepest directory
+   * that holds the entries and the components when `tsconfig.json` states none.
    * @default false
    */
-  declarations?: boolean;
+  declarations?: boolean | DeclarationOptions;
   /**
    * Check the project's types with `verter-tsc` when a build starts, and fail
    * the build at the first type error. Needs the `verter-tsc` package. A Vite

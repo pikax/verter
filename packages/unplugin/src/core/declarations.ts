@@ -1,5 +1,9 @@
+import { existsSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import type { VerterHost } from "@verter/native";
 import { locatedError } from "./diagnostics";
+import { installedPackage, runNode } from "./type-check";
+import type { DeclarationOptions } from "./types";
 
 /** The comment that carries the source map in the host's declaration text. */
 const INLINE_MAP = "//# sourceMappingURL=";
@@ -40,4 +44,40 @@ export function commonDirectory(files: readonly string[]): string {
     depth = shared;
   }
   return first.slice(0, depth).join("/");
+}
+
+/**
+ * The `rootDir` of the tsconfig that `tsc` declares the `.ts` files with, as
+ * TypeScript itself reads it. `null` when the project's `tsconfig.json` states
+ * none; a tsconfig named for `declarations` has to state one.
+ */
+export async function declarationRoot(
+  root: string,
+  options: DeclarationOptions,
+): Promise<string | null> {
+  const named = options.tsconfig !== undefined;
+  const tsconfig = resolve(root, options.tsconfig ?? "tsconfig.json");
+  const typescript = installedPackage(root, "typescript");
+  // Without either, `tsc` writes no declarations for this project.
+  if (!named && (typescript === null || !existsSync(tsconfig))) return null;
+  if (typescript === null) {
+    throw new Error(`[verter] "declarations" reads ${tsconfig} with TypeScript: install it`);
+  }
+
+  const tsc = join(typescript, "bin/tsc");
+  const { status, stdout, stderr } = await runNode([tsc, "-p", tsconfig, "--showConfig"], root);
+  if (status !== 0) {
+    // `tsc` stops there as well, so it writes nothing to agree with.
+    if (!named) return null;
+    throw new Error(`[verter] "declarations" cannot read ${tsconfig}:\n${stderr}${stdout}`.trim());
+  }
+  const { rootDir } =
+    (JSON.parse(stdout) as { compilerOptions?: { rootDir?: string } }).compilerOptions ?? {};
+  if (rootDir !== undefined) return resolve(dirname(tsconfig), rootDir);
+  if (named) {
+    throw new Error(
+      `[verter] "declarations" needs "rootDir" in ${tsconfig}: it decides where tsc writes`,
+    );
+  }
+  return null;
 }

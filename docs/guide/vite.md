@@ -108,7 +108,10 @@ Writes one declaration file for every Vue component of the build: `src/Field.vue
 
 ```ts
 VerterVite({ declarations: true });
+VerterVite({ declarations: { tsconfig: "tsconfig.build.json" } });
 ```
+
+The files are laid out from the `rootDir` of `tsconfig.json`, or of the tsconfig you name: the one `tsc` writes your other declarations with. When `tsconfig.json` states no `rootDir`, they start at the deepest directory that holds the entries and the components.
 
 A component outside the build's root directory gets a warning and no file. See [Building with Verter](/building#a-component-package).
 

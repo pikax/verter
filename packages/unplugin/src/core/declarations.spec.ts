@@ -1,6 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
 import type { VerterHost } from "@verter/native";
-import { commonDirectory, componentDeclaration, declarationName } from "./declarations";
+import {
+  commonDirectory,
+  componentDeclaration,
+  declarationName,
+  declarationRoot,
+} from "./declarations";
 
 function hostAnswering(value: unknown, error: unknown = null): VerterHost {
   return { getPublicApi: () => ({ value, error }) } as unknown as VerterHost;
@@ -14,6 +22,33 @@ describe("declaration files", () => {
   it("are laid out from the deepest directory that holds every source", () => {
     expect(commonDirectory(["/p/src/index.ts", "/p/src/form/Field.vue"])).toBe("/p/src");
     expect(commonDirectory(["/p/src/a/A.vue", "/p/src/ab/B.vue"])).toBe("/p/src");
+  });
+
+  describe("follow the tsconfig", () => {
+    const root = mkdtempSync(join(tmpdir(), "verter-declaration-root-"));
+    afterAll(() => rmSync(root, { recursive: true, force: true }));
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "src/index.ts"), "export {};\n");
+    const project = (name: string, compilerOptions: object, base?: string) =>
+      writeFileSync(
+        join(root, name),
+        JSON.stringify({ extends: base, compilerOptions, include: ["src/**/*.ts"] }),
+      );
+    project("tsconfig.json", { strict: true });
+    project("base.json", { rootDir: "src" });
+    project("tsconfig.build.json", { outDir: "dist" }, "./base.json");
+
+    it("that states the root, itself or through another", async () => {
+      const stated = await declarationRoot(root, { tsconfig: "tsconfig.build.json" });
+      expect(stated).toBe(join(root, "src"));
+    });
+
+    it("only when it states one, which a named one has to", async () => {
+      expect(await declarationRoot(root, {})).toBeNull();
+      await expect(declarationRoot(root, { tsconfig: "tsconfig.json" })).rejects.toThrow(
+        /needs "rootDir" in .*tsconfig\.json/,
+      );
+    });
   });
 
   it("do not publish the map, which names paths of this machine", () => {
