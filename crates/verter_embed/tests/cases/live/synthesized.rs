@@ -995,35 +995,61 @@ const OF_EACH_FEATURE: &[&str] = &[
     "watch/Watch.vue",
 ];
 
-/// The smaller version of [`nightly_scale`]'s, which keeps its guarantees: it
-/// follows every name of an example of each feature, and the numbers hold every
-/// kind of declaration that all the examples have.
-#[test]
-fn what_an_example_of_each_feature_leads_to_is_accounted_for() {
+/// The smaller versions of [`nightly_scale`]'s, which keep its guarantees: they
+/// follow every name of an example of each feature, and the numbers hold every
+/// kind of declaration that all the examples have. Two programs, so that
+/// neither takes long.
+fn features_lead_to(half: fn(&[&'static str]) -> Vec<&'static str>, expected: &str) {
     let examples = Examples::new();
     let feature = |path: &str| path.split('/').next().map(str::to_owned);
     let features: BTreeSet<_> = examples.texts.keys().map(|path| feature(path)).collect();
     let chosen: BTreeSet<_> = OF_EACH_FEATURE.iter().map(|path| feature(path)).collect();
     assert_eq!(chosen, features, "the features with an example here");
-    examples.lead_to(
-        OF_EACH_FEATURE,
+    examples.lead_to(&half(OF_EACH_FEATURE), expected);
+}
+
+#[test]
+fn what_examples_of_the_first_features_lead_to_is_accounted_for() {
+    features_lead_to(
+        |all| all[..all.len() / 2].to_vec(),
         r"
-        Component 134
-        ComponentUse 74
-        Element 276
-        Emits 5
-        EventHandler 37
-        Exposed 2
-        GenericParameter 16
-        Helper 5085
+        Component 69
+        ComponentUse 59
+        Element 191
+        Emits 3
+        EventHandler 34
+        Exposed 1
+        GenericParameter 11
+        Helper 2754
+        Props 13
+        ScriptBinding 147
+        TemplateExpression 9
+        written 268
+        ",
+    );
+}
+
+#[test]
+fn what_examples_of_the_other_features_lead_to_is_accounted_for() {
+    features_lead_to(
+        |all| all[all.len() / 2..].to_vec(),
+        r"
+        Component 65
+        ComponentUse 15
+        Element 85
+        Emits 2
+        EventHandler 3
+        Exposed 1
+        GenericParameter 5
+        Helper 2331
         Model 4
-        Props 31
+        Props 18
         ProvidedSlot 1
-        ScriptBinding 214
+        ScriptBinding 67
         Slots 2
-        TemplateExpression 33
+        TemplateExpression 24
         TemplateRef 15
-        written 484
+        written 216
         ",
     );
 }
