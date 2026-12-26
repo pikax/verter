@@ -163,12 +163,8 @@ function projectCode(name, directory) {
 /** How many programs with a file of their own are kept of a configuration. */
 const KEPT = 4;
 
-/** The files parsed so far. None is let go of: the programs kept share them. */
-const documents = {
-  ...ts.createDocumentRegistry(true, start.root),
-  releaseDocument() {},
-  releaseDocumentWithKey() {},
-};
+/** The files parsed so far, which the programs kept share. */
+const documents = ts.createDocumentRegistry(true, start.root);
 
 class Project {
   constructor(name) {
@@ -177,6 +173,7 @@ class Project {
     this.roots = new Set([...roots, ...start.roots].map(programName));
     this.added = [];
     this.programs = new Map();
+    this.dropped = new Map();
     this.version = 0;
     const directory = name ? path.posix.dirname(name) : start.root;
     const cache = ts.createModuleResolutionCache(directory, (file) => file, options);
@@ -213,7 +210,10 @@ class Project {
           return component ? resolve(`${literal.text}.js`) : found;
         }),
     };
-    this.service = ts.createLanguageService(host, documents);
+    this.service = ts.createLanguageService(host, {
+      ...documents,
+      releaseDocumentWithKey: (...file) => this.drop(file),
+    });
     if (start.plugins) this.decorate(host, plugins, directory);
     this.transforms = start.transformers
       ? plugins.filter((entry) => entry.transform && entry.transformProgram)
@@ -273,8 +273,30 @@ class Project {
     this.programs.delete(extra);
     this.programs.set(extra, program);
     const others = [...this.programs.keys()].filter((key) => key !== null);
-    for (const old of others.slice(0, -KEPT)) this.programs.delete(old);
+    const gone = others.slice(0, -KEPT);
+    for (const old of gone) this.programs.delete(old);
+    if (gone.length > 0) this.release();
     return program;
+  }
+
+  /**
+   * The service releases a file its newest program does not use. A program kept
+   * may still use it, so one hold on the file stays until `release` ends it.
+   */
+  drop(file) {
+    const id = file.join("\n");
+    if (this.dropped.has(id)) documents.releaseDocumentWithKey(...file);
+    else this.dropped.set(id, file);
+  }
+
+  /** Let go of the dropped files that no program kept uses. */
+  release() {
+    const kept = [...this.programs.values()];
+    for (const [id, file] of this.dropped) {
+      if (kept.some((program) => program.getSourceFileByPath(file[0]))) continue;
+      this.dropped.delete(id);
+      documents.releaseDocumentWithKey(...file);
+    }
   }
 
   /** Which of `files` are in the program without being added to it. */

@@ -1,6 +1,7 @@
 //! The processes of a type host: which are started, with what, by whom, and
 //! that none is left.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -367,4 +368,94 @@ fn code_of_the_project_runs_only_when_allowed() {
         matches!(error, Err(TypeHostError::ScriptFailed { .. })),
         "{error:?}"
     );
+}
+
+/// Loaded before the driver: writes down, whenever TypeScript's registry of
+/// parsed files changes, how many files were parsed and which it still holds.
+const REGISTRY_WATCH: &str = r#"
+const { writeFileSync } = require("node:fs");
+const { basename } = require("node:path");
+const Module = require("node:module");
+const load = Module._load;
+Module._load = function (...request) {
+  const loaded = load.apply(this, request);
+  if (!Object.hasOwn(loaded ?? {}, "createDocumentRegistry")) return loaded;
+  const createDocumentRegistry = (...how) => {
+    const registry = loaded.createDocumentRegistry(...how);
+    const parsed = new Set();
+    const watched = (change) => (...file) => {
+      const source = change(...file);
+      const name = source && basename(source.fileName);
+      if (name && !name.startsWith("lib.")) parsed.add(source);
+      const paths = [...registry.getBuckets().values()].flatMap((files) => [...files.keys()]);
+      const held = paths.map((path) => basename(path)).filter((path) => !path.startsWith("lib."));
+      writeFileSync(REPORT, JSON.stringify([parsed.size, held.sort()]));
+      return source;
+    };
+    return {
+      ...registry,
+      acquireDocumentWithKey: watched(registry.acquireDocumentWithKey),
+      updateDocumentWithKey: watched(registry.updateDocumentWithKey),
+      releaseDocumentWithKey: watched(registry.releaseDocumentWithKey),
+    };
+  };
+  return Object.create(loaded, { createDocumentRegistry: { value: createDocumentRegistry } });
+};
+"#;
+
+#[test]
+fn parsed_files_are_let_go_of_with_the_programs_that_used_them() {
+    /// How many programs of one file the driver keeps.
+    const KEPT: usize = 4;
+    const ASKED: usize = 7;
+
+    let directory = tempfile::tempdir().expect("a directory");
+    let directory = spelled(&directory.path().canonicalize().expect("it exists"));
+    let (watch, report) = (format!("{directory}/watch.js"), format!("{directory}/held"));
+    let script = REGISTRY_WATCH.replace("REPORT", &format!("{report:?}"));
+    std::fs::write(&watch, script).expect("a file");
+
+    let mut files = BTreeMap::from([(
+        format!("{ROOT}/shared.ts"),
+        "export const shared = 'all'\n".to_owned(),
+    )]);
+    for at in 0..ASKED {
+        let own = format!(
+            "let own = {{ part, shared }}\n\
+             import {{ part }} from './part{at}'\n\
+             import {{ shared }} from './shared'\n"
+        );
+        files.insert(format!("{ROOT}/own{at}.ts"), own);
+        let part = format!("export const part = {{ of{at}: 1 }}\n");
+        files.insert(format!("{ROOT}/part{at}.ts"), part);
+    }
+    let options = options(ROOT, compiler(CompilerKind::Classic))
+        .env("NODE_OPTIONS", format!("--require {watch:?}"));
+    let host = TypeHost::start(options, Overlay(Arc::new(files))).expect("it starts");
+    // The files parsed so far, and those held, after asking about one of them.
+    let ask = |at: usize| -> (usize, Vec<String>) {
+        let answer = type_of(&host, &format!("own{at}.ts"), &RequestOptions::new());
+        let expected = format!("{{ part: {{ of{at}: number; }}; shared: string; }}");
+        assert_eq!(answer, text(&expected));
+        let report = std::fs::read(&report).expect("the registry is watched");
+        serde_json::from_slice(&report).expect("what the script writes")
+    };
+    let held = |programs: &[usize]| -> Vec<String> {
+        let own = programs.iter().map(|at| format!("own{at}.ts"));
+        let parts = programs.iter().map(|at| format!("part{at}.ts"));
+        let mut held: Vec<_> = own.chain(parts).chain(["shared.ts".to_owned()]).collect();
+        held.sort();
+        held
+    };
+
+    for at in 0..ASKED {
+        let kept: Vec<_> = ((at + 1).saturating_sub(KEPT)..=at).collect();
+        // The shared file is parsed once, and each program adds two.
+        assert_eq!(ask(at), (1 + 2 * (at + 1), held(&kept)), "own{at}.ts");
+    }
+    // A program that is kept answers without parsing, and one that is gone is
+    // made again, in place of the one not used for longest.
+    let parsed = 1 + 2 * ASKED;
+    assert_eq!(ask(3), (parsed, held(&[3, 4, 5, 6])));
+    assert_eq!(ask(0), (parsed + 2, held(&[0, 3, 5, 6])));
 }
