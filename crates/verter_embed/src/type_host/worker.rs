@@ -659,6 +659,13 @@ mod tests {
         (instance, queue)
     }
 
+    /// The next request in the queue. The time decides nothing: it ends the wait
+    /// for a request that was answered before it got here.
+    fn next(queue: &Receiver<Job>) -> Job {
+        let asked = queue.recv_timeout(Duration::from_secs(5));
+        asked.expect("a request ended before it was in the queue")
+    }
+
     /// Two requests are in the queue of a worker that can see nothing: the one
     /// under way and the one behind it, which could also be given up on.
     #[test]
@@ -675,7 +682,7 @@ mod tests {
             // A job is in the queue only after its request waits.
             let asked = [&options, &cancellable].map(|options| {
                 let asked = scope.spawn(|| instance.query(&[], options));
-                (asked, queue.recv().expect("it is asked"))
+                (asked, next(&queue))
             });
             assert_eq!(instance.requests.lock().requests.len(), 2);
 
@@ -703,9 +710,9 @@ mod tests {
             // A job is taken from the queue only after its request waits, and
             // held so that nothing but an end answers it.
             let first = scope.spawn(|| instance.query(&[], &options));
-            let _first = queue.recv().expect("it is asked");
+            let _first = next(&queue);
             let second = scope.spawn(|| instance.query(&[], &cancellable));
-            let _second = queue.recv().expect("it is asked");
+            let _second = next(&queue);
             assert_eq!(waiting(), 2);
 
             token.cancel();
