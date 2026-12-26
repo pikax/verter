@@ -495,6 +495,11 @@ hosts share nothing and can run side by side.
   of a start. It does not notice a file that was put back before it looks, one
   rewritten in place to the same length and given its old time back, or, on Windows,
   where files have no number to compare, another file of the same length and times.
+- Two decisions of the maintainer, 26 December 2026. The change to the process
+  supervisor (`verter_supervise`: how the watchdog releases a program and reports
+  its exit) belongs to the work that adds this library. Replacement of the
+  compiler is checked by looking at its files before every start and after
+  loading, and nothing more.
 - Without `moduleResolution`, an import is looked up as TypeScript 6 does it for
   the value of `module`. TypeScript 5 takes an older way for more of them; set
   `moduleResolution` if that matters. Of two `paths` patterns with the same text
