@@ -7,7 +7,8 @@ import { Window } from "happy-dom";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 const packageRoot = fileURLToPath(new URL("../..", import.meta.url));
-const lessDemo = join(packageRoot, "e2e/app/src/components/styles/LessDemo.vue");
+const styles = join(packageRoot, "e2e/app/src/components/styles");
+const lessDemo = join(styles, "LessDemo.vue");
 const require = createRequire(import.meta.url);
 
 /** The parts of a webpack or Rspack configuration a test changes. */
@@ -53,13 +54,14 @@ beforeEach(() => {
 });
 
 /**
- * Bundles one component with the configuration of the bundler's example
- * application, changed by `adjust`, and returns the bundle's text.
+ * Bundles a component, or several entries, with the configuration of the
+ * bundler's example application, changed by `adjust`, and returns the bundle's
+ * text.
  */
 async function bundle(
   name: string,
   bundler: Bundler,
-  entry: string,
+  entry: string | string[],
   adjust: (rules: Configuration["module"]["rules"]) => Configuration["module"]["rules"] = (rules) =>
     rules,
 ): Promise<string> {
@@ -105,17 +107,14 @@ const colorOf = (selector: string): string =>
   window.getComputedStyle(window.document.querySelector(selector)!).color;
 
 describe.each(bundlers)("inline styles under %s", (name, load) => {
-  // The first build of a process loads the native compiler and the hundreds of
-  // modules of the bundler, of its loaders and of Vue, which takes seconds from a
-  // cold disk. No test measures that.
+  // The first build of a process loads the native compiler, the types of Vue and
+  // the hundreds of modules of the bundler and of its loaders, which takes
+  // seconds from a cold disk. No test measures that. The entries need all of it
+  // and no inline style of another language.
   beforeAll(async () => {
-    writeFileSync(join(directory, "plain.less"), ".plain { color: red; }\n");
-    const component = join(directory, "Plain.vue");
-    writeFileSync(
-      component,
-      '<script setup>\nimport "./plain.less";\n</script>\n<template><p>plain</p></template>\n',
-    );
-    await bundle(name, load(), component);
+    const less = join(directory, "plain.less");
+    writeFileSync(less, ".plain { color: red; }\n");
+    await bundle(name, load(), [less, join(styles, "ScopedCss.vue")]);
     require("vue");
   }, 60_000);
 
