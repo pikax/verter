@@ -27,7 +27,8 @@ use crate::compile_request::identity::SemanticAdmissionBasis;
 use crate::compile_request::{
     unroutable_host_request_axis, AnalysisProductRequest, CompileProduct, CompileRequest,
     CompileRequestError, FrameworkCompileRequest, ProductKind, ResolvedVueBackend,
-    RuntimeProductRequest, UnroutableHostRequestAxis, VueOption, VueOptionAttempt,
+    RuntimeProductRequest, RuntimeStyleProcessing, UnroutableHostRequestAxis, VueOption,
+    VueOptionAttempt,
 };
 use crate::framework::vue::assembly::VueArtifactSet;
 use crate::framework::vue::plan::vue_demand_seeds;
@@ -1057,7 +1058,12 @@ fn derive_admitted_runtime_options(
             is_production: request.is_production(),
             emit_ssr_module_registration: request.emit_ssr_module_registration(),
             ssr_module_id: request.ssr_module_id().map(str::to_string),
-            style_specifiers: inputs.style_specifiers.clone(),
+            // A separate style lane also owns when the styles are imported;
+            // a second import here would publish the authored bytes as well.
+            style_specifiers: match request.runtime_style_processing() {
+                RuntimeStyleProcessing::Complete => inputs.style_specifiers.clone(),
+                RuntimeStyleProcessing::AuthoredOnly => Vec::new(),
+            },
             custom_specifiers: inputs.custom_specifiers.clone(),
         },
         ..RuntimeCompileOptions::default()

@@ -91,7 +91,8 @@ pub enum RuntimeStyleProcessing {
     #[default]
     Complete,
     /// Run only the authored-dialect stage. A separate bundler style lane owns
-    /// preprocessing followed by CSS modules/scoping publication.
+    /// preprocessing followed by CSS modules/scoping publication, and imports
+    /// the styles: the published `Main` module has no style imports.
     AuthoredOnly,
 }
 

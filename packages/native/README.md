@@ -304,7 +304,10 @@ interface CompileBatchOptions {
 }
 
 interface CompileBatchRenderProfile {
-  /** `"authored-only"` is reserved for a bundler-owned style-module pipeline. */
+  /**
+   * `"authored-only"` is for a bundler that owns the style modules: `main` has
+   * no style imports then.
+   */
   styleProcessing?: "complete" | "authored-only";
   filename?: string;
   isProduction: boolean;

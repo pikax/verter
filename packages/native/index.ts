@@ -312,7 +312,8 @@ export interface CompileBatchRenderProfile {
    * Style stages owned by this render. `"complete"` (default) runs the full
    * compiler cascade. `"authored-only"` keeps authored `v-bind()` handling in
    * Main and leaves preprocessing plus plain-CSS-only stages to the bundler's
-   * separate style-module lane.
+   * separate style-module lane, which also imports the styles: Main has no
+   * style imports then.
    */
   styleProcessing?: "complete" | "authored-only";
   /**

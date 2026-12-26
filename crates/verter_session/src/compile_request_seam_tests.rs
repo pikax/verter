@@ -1590,7 +1590,8 @@ fn the_module_names_its_carrier_as_the_request_states() {
 /// The wire-level `styleProcessing` axis executes the stated cascade: the
 /// complete cascade stays fail-closed on a scoped non-CSS dialect, while
 /// `AuthoredOnly` defers the post-preprocessor stages and preserves the
-/// authored `v-bind` runtime injection.
+/// authored `v-bind` runtime injection. Whoever runs the deferred stages also
+/// imports the styles, so that main module imports none of its own.
 #[test]
 fn the_route_executes_the_stated_style_processing_cascade() {
     const SCOPED_SCSS: &str = r#"<script setup>
@@ -1634,6 +1635,23 @@ $pad: 1rem;
         "deferring post-preprocessor stages must preserve authored v-bind runtime injection:\n{}",
         main.code
     );
+
+    let style_import = "?vue&type=style";
+    assert!(!main.code.contains(style_import), "{}", main.code);
+    upsert(
+        &host,
+        "/src/PlainCss.vue",
+        "<template><i>x</i></template>\n<style scoped>i { color: red }</style>",
+    );
+    let complete = host
+        .compile_request(
+            "/src/PlainCss.vue",
+            vue_request(vec![runtime_client(false)]),
+        )
+        .expect("the complete cascade accepts plain css");
+    assert!(runtime_nodes(&complete)
+        .iter()
+        .any(|node| node.node == VirtualNodeKind::Main && node.code.contains(style_import)));
 }
 
 /// A request carrying parse-affecting Vue template grammar is refused,
