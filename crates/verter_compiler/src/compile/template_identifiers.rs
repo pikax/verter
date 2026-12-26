@@ -421,15 +421,18 @@ impl<'s> IdentifierInventory<'s> {
     /// The names the binding patterns at `span` declare: one pattern, or a
     /// parameter list written without its parentheses.
     pub(crate) fn names_of_patterns(&mut self, span: Span) -> Vec<DeclaredName> {
-        self.with_patterns(span, |_, params, offset| {
-            let mut names = Vec::new();
-            for param in &params.items {
-                push_names(&param.pattern, offset, &mut names);
-            }
-            if let Some(rest) = &params.rest {
-                push_names(&rest.rest.argument, offset, &mut names);
-            }
-            names
+        self.with_patterns(span, |inventory, params, offset| {
+            let walked = leased_span_walk(inventory.source, oxc_region(span), || {
+                let mut names = Vec::new();
+                for param in &params.items {
+                    push_names(&param.pattern, offset, &mut names);
+                }
+                if let Some(rest) = &params.rest {
+                    push_names(&rest.rest.argument, offset, &mut names);
+                }
+                names
+            });
+            inventory.declared(walked)
         })
         .unwrap_or_default()
     }
@@ -450,12 +453,15 @@ impl<'s> IdentifierInventory<'s> {
     /// The names the declarators at `span` declare (`x = 1` of
     /// `{@const x = 1}`).
     pub(crate) fn names_of_declarators(&mut self, span: Span) -> Vec<DeclaredName> {
-        self.with_declarators(span, |_, declaration, offset| {
-            let mut names = Vec::new();
-            for declarator in &declaration.declarations {
-                push_names(&declarator.id, offset, &mut names);
-            }
-            names
+        self.with_declarators(span, |inventory, declaration, offset| {
+            let walked = leased_span_walk(inventory.source, oxc_region(span), || {
+                let mut names = Vec::new();
+                for declarator in &declaration.declarations {
+                    push_names(&declarator.id, offset, &mut names);
+                }
+                names
+            });
+            inventory.declared(walked)
         })
         .unwrap_or_default()
     }
@@ -547,6 +553,18 @@ impl<'s> IdentifierInventory<'s> {
                 None
             }
         }
+    }
+
+    /// The names a walk found. One refused its stack found none: the
+    /// inventory is incomplete.
+    fn declared(
+        &mut self,
+        walked: Result<Vec<DeclaredName>, StackUnavailable>,
+    ) -> Vec<DeclaredName> {
+        walked.unwrap_or_else(|_| {
+            self.incomplete = true;
+            Vec::new()
+        })
     }
 
     /// Keep what a walk found.
