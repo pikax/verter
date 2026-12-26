@@ -3,8 +3,9 @@
 //! All filesystem access goes through `&dyn WorkspaceRead` — these
 //! helpers are read-only consumers.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use crate::traits::WorkspaceRead;
 use crate::ProjectMembership;
@@ -1007,7 +1008,7 @@ pub fn raw_paths_json(
 /// are part of every program of the configuration. A configuration that does not
 /// name any takes over what it extends, the last base winning.
 pub fn load_type_packages(ws: &dyn WorkspaceRead, tsconfig_path: &str) -> Vec<String> {
-    effective_option(ws, tsconfig_path, "types", 0)
+    effective_option(ws, tsconfig_path, "types")
         .map(|(_, packages)| strings(&packages))
         .unwrap_or_default()
 }
@@ -1020,7 +1021,7 @@ pub fn load_type_packages(ws: &dyn WorkspaceRead, tsconfig_path: &str) -> Vec<St
 /// inherited as [`load_type_packages`] is.
 pub fn prefers_declarations_to_aliased_code(ws: &dyn WorkspaceRead, tsconfig_path: &str) -> bool {
     let option = |name| {
-        let (_, value) = effective_option(ws, tsconfig_path, name, 0)?;
+        let (_, value) = effective_option(ws, tsconfig_path, name)?;
         Some(value.as_str()?.to_ascii_lowercase())
     };
     match option("moduleResolution") {
@@ -1036,7 +1037,7 @@ pub fn prefers_declarations_to_aliased_code(ws: &dyn WorkspaceRead, tsconfig_pat
 /// configuration that sets it, or `None` when no `typeRoots` is in effect.
 /// Inherited as [`load_type_packages`] is.
 pub fn load_type_roots(ws: &dyn WorkspaceRead, tsconfig_path: &str) -> Option<Vec<String>> {
-    let (directory, roots) = effective_option(ws, tsconfig_path, "typeRoots", 0)?;
+    let (directory, roots) = effective_option(ws, tsconfig_path, "typeRoots")?;
     let roots = strings(&roots);
     let resolved = roots
         .iter()
@@ -1051,13 +1052,39 @@ fn effective_option(
     ws: &dyn WorkspaceRead,
     tsconfig_path: &str,
     name: &str,
+) -> Option<(String, serde_json::Value)> {
+    inherited_option(ws, tsconfig_path, name, 0, &mut HashMap::new())
+}
+
+/// [`effective_option`] at `depth` below the configuration that was asked for.
+/// `seen` has each configuration that was looked at, with the smallest depth it
+/// was found at. None of them led to the option, or it would not be looked for
+/// any more, and only from a smaller depth can one lead further.
+fn inherited_option(
+    ws: &dyn WorkspaceRead,
+    tsconfig_path: &str,
+    name: &str,
     depth: u8,
+    seen: &mut HashMap<String, (u8, Option<Rc<serde_json::Value>>)>,
 ) -> Option<(String, serde_json::Value)> {
     if depth > MAX_TSCONFIG_EXTENDS_DEPTH {
         return None;
     }
-    let content = ws.read_file(tsconfig_path)?;
-    let json: serde_json::Value = serde_json::from_str(&strip_json_comments(&content)).ok()?;
+    let json = match seen.get_mut(tsconfig_path) {
+        Some((before, _)) if *before <= depth => return None,
+        Some((before, json)) => {
+            *before = depth;
+            json.clone()
+        }
+        None => {
+            let content = ws.read_file(tsconfig_path);
+            let json = content
+                .and_then(|content| serde_json::from_str(&strip_json_comments(&content)).ok());
+            let json = json.map(Rc::new);
+            seen.insert(tsconfig_path.to_owned(), (depth, json.clone()));
+            json
+        }
+    }?;
     let directory = parent_dir(tsconfig_path);
     let options = json.get("compilerOptions");
     if let Some(value) = options.and_then(|options| options.get(name)) {
@@ -1066,7 +1093,7 @@ fn effective_option(
     let bases = extends_specs(&json).into_iter().rev();
     bases
         .filter_map(|spec| resolve_tsconfig_extends(ws, &directory, spec))
-        .find_map(|base| effective_option(ws, &base, name, depth + 1))
+        .find_map(|base| inherited_option(ws, &base, name, depth + 1, seen))
 }
 
 /// Array-`extends` overlay for `raw_paths_json`: last-wins per declared key.
