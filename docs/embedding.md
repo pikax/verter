@@ -276,9 +276,12 @@ An import without a `target` was not found; answer "not resolved" and TypeScript
 reports it. Only an entry of `types` has no such question; see below.
 
 As in TypeScript, an import of a package leads to its declarations, its own or
-those of its `@types` package, before it leads to code. Only a file that `paths`
-name with its extension comes first. A target that is a package's JavaScript file
-is not in `files`: the package has no types.
+those of its `@types` package, before it leads to the package's code. What `paths`
+name comes before the package, whether it is declarations or code. Only the oldest
+values of `moduleResolution`, `node`, `node10` and `classic`, look for declarations
+everywhere first, so that code `paths` name without its extension comes last. A
+target that is a package's JavaScript file is not in `files`: the package has no
+types.
 
 The global declarations are the declaration files a `tsconfig.json` names in
 `files`, or in `include` without a pattern, and the packages in its `types`. As
@@ -490,6 +493,12 @@ hosts share nothing and can run side by side.
   of a start. It does not notice a file that was put back before it looks, one
   rewritten in place to the same length and given its old time back, or, on Windows,
   where files have no number to compare, another file of the same length and times.
+- Without `moduleResolution`, an import is looked up as TypeScript 6 does it.
+  TypeScript 5 takes an older way for some values of `module`; set
+  `moduleResolution` if that matters. In an ES module under `node16` or
+  `nodenext`, TypeScript finds neither a `paths` target without its extension nor
+  a package's `index` that needs one. Here both are found. A directory that `paths`
+  name leads to its `index` under `classic` too.
 - `typesVersions` in a `package.json` and `${configDir}` in a `tsconfig.json` are
   not read.
 - The `exports` of a package are followed under every `moduleResolution`, and their

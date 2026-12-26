@@ -446,6 +446,37 @@ fn type_packages_are_inherited_until_a_configuration_names_its_own() {
 }
 
 #[test]
+fn only_the_oldest_module_resolutions_prefer_declarations_to_aliased_code() {
+    let ws = crate::filesystem::FilesystemWorkspace::new(
+        crate::filesystem::FilesystemOptions::default(),
+    );
+    let tmp = tempfile::TempDir::new().unwrap();
+    let configurations = [
+        (
+            "node",
+            r#"{ "compilerOptions": { "moduleResolution": "Node" } }"#,
+            true,
+        ),
+        ("inherits", r#"{ "extends": "./node.json" }"#, true),
+        (
+            "names-its-own",
+            r#"{ "extends": "./node.json", "compilerOptions": { "moduleResolution": "bundler" } }"#,
+            false,
+        ),
+        ("names-none", "{}", false),
+    ];
+    let path = |name: &str| tmp.path().join(format!("{name}.json"));
+    for (name, text, _) in configurations {
+        std::fs::write(path(name), text).unwrap();
+    }
+    for (name, _, expected) in configurations {
+        let config = path(name).to_string_lossy().replace('\\', "/");
+        let found = prefers_declarations_to_aliased_code(&ws, &config);
+        assert_eq!(found, expected, "{name}");
+    }
+}
+
+#[test]
 fn parse_allow_importing_ts_extensions_inherits_and_explicit_false_overrides() {
     let ws = crate::filesystem::FilesystemWorkspace::new(
         crate::filesystem::FilesystemOptions::default(),

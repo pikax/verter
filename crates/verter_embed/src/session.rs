@@ -15,16 +15,18 @@ use verter_session::{
 };
 use verter_session_query::analysis::file_analysis::FileAnalysisSnapshot;
 use verter_session_query::resolution::{
-    CompiledGlob, IdeProjectConfig, ProjectOwnership, ResolutionContext, ResolvePhase,
-    ResolveRequestKind,
+    CompiledGlob, IdeProjectConfig, ProjectOwnership, ResolutionContext, ResolutionKind,
+    ResolvePhase, ResolveRequestKind, ResolveResult,
 };
 use verter_span::Span;
-use verter_workspace::config::{load_project_references, load_type_packages};
+use verter_workspace::config::{
+    load_project_references, load_type_packages, prefers_declarations_to_aliased_code,
+};
 use verter_workspace::resolver::ide_project_config;
 use verter_workspace::snapshot_builder::{
     build_selected_projects_snapshot, configured_ide_project,
 };
-use verter_workspace::type_references::{installed_declarations, TypeReferences};
+use verter_workspace::type_references::{installed_declarations, path_targets, TypeReferences};
 use verter_workspace::workspace_snapshot::SnapshotGeneration;
 use verter_workspace::{
     CanonicalPath, MemoryOptions, MemoryWorkspace, SuppliedFileSource, SuppliedFiles,
@@ -229,9 +231,13 @@ impl ProjectFiles {
                 project_root: configured.root.clone(),
                 tsconfig_path: configured.tsconfig_path.clone(),
             };
+            let workspace = self.workspace_of(root, vec![configured.clone()]);
+            let config = configured.tsconfig_path.as_deref();
             Rc::new(Scope {
                 root: root.to_owned(),
-                workspace: self.workspace_of(root, vec![configured.clone()]),
+                declarations_first: config
+                    .is_some_and(|config| prefers_declarations_to_aliased_code(&workspace, config)),
+                workspace,
                 project,
                 configured,
                 resolved: RefCell::default(),
@@ -346,6 +352,8 @@ pub(crate) struct Scope {
     /// The project the program is.
     pub(crate) project: ProjectOwnership,
     configured: IdeProjectConfig,
+    /// Whether declarations come before code that `paths` or `baseUrl` name.
+    declarations_first: bool,
     /// What each import led to, by the importer's directory and the specifier.
     /// The answer depends on nothing else: the files and the project stay as
     /// they are, and all files of a directory look in the same places.
@@ -371,29 +379,44 @@ impl Scope {
     fn look_up(&self, importer: &str, specifier: &str) -> Option<String> {
         #[cfg(test)]
         self.lookups.set(self.lookups.get() + 1);
+        if let Some(found) = self.aliased(importer, specifier) {
+            return Some(found);
+        }
+        let found = self.found(importer, specifier);
+        let settled = found.as_ref().is_some_and(|found| {
+            let aliased = found.resolution_kind == ResolutionKind::TsConfigPath;
+            !is_javascript(&found.source_id) || aliased && !self.declarations_first
+        });
+        let found = found.map(|found| found.source_id);
+        if settled || specifier.starts_with('#') {
+            return found;
+        }
+        // Whatever declares a package anywhere comes before its code.
+        installed_declarations(&self.workspace, &self.root, importer, specifier).or(found)
+    }
+
+    /// The file `paths` name for an import, unless it is code and declarations
+    /// come first: then all of them are asked for those before any for code.
+    fn aliased(&self, importer: &str, specifier: &str) -> Option<String> {
+        path_targets(&self.workspace, &self.configured, specifier).find_map(|(path, is_answer)| {
+            if is_answer {
+                return Some(path);
+            }
+            let found = self.found(importer, &path)?.source_id;
+            (!self.declarations_first || !is_javascript(&found)).then_some(found)
+        })
+    }
+
+    /// What the workspace itself makes of an import.
+    fn found(&self, importer: &str, specifier: &str) -> Option<ResolveResult> {
         let context = ResolutionContext {
             phase: ResolvePhase::ProviderGraph,
             kind: ResolveRequestKind::TypeImport,
         };
-        let found = self.workspace.resolve_import_from_project_outcome(
-            &self.project,
-            None,
-            importer,
-            specifier,
-            context,
-        );
-        let found = found.into_transient_result().map(|found| found.source_id);
-        if found.as_deref().is_some_and(|id| !is_javascript(id)) || specifier.starts_with('#') {
-            return found;
-        }
-        // Whatever declares a package anywhere comes before its code.
-        let Self {
-            workspace,
-            configured,
-            root,
-            ..
-        } = self;
-        installed_declarations(workspace, configured, root, importer, specifier).or(found)
+        let workspace = &self.workspace;
+        workspace
+            .resolve_import_from_project_outcome(&self.project, None, importer, specifier, context)
+            .into_transient_result()
     }
 }
 

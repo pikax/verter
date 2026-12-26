@@ -14,6 +14,7 @@ use verter_embed::{
 };
 use verter_session::CompileProfile;
 
+use super::super::aliases::{assert_leads, programs, IMPORTER};
 use super::super::companion::{companion, reserved_word_shorthands};
 use super::super::support::{options, spelled, Disk, Overlay};
 use super::{compiler, installed};
@@ -110,8 +111,15 @@ pub(super) fn program(project: &VirtualProject) -> Value {
 }
 
 pub(super) fn check(package: &Path, program: &Value) -> Value {
+    run(package, "typescript_host.cjs", program)
+}
+
+/// What the script `name` of the fixtures prints for `input`, with the
+/// TypeScript of `package`.
+fn run(package: &Path, name: &str, input: &Value) -> Value {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let mut node = Command::new("node")
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/typescript_host.cjs"))
+        .arg(fixtures.join(name))
         // Node does not take the way Windows spells a canonical path.
         .arg(spelled(package) + "/node_modules/typescript/lib/typescript.js")
         .stdin(Stdio::piped())
@@ -120,12 +128,37 @@ pub(super) fn check(package: &Path, program: &Value) -> Value {
         .expect("node starts");
     let mut stdin = node.stdin.take().expect("piped");
     stdin
-        .write_all(program.to_string().as_bytes())
+        .write_all(input.to_string().as_bytes())
         .expect("the host reads its input");
     drop(stdin);
     let output = node.wait_with_output().expect("the host ends");
     assert!(output.status.success(), "the host failed");
     serde_json::from_slice(&output.stdout).expect("the host prints JSON")
+}
+
+/// The table the library is held to in the gate says what TypeScript does.
+#[test]
+fn the_table_of_aliases_is_what_typescript_answers() {
+    let programs = programs();
+    let input = programs.iter().map(|program| {
+        let specifiers = program.expected.iter().map(|(specifier, _)| specifier);
+        json!({
+            "options": program.options,
+            "files": program.files,
+            "importer": IMPORTER,
+            "specifiers": specifiers.collect::<Vec<_>>(),
+        })
+    });
+    let answer = run(&installed(), "resolve_modules.cjs", &input.collect());
+    let answer: Vec<Vec<String>> = serde_json::from_value(answer).expect("lists of files");
+    assert_eq!(answer.len(), programs.len());
+    for (program, targets) in programs.iter().zip(answer) {
+        let specifiers = program
+            .expected
+            .iter()
+            .map(|(specifier, _)| specifier.clone());
+        assert_leads(program, &specifiers.zip(targets).collect::<Vec<_>>());
+    }
 }
 
 #[test]

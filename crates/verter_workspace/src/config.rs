@@ -1008,8 +1008,20 @@ pub fn raw_paths_json(
 /// name any takes over what it extends, the last base winning.
 pub fn load_type_packages(ws: &dyn WorkspaceRead, tsconfig_path: &str) -> Vec<String> {
     effective_option(ws, tsconfig_path, "types", 0)
-        .map(|(_, packages)| packages)
+        .map(|(_, packages)| strings(&packages))
         .unwrap_or_default()
+}
+
+/// Whether a program of the configuration looks for declarations everywhere
+/// before it takes code that `paths` or `baseUrl` name. Of the ways
+/// `compilerOptions.moduleResolution` chooses from, the two oldest do. A
+/// configuration that sets none has a newer one, as in TypeScript 6; earlier
+/// versions derive it from `module` and `target`. Inherited as
+/// [`load_type_packages`] is.
+pub fn prefers_declarations_to_aliased_code(ws: &dyn WorkspaceRead, tsconfig_path: &str) -> bool {
+    let mode = effective_option(ws, tsconfig_path, "moduleResolution", 0);
+    let mode = mode.and_then(|(_, mode)| Some(mode.as_str()?.to_ascii_lowercase()));
+    matches!(mode.as_deref(), Some("classic" | "node" | "node10"))
 }
 
 /// The directories `compilerOptions.typeRoots` names, each relative to the
@@ -1017,13 +1029,14 @@ pub fn load_type_packages(ws: &dyn WorkspaceRead, tsconfig_path: &str) -> Vec<St
 /// Inherited as [`load_type_packages`] is.
 pub fn load_type_roots(ws: &dyn WorkspaceRead, tsconfig_path: &str) -> Option<Vec<String>> {
     let (directory, roots) = effective_option(ws, tsconfig_path, "typeRoots", 0)?;
+    let roots = strings(&roots);
     let resolved = roots
         .iter()
         .map(|root| resolve_path_value(&directory, root));
     Some(resolved.collect())
 }
 
-/// The list in effect for the compiler option `name`, with the directory of the
+/// The value in effect for the compiler option `name`, with the directory of the
 /// configuration that sets it. `None` when neither the configuration nor what it
 /// extends sets the option.
 fn effective_option(
@@ -1031,17 +1044,16 @@ fn effective_option(
     tsconfig_path: &str,
     name: &str,
     depth: u8,
-) -> Option<(String, Vec<String>)> {
+) -> Option<(String, serde_json::Value)> {
     if depth > MAX_TSCONFIG_EXTENDS_DEPTH {
         return None;
     }
     let content = ws.read_file(tsconfig_path)?;
     let json: serde_json::Value = serde_json::from_str(&strip_json_comments(&content)).ok()?;
     let directory = parent_dir(tsconfig_path);
-    if let Some(options) = json.get("compilerOptions") {
-        if options.get(name).is_some() {
-            return Some((directory, json_string_array(options, name)));
-        }
+    let options = json.get("compilerOptions");
+    if let Some(value) = options.and_then(|options| options.get(name)) {
+        return Some((directory, value.clone()));
     }
     let bases = extends_specs(&json).into_iter().rev();
     bases
@@ -1390,10 +1402,13 @@ fn resolve_tsconfig_reference_with_reads(
 }
 
 fn json_string_array(json: &serde_json::Value, key: &str) -> Vec<String> {
-    json.get(key)
-        .and_then(|value| value.as_array())
-        .into_iter()
-        .flatten()
+    json.get(key).map(strings).unwrap_or_default()
+}
+
+/// The strings of the list `value`.
+fn strings(value: &serde_json::Value) -> Vec<String> {
+    let values = value.as_array().into_iter().flatten();
+    values
         .filter_map(|value| value.as_str().map(str::to_string))
         .collect()
 }

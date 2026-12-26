@@ -113,24 +113,38 @@ impl TypeReferences {
 /// import of the file `importer`, belongs to. These are its own or those of its
 /// `@types` package, and nothing is looked for above the directory `boundary`.
 ///
-/// TypeScript takes them before the code of a package that lies nearer. It does
-/// not look for them when the `paths` of the program's `project` name a file for
-/// the import with its extension: that file is the answer, code or not.
+/// TypeScript takes them before the code of a package that lies nearer. Whether
+/// they come before code that `paths` or `baseUrl` name depends on the
+/// configuration, see [`prefers_declarations_to_aliased_code`].
+///
+/// [`prefers_declarations_to_aliased_code`]: crate::config::prefers_declarations_to_aliased_code
 pub fn installed_declarations(
     ws: &dyn WorkspaceRead,
-    project: &IdeProjectConfig,
     boundary: &str,
     importer: &str,
     name: &str,
 ) -> Option<String> {
-    let names_code = |path: &str| SPELLINGS.iter().any(|(written, _)| path.ends_with(written));
-    if tsconfig_path_candidates(project, name)
-        .any(|path| names_code(&path) && ws.file_exists(&path))
-    {
-        return None;
-    }
     let declarations = Declarations(ws);
     declarations.stored(declarations.installed(boundary, importer, name))
+}
+
+/// What the `paths` of `project` name for the import `name`, in the order
+/// TypeScript tries them, each with whether it is the answer as it stands: a
+/// file that is there and is named with its extension. No declarations beside
+/// such a file take its place, as they do for any other import. For a path,
+/// `paths` name nothing.
+pub fn path_targets<'a>(
+    ws: &'a dyn WorkspaceRead,
+    project: &'a IdeProjectConfig,
+    name: &'a str,
+) -> impl Iterator<Item = (String, bool)> + 'a {
+    let names_code = |path: &str| SPELLINGS.iter().any(|(written, _)| path.ends_with(written));
+    let is_path = is_relative_specifier(name) || is_absolute_specifier(name);
+    let targets = (!is_path).then(|| tsconfig_path_candidates(project, name));
+    targets.into_iter().flatten().map(move |path| {
+        let is_answer = names_code(&path) && ws.file_exists(&path);
+        (path.to_string(), is_answer)
+    })
 }
 
 /// How the code extensions of a file name are spelled in TypeScript: as `ts`

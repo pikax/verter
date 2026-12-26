@@ -1,3 +1,4 @@
+mod aliases;
 mod companion;
 mod component;
 mod files;
