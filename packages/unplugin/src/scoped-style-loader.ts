@@ -21,7 +21,9 @@ export interface ScopedStyleLoaderOptions {
 /** The id the plugin gave a style request, from the path of the virtual module it became. */
 export function styleRequestOf(resource: string): string | null {
   const name = resource.split(/[\\/]/).pop() ?? "";
-  return /%3Fvue%26type%3Dstyle%26/.test(name) ? decodeURIComponent(name) : null;
+  if (!/%3Fvue%26type%3Dstyle%26/.test(name)) return null;
+  // Rspack's virtual modules are files of a directory; webpack's have a prefix.
+  return decodeURIComponent(name.replace(/^_virtual_/, ""));
 }
 
 const isCssLoader = (loader: { readonly path: string } | undefined): boolean =>

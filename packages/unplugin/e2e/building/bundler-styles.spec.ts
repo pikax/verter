@@ -108,7 +108,8 @@ describe.each(bundlers)("inline styles under %s", (name, load) => {
   it("compiles Less with the bundler's own loader and scopes the result", async () => {
     mount(await bundle(name, load(), lessDemo));
 
-    expect(colorOf('[data-testid="less-text"]')).toBe("rgb(0, 128, 0)");
+    // Less writes the value of the variable in hexadecimal.
+    expect(colorOf('[data-testid="less-text"]')).toBe("#008000");
     const css = window.document.head.textContent;
     expect(css).toMatch(/\.primary\[data-v-[\w-]+\]/);
     expect(css).not.toContain("@primary-color");
