@@ -53,6 +53,7 @@ jobs:
       arch: ${{ steps.gates.outputs.gate_arch }}
       wasm: ${{ steps.gates.outputs.gate_wasm }}
       playground: ${{ steps.gates.outputs.gate_playground }}
+      building: ${{ steps.gates.outputs.gate_building }}
       vscode: ${{ steps.gates.outputs.gate_vscode }}
       dx: ${{ steps.gates.outputs.gate_dx }}
       editor_lsp: ${{ steps.gates.outputs.gate_editor_lsp }}
@@ -1345,6 +1346,79 @@ jobs:
         run: node scripts/browser-host-gate.mjs --skip-build --cold-native-probe
 
   # ---------------------------------------------------------------------------
+  # The application, the component package and its host under
+  # `examples/building`, built with Vite on every supported system: declarations,
+  # source maps, plain-TypeScript use of the package, and a type error that fails
+  # the build. The runner builds the debug binding and `verter-tsc` itself, since
+  # no other job builds them for macOS or Windows.
+  # ---------------------------------------------------------------------------
+  building-fixtures:
+    name: Vue build fixtures (${{ matrix.os }})
+    needs: detect-changes
+    if: needs.detect-changes.outputs.building == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.97.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          key: building-fixtures
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build the fixtures and check their output
+        run: pnpm --filter @verter/unplugin run test:building
+      - uses: actions/upload-artifact@v6
+        if: matrix.os == 'ubuntu-latest'
+        with:
+          name: building-fixtures
+          path: |
+            examples/building/app/dist
+            examples/building/host/dist
+          if-no-files-found: error
+          retention-days: 1
+
+  # Opens the pages `building-fixtures` built in Chromium. The image tag follows
+  # the same rule as `browser-host`'s.
+  building-browser:
+    name: Vue build fixtures (browser)
+    needs: [detect-changes, building-fixtures]
+    if: needs.detect-changes.outputs.building == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container:
+      image: mcr.microsoft.com/playwright:v1.64.1-noble
+      options: --init --ipc=host
+    env:
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Download the built fixtures
+        uses: ./.github/actions/download-artifact
+        with:
+          name: building-fixtures
+          path: examples/building
+      - name: Open the built pages
+        env:
+          HOME: /root
+        run: pnpm --filter @verter/unplugin run test:building:browser
+
+  # ---------------------------------------------------------------------------
   # The ONE debug build of the Rust binaries every editor/DX integration job
   # drives. `build-vscode-e2e` (via `prepare:e2e`) and `dx-harness-hermetic`
   # each used to run their own debug `cargo build -p verter_lsp`, so a PR
@@ -2495,6 +2569,8 @@ jobs:
       - editor-contracts
       - jetbrains-plugin
       - browser-host
+      - building-fixtures
+      - building-browser
     steps:
       - name: Verify no dependency failed
         env:

@@ -407,6 +407,19 @@ test("a change to CI-inert paths only runs no lane", () => {
   assert.deepEqual(gatesOn(gates), []);
 });
 
+test("the Vue build fixtures run for what their builds are made of", () => {
+  assert.deepEqual(gatesOn(select(["examples/building/app/src/App.vue"]).gates), ["building"]);
+  for (const file of [
+    "packages/unplugin/src/index.ts",
+    "packages/verter-tsc/bin/run.js",
+    "crates/verter_napi/src/lib.rs",
+    "crates/verter_tsc/src/main.rs",
+  ]) {
+    assert.equal(select([file]).gates.building, "true", file);
+  }
+  assert.equal(select(["packages/vue-vscode/src/extension.ts"]).gates.building, "false");
+});
+
 test("CLI contract validation inputs select the script lane without a full fallback", () => {
   for (const file of [
     "tests/cli/contract.test.mjs",

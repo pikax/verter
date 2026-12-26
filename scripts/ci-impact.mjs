@@ -416,6 +416,21 @@ export const PATH_FILTERS = Object.freeze({
     ".cargo/**",
   ],
   playground: ["packages/wasm/**", "packages/playground/**"],
+  // The Vue build fixtures (an application, a component package and a host of
+  // it) and the JavaScript packages their builds run: the bundler plugin, the
+  // native binding's loader and `verter-tsc`'s launcher.
+  building: [
+    "examples/building/**",
+    "packages/unplugin/**",
+    "packages/native/**",
+    "packages/verter-tsc/**",
+    "packages/language-shared/**",
+    ".npmrc",
+    ".nvmrc",
+    "package.json",
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+  ],
   vscode: [
     "packages/vue-vscode/**",
     "packages/language-shared/**",
@@ -755,6 +770,9 @@ export const LANE_ROOTS = Object.freeze({
   svelte_perf: ["verter_compiler"],
   // The playground build consumes the wasm and native artifacts.
   playground: ["verter_wasm", "verter_napi"],
+  // The Vue build fixtures compile through the native binding and check their
+  // types with `verter-tsc`.
+  building: ["verter_napi", "verter_tsc"],
   // The sfc-projection node protocols run `cargo test` in verter_compiler and
   // verter_session and read verter_language and verter_validation_probe
   // sources as products.
@@ -785,6 +803,7 @@ export const LANE_GATES = Object.freeze({
   wasm: { filters: ["wasm"], impact: ["wasm"] },
   native: { filters: ["js"], impact: ["native"] },
   playground: { filters: ["playground"], impact: ["playground"] },
+  building: { filters: ["building"], impact: ["building"] },
   // Transport equivalence compares the two artifacts, so either subsystem
   // moving demands BOTH artifacts (see the artifact gates below).
   transport: { filters: ["transport"], impact: ["native", "wasm"] },

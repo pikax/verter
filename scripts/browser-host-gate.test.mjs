@@ -732,10 +732,10 @@ test("runProbes requires the query audit record exactly when capture is availabl
   }
 });
 
-// The browser-host CI job runs in the official Playwright image instead of
+// The CI jobs that open pages run in the official Playwright image instead of
 // downloading browsers. The image tag selects the browser builds, so it must
 // equal the Playwright version the lockfile resolves.
-test("browser-host CI job image tag matches the resolved @playwright/test version", () => {
+test("browser CI job image tags match the resolved @playwright/test version", () => {
   const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const lock = readFileSync(path.join(repo, "pnpm-lock.yaml"), "utf8");
   // The version appears in both the `packages:` and `snapshots:` sections.
@@ -745,21 +745,23 @@ test("browser-host CI job image tag matches the resolved @playwright/test versio
   assert.equal(resolved.length, 1, `expected one resolved @playwright/test, got ${resolved}`);
 
   const workflow = readFileSync(path.join(repo, ".github", "workflows", "ci.yml"), "utf8");
-  const start = workflow.indexOf("\n  browser-host:\n");
-  assert.ok(start >= 0, "browser-host job not found");
-  const next = workflow.slice(start + 1).search(/\n {2}[A-Za-z0-9_-]+:\n/);
-  const job = workflow.slice(start, next < 0 ? undefined : start + 1 + next);
+  for (const name of ["browser-host", "building-browser"]) {
+    const start = workflow.indexOf(`\n  ${name}:\n`);
+    assert.ok(start >= 0, `${name} job not found`);
+    const next = workflow.slice(start + 1).search(/\n {2}[A-Za-z0-9_-]+:\n/);
+    const job = workflow.slice(start, next < 0 ? undefined : start + 1 + next);
 
-  const image = job.match(/^ {4}container:\n {6}image: (\S+)$/m);
-  assert.ok(image, "browser-host must run in a container image");
-  assert.equal(
-    image[1].replace(/-(noble|jammy)$/, ""),
-    `mcr.microsoft.com/playwright:v${resolved[0]}`,
-    "image tag drifted from the resolved @playwright/test version; bump both together",
-  );
-  assert.doesNotMatch(
-    job.replace(/^\s*#.*$/gm, ""),
-    /playwright install/,
-    "browsers come from the image, not a download",
-  );
+    const image = job.match(/^ {4}container:\n {6}image: (\S+)$/m);
+    assert.ok(image, `${name} must run in a container image`);
+    assert.equal(
+      image[1].replace(/-(noble|jammy)$/, ""),
+      `mcr.microsoft.com/playwright:v${resolved[0]}`,
+      `${name}: image tag drifted from the resolved @playwright/test version; bump both together`,
+    );
+    assert.doesNotMatch(
+      job.replace(/^\s*#.*$/gm, ""),
+      /playwright install/,
+      `${name}: browsers come from the image, not a download`,
+    );
+  }
 });
