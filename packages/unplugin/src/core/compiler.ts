@@ -8,6 +8,8 @@ import type {
   HostCompileVirtualNode,
 } from "@verter/native";
 
+import { buildError, locationOf, offsetOf, problemsOf, type SourceLocation } from "./diagnostics";
+
 /** The live native style transform: scoping and CSS `v-bind()` rewriting. */
 export { transformVueStyle } from "@verter/native";
 
@@ -160,33 +162,37 @@ export function runtimeNodeMatching(
   return nodes.find((node) => node.node.kind === query.type);
 }
 
-export type BundlerWarn = (warning: { message: string; id?: string }) => void;
+export type BundlerWarn = (warning: { message: string; id?: string; loc?: SourceLocation }) => void;
 
 /**
  * Typed-lane diagnostic disposition matching the legacy batch lane:
  * error-severity (or `hasErrors`) fails closed; only warning-severity is
- * forwarded as a bundler warning; info is dropped.
+ * forwarded as a bundler warning; info is dropped. Both name their place in
+ * `source`, the text that was compiled.
  */
 export function forwardTypedDiagnostics(
   canonicalId: string,
+  source: string,
   response: HostCompileResponse,
   warn?: BundlerWarn,
 ): void {
   const snapshot = response.diagnostics;
   const diagnostics = snapshot?.diagnostics ?? [];
-  const errors = diagnostics.filter((diagnostic) => diagnostic.severity === "error");
-  if (errors.length > 0 || snapshot?.hasErrors) {
-    const detail =
-      errors.length > 0
-        ? errors.map((diagnostic) => diagnostic.message).join("; ")
-        : "typed compile reported errors";
-    throw new Error(`[verter] ${canonicalId}: ${detail}`);
+  const problems = problemsOf(snapshot, source);
+  if (problems.length > 0) throw buildError(canonicalId, source, problems);
+  if (snapshot?.hasErrors) {
+    throw buildError(canonicalId, source, [{ message: "typed compile reported errors" }]);
   }
   for (const diagnostic of diagnostics) {
     if (diagnostic.severity !== "warning") continue;
     const message = `[verter] ${diagnostic.code}: ${diagnostic.message}`;
     if (warn) {
-      warn({ message, id: canonicalId });
+      const offset = offsetOf(diagnostic, source);
+      warn({
+        message,
+        id: canonicalId,
+        ...(offset === undefined ? {} : { loc: locationOf(canonicalId, source, offset) }),
+      });
     } else {
       console.warn(`${message} (${canonicalId})`);
     }

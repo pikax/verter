@@ -3,6 +3,7 @@ import { canonicalizeId } from "@verter/native";
 import type {
   HostCompileResponse,
   HostDependencyResolution,
+  HostDiagnosticsSnapshot,
   HostMissingInput,
   HostUpdateResult,
   VerterHost,
@@ -21,6 +22,7 @@ import {
   type ResolveHook,
 } from "../bundler-resolve";
 import { collectResolvableModuleReferenceSpecifiers } from "../dependency-resolution";
+import { buildError, problemsOf, type BuildProblem } from "../diagnostics";
 import type { AuthoredStyleBlock, CarrierRecord, PublishedMain } from "../host-session/catalog";
 import {
   BUNDLER_GRAPH_KINDS,
@@ -46,9 +48,17 @@ import {
 } from "./admission";
 import { typeTargetOf } from "../macro-type-hydration";
 import { createPipelineCounters, type PipelineCounters } from "./counters";
+import { PreprocessError } from "../preprocessor";
 import { applyProcessedContent } from "./processed-content";
 import { styleLaneFor, type ModuleIdOf } from "./plan";
 import { DependencyRouteTable } from "./route-table";
+import {
+  attributeProblem,
+  carrierSections,
+  externalSection,
+  styleEntries,
+  unsupportedStyles,
+} from "./sections";
 import { TypeDependencyHydrator, typeFileAccess, type TypeFileAccess } from "./type-hydration";
 
 export interface CarrierDemandKey {
@@ -343,12 +353,7 @@ export class CarrierPipeline {
     const owner = upsert.canonicalId as HostCanonicalId;
     hydrator.noteCarrier(owner, revision);
 
-    // Authored inline styles from the registered inventory, for the bundler's
-    // CSS pipeline. External content is unavailable on this structure-only surface.
-    const authoredStyles =
-      lane === "bundler-css" ? styleEntriesFromStructure(host, upsert.canonicalId, code) : [];
-
-    upsert = await resolveModuleReferences(
+    const resolved = await resolveModuleReferences(
       host,
       this.session.workspace(),
       key.rawPath,
@@ -360,7 +365,23 @@ export class CarrierPipeline {
       counters,
       () => this.overtaken(key, k, flight, epoch) === null,
     );
+    upsert = resolved.upsert;
     this.ensureCurrent(key, k, flight, epoch);
+
+    // The authored styles, for the bundler's CSS pipeline.
+    let authoredStyles: AuthoredStyleBlock[] = [];
+    if (lane === "bundler-css") {
+      const sections = carrierSections(host, upsert.canonicalId);
+      const unsupported = unsupportedStyles(sections);
+      if (unsupported.length > 0) throw buildError(key.rawPath, code, unsupported);
+      authoredStyles = styleEntries(sections, code, resolved.externalFiles);
+    }
+
+    const isCustomElement = binding.options.template?.compilerOptions?.isCustomElement;
+    if (framework === "vue" && isCustomElement) {
+      const elements = customElementProblems(host, key.rawPath, code, isCustomElement);
+      if (elements.length > 0) throw buildError(key.rawPath, code, elements);
+    }
 
     let closure: ReadonlySet<HostCanonicalId> = new Set();
     if (framework === "vue") {
@@ -377,7 +398,9 @@ export class CarrierPipeline {
       binding,
       ctx,
       counters,
-    );
+    ).catch((error: unknown) => {
+      throw locatedPreprocessError(host, key.rawPath, code, error);
+    });
     // A file an external stage read is part of what the record was built from,
     // so a change to it retires the record like a change to a hydrated type file.
     closure = new Set([
@@ -403,6 +426,7 @@ export class CarrierPipeline {
         response = executeTypedCompile(
           host,
           key.rawPath,
+          code,
           profile,
           framework,
           lane === "bundler-css",
@@ -414,10 +438,12 @@ export class CarrierPipeline {
           throw error;
         }
         const fillable = fillableInputs(error.refusal.inputs, supplied);
-        if (fillable === "terminal") throw compileFailure(key.rawPath, error.cause);
+        if (fillable === "terminal") {
+          throw compileFailure(host, key.rawPath, code, error.cause);
+        }
         for (const input of fillable) supplied.add(missingInputKey(input));
         const supply = await this.supplyInputs(fillable, hydrator, routes, files, ctx.resolve);
-        if (supply === null) throw compileFailure(key.rawPath, error.cause);
+        if (supply === null) throw compileFailure(host, key.rawPath, code, error.cause);
         for (const id of supply) hydrated.add(id);
         this.ensureCurrent(key, k, flight, epoch);
         counters.inputRounds += 1;
@@ -553,15 +579,82 @@ function isStaleRefusal(error: unknown): error is PipelineRefusalError {
   return error instanceof PipelineRefusalError && error.refusal.kind === "stale";
 }
 
-/** A native compile failure with the carrier named; it keeps its `kind` and travels as the `cause`. */
-function compileFailure(canonicalId: string, error: unknown): Error {
-  const message = error instanceof Error ? error.message : String(error);
-  const kind =
-    error !== null && typeof error === "object" ? (error as { kind?: unknown }).kind : undefined;
-  return Object.assign(new Error(`[verter] ${canonicalId}: ${message}`), {
-    cause: error,
-    ...(kind !== undefined ? { kind } : {}),
-  });
+/** The host's refusal to compile a script whose content comes from `src`. */
+const EXTERNAL_SCRIPT_REFUSAL = "HOST_BLOCK_CONTENT_RUNTIME_UNAVAILABLE";
+
+/**
+ * A native compile failure with the carrier and, when the host names it, the
+ * place in `source`; it keeps its `kind` and travels as the `cause`.
+ */
+function compileFailure(host: VerterHost, file: string, source: string, error: unknown): Error {
+  const native = (error !== null && typeof error === "object" ? error : {}) as {
+    kind?: unknown;
+    diagnostics?: HostDiagnosticsSnapshot;
+  };
+  let problems: BuildProblem[] = problemsOf(native.diagnostics, source);
+  if (problems.some((problem) => problem.code === EXTERNAL_SCRIPT_REFUSAL)) {
+    const script = externalSection(carrierSections(host, file), "script");
+    if (script) {
+      problems = [
+        attributeProblem(script, "src", "is not supported: write the script in this file"),
+      ];
+    }
+  }
+  if (problems.length === 0) {
+    problems = [{ message: error instanceof Error ? error.message : String(error) }];
+  }
+  const failure = buildError(file, source, problems, error);
+  return Object.assign(failure, native.kind !== undefined ? { kind: native.kind } : {});
+}
+
+/** One tag of a template that is no native element. Spans are UTF-8 byte offsets. */
+interface AnalyzedComponentTag {
+  name: string;
+  /** The module the name is imported from; absent for a name no import binds. */
+  importSource?: string;
+  spanStart: number;
+}
+
+/**
+ * The tags `isCustomElement` accepts and no import binds. The compiler has no
+ * custom elements: it would look such a tag up as a component.
+ */
+function customElementProblems(
+  host: VerterHost,
+  file: string,
+  source: string,
+  isCustomElement: (tag: string) => boolean,
+): BuildProblem[] {
+  const encoded = host.getAnalysis(file);
+  if (encoded === null) return [];
+  const { template } = JSON.parse(encoded) as {
+    template?: { components?: AnalyzedComponentTag[] };
+  };
+  const elements = (template?.components ?? []).filter(
+    (tag) => tag.importSource === undefined && isCustomElement(tag.name),
+  );
+  if (elements.length === 0) return [];
+  const bytes = Buffer.from(source);
+  return elements.map((tag) => ({
+    message: `<${tag.name}> is a custom element ("isCustomElement"), and custom elements are not supported`,
+    offset: bytes.toString("utf8", 0, tag.spanStart).length,
+  }));
+}
+
+/** The error of a block no tool could process, at the block's `lang`. Any other error is given back. */
+function locatedPreprocessError(
+  host: VerterHost,
+  file: string,
+  source: string,
+  error: unknown,
+): unknown {
+  if (!(error instanceof PreprocessError)) return error;
+  const section = carrierSections(host, file).find(
+    (candidate) => candidate.blockToken === error.blockToken,
+  );
+  if (!section) return error;
+  const problem = attributeProblem(section, "lang", `cannot be compiled: ${error.reason}`);
+  return buildError(file, source, [problem], error.cause ?? error);
 }
 
 /**
@@ -575,6 +668,7 @@ function compileFailure(canonicalId: string, error: unknown): Error {
 function executeTypedCompile(
   host: VerterHost,
   canonicalId: string,
+  source: string,
   profile: VerterRenderProfile,
   framework: CarrierFramework,
   authoredOnlyStyleProcessing: boolean,
@@ -591,9 +685,9 @@ function executeTypedCompile(
   } catch (error) {
     const refusal = refusalFromCompileError(error);
     if (refusal) throw new PipelineRefusalError(refusal, error);
-    throw compileFailure(canonicalId, error);
+    throw compileFailure(host, canonicalId, source, error);
   }
-  forwardTypedDiagnostics(canonicalId, response, warn);
+  forwardTypedDiagnostics(canonicalId, source, response, warn);
   return response;
 }
 
@@ -615,7 +709,9 @@ function readText(ws: Workspace, pathname: string): Promise<string | null> {
 /**
  * Resolves external sources and module references from an upsert result and
  * contributes the carrier's module routes while the demand is still current.
- * Returns the refreshed upsert result.
+ * Returns the refreshed upsert result and the file read for each external
+ * block, under the block's token. An external source no file answers for is an
+ * error at its `src`.
  */
 async function resolveModuleReferences(
   host: VerterHost,
@@ -628,9 +724,13 @@ async function resolveModuleReferences(
   owner: HostCanonicalId,
   counters: PipelineCounters,
   current: () => boolean,
-): Promise<HostUpdateResult> {
+): Promise<{ upsert: HostUpdateResult; externalFiles: ReadonlyMap<string, string> }> {
   let refreshedResult = upsertResult;
-  let registeredExternalSource = false;
+  // The file read for each external source, by the host's id for it.
+  const read = new Map<string, string>();
+  // Read before the first await: a later revision of the owner replaces them.
+  const sections =
+    upsertResult.externalSourceRequests.length > 0 ? carrierSections(host, filename) : [];
 
   // Resolve external sources (e.g., <style src="./foo.less">, <template src="./t.html">)
   for (const req of upsertResult.externalSourceRequests) {
@@ -641,21 +741,28 @@ async function resolveModuleReferences(
       ? await resolveThroughBundler(resolveId, req.specifier, filename)
       : null;
     const hookReadId = hookResolution?.id ?? null;
-    let extSource = await readText(workspace, hookReadId ?? resolvedId);
-    if (extSource === null && hookReadId !== null && hookReadId !== resolvedId) {
-      extSource = await readText(workspace, resolvedId);
+    let file = hookReadId ?? resolvedId;
+    let extSource = await readText(workspace, file);
+    if (extSource === null && file !== resolvedId) {
+      file = resolvedId;
+      extSource = await readText(workspace, file);
     }
-    if (extSource === null && hookResolution?.failure) throw hookResolution.failure.error;
-    if (extSource !== null) {
-      host.upsert({ inputId: resolvedId, source: extSource });
-      registeredExternalSource = true;
+    if (extSource === null) {
+      if (hookResolution?.failure) throw hookResolution.failure.error;
+      const section = sections.find((candidate) => candidate.blockToken === req.blockToken);
+      const problem: BuildProblem = section
+        ? attributeProblem(section, "src", "cannot be read: no such file")
+        : { message: `cannot read external source '${req.specifier}'` };
+      throw buildError(filename, ownerSource, [problem]);
     }
+    host.upsert({ inputId: resolvedId, source: extSource });
+    read.set(resolvedId, file);
   }
 
   // External requests are stamped when the owner is upserted. Re-publish the
   // byte-identical owner only after all external bytes are in the host VFS so
   // processed-content requests capture those exact bytes and fresh stamps.
-  if (registeredExternalSource && current()) {
+  if (read.size > 0 && current()) {
     refreshedResult = host.upsert({
       inputId: filename,
       source: ownerSource,
@@ -707,7 +814,7 @@ async function resolveModuleReferences(
     resolutions.push({ specifier, resolvedCanonicalId: id });
   }
   // Also include external src="..." blocks that were resolved during upsert
-  for (const req of refreshedResult.externalSourceRequests ?? []) {
+  for (const req of refreshedResult.externalSourceRequests) {
     resolutions.push({
       specifier: req.specifier,
       resolvedCanonicalId: req.resolvedCanonicalId,
@@ -715,70 +822,11 @@ async function resolveModuleReferences(
   }
   // A superseded demand must not leave its routes in the newer revision's table.
   if (current()) routes.contribute(owner, resolutions, "module", { always: true });
-  return refreshedResult;
-}
-
-interface HostStructureRange {
-  start: number;
-  end: number;
-  /** Versioned encoding tag of `start`/`end`. */
-  encoding: string;
-}
-
-interface HostStructureAttribute {
-  name?: { normalized: string };
-  value?: string;
-}
-
-interface HostStructureSection {
-  blockToken: string;
-  role: { kind: string; scoped?: boolean };
-  contentRange: HostStructureRange;
-  attributes: HostStructureAttribute[];
-}
-
-interface HostDocumentStructure {
-  blocks: Array<{ kind: string; section?: HostStructureSection }>;
-}
-
-/** The host answers every range in the unit the request asked for; anything else is refused. */
-function expectUtf16(range: HostStructureRange): void {
-  if (range.encoding !== "utf16.v1") {
-    throw new Error(
-      `document structure range declares encoding '${String(range.encoding)}'; expected 'utf16.v1'`,
-    );
+  // Publishing the owner again minted new block tokens.
+  const externalFiles = new Map<string, string>();
+  for (const req of refreshedResult.externalSourceRequests) {
+    const file = read.get(req.resolvedCanonicalId);
+    if (file !== undefined) externalFiles.set(req.blockToken, file);
   }
-}
-
-function styleEntriesFromStructure(
-  host: VerterHost,
-  filename: string,
-  source: string,
-): AuthoredStyleBlock[] {
-  const encoded = host.getDocumentStructure(filename, "utf16.v1");
-  if (encoded === null) return [];
-  const structure = JSON.parse(encoded) as HostDocumentStructure;
-  const entries: AuthoredStyleBlock[] = [];
-  for (const block of structure.blocks) {
-    const section = block.kind === "section" ? block.section : undefined;
-    if (section?.role.kind !== "style") continue;
-    if (section.contentRange.start > section.contentRange.end) {
-      throw new Error(
-        `document structure content range ${section.contentRange.start}..${section.contentRange.end} is inverted`,
-      );
-    }
-    expectUtf16(section.contentRange);
-    const { start, end } = section.contentRange;
-    const attribute = (name: string) =>
-      section.attributes.find((entry) => entry.name?.normalized === name);
-    const module = attribute("module");
-    entries.push({
-      blockToken: section.blockToken,
-      content: source.slice(start, end),
-      lang: attribute("lang")?.value ?? "css",
-      scoped: section.role.scoped ?? false,
-      module: module === undefined ? false : (module.value ?? true),
-    });
-  }
-  return entries;
+  return { upsert: refreshedResult, externalFiles };
 }

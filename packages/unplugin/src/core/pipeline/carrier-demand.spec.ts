@@ -9,10 +9,12 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { HostMissingInput } from "@verter/native";
 import type { ResolveHook } from "../bundler-resolve";
+import type { BuildError } from "../diagnostics";
 import type { CarrierRecord } from "../host-session/catalog";
 import { canonicalizeId } from "@verter/native";
 import type { HostCanonicalId } from "../host-session/identity";
 import { BundlerHostSession } from "../host-session/session";
+import type { VerterPluginOptions } from "../types";
 import { PipelineRefusalError } from "./admission";
 import { CarrierPipeline, type CarrierDemandKey, type DemandContext } from "./carrier-demand";
 import type { PipelineCounters } from "./counters";
@@ -35,9 +37,8 @@ const label = "two"
 </script>
 <template><p>{{ label }}</p></template>`;
 
-/** The host refuses to compile an external non-native style it was given no processed bytes for. */
-const BROKEN = `<template><div>ok</div></template>
-<style src="./external.css" lang="postcss"></style>`;
+/** The host refuses to compile it. */
+const BROKEN = `<template><div>{{ a + }}</div></template>`;
 
 let root: string;
 const sessions: BundlerHostSession[] = [];
@@ -54,14 +55,17 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-function open(): { session: BundlerHostSession; pipeline: CarrierPipeline } {
+function open(options: VerterPluginOptions = {}): {
+  session: BundlerHostSession;
+  pipeline: CarrierPipeline;
+} {
   const session = BundlerHostSession.bind({
     adapter: "rollup",
     root,
     mode: "dev",
     defaultTarget: "client",
     frameworkSelection: "vue",
-    options: {},
+    options,
     hostCssPipeline: false,
     hostStripsTypeScript: false,
     hostConfig: null,
@@ -283,7 +287,7 @@ describe("carrier demand", () => {
 
     await expect(
       pipeline.demand(key, { kind: "bundler", code: BROKEN }, contextOf(session)),
-    ).rejects.toThrow(/ProcessedContentRequired/);
+    ).rejects.toThrow(/Broken\.vue:1:\d+: /);
     expect(session.catalog.record(key.carrier, key.graph)).toBeUndefined();
 
     const fixed = await pipeline.demand(
@@ -375,6 +379,88 @@ describe("carrier demand", () => {
     expect(error.kind).toBe("refused");
     expect(error.message).toBe(`[verter] ${file}: x`);
     expect(error.cause).toBe(original);
+  });
+
+  const SETUP = `<script setup lang="ts">\nconst a = 1\n</script>\n`;
+  const VIEW = `<template><p>{{ a }}</p></template>\n`;
+
+  it.each<{ of: string; source: string; at: string; says: string; options?: VerterPluginOptions }>([
+    {
+      of: "a template language without its preprocessor",
+      source: `${SETUP}<template lang="nope">\np a\n</template>\n`,
+      at: `<template lang`,
+      says: `lang="nope"`,
+    },
+    {
+      of: "a style language without its preprocessor",
+      source: `${SETUP}${VIEW}<style lang="nope">\np\n</style>\n`,
+      at: `<style`,
+      says: `lang="nope"`,
+    },
+    {
+      of: "a custom block no handler takes",
+      source: `${SETUP}${VIEW}<i18n lang="json">\n{}\n</i18n>\n`,
+      at: `<i18n`,
+      says: "customBlocks",
+    },
+    {
+      of: "a template file that does not exist",
+      source: `${SETUP}<template src="./gone.html"></template>\n`,
+      at: `<template src`,
+      says: "./gone.html",
+    },
+    {
+      of: "a script file that does not exist",
+      source: `<script lang="ts" src="./gone.ts"></script>\n<template><b>hi</b></template>\n`,
+      at: `<script`,
+      says: "./gone.ts",
+    },
+    {
+      of: "a style file that does not exist",
+      source: `${SETUP}${VIEW}<style src="./gone.css"></style>\n`,
+      at: `<style`,
+      says: "./gone.css",
+    },
+    {
+      of: "a custom element",
+      source: `${SETUP}<template>\n  <my-chart :data="a" />\n</template>\n`,
+      at: `<my-chart`,
+      says: "<my-chart>",
+      options: {
+        template: { compilerOptions: { isCustomElement: (tag) => tag.startsWith("my-") } },
+      },
+    },
+    {
+      of: "a template expression that does not parse",
+      source: `${SETUP}<template>\n  <p>{{ a + }}</p>\n</template>\n`,
+      at: "{{ a + }}",
+      says: "",
+    },
+    {
+      of: "a script that does not parse",
+      source: `<script setup lang="ts">\nconst a = ;\n</script>\n${VIEW}`,
+      at: "const a = ;",
+      says: "",
+    },
+    {
+      of: "a macro called twice",
+      source: `<script setup lang="ts">\ndefineProps(["a"])\ndefineProps(["b"])\n</script>\n${VIEW}`,
+      at: `defineProps(["b"])`,
+      says: "defineProps",
+    },
+  ])("$of fails at its place in the file", async ({ source, at, says, options }) => {
+    const { session, pipeline } = open(options);
+    const file = carrierFile("Unsupported.vue", source);
+
+    const error = (await failureOf(
+      pipeline.demand(keyOf(session, file), { kind: "bundler", code: source }, contextOf(session)),
+    )) as BuildError;
+
+    const line = source.slice(0, source.indexOf(at)).split("\n").length;
+    expect(error.loc).toMatchObject({ file, line });
+    expect(error.message).toContain(`${file}:${line}:`);
+    expect(error.message).toContain(says);
+    expect(recordOf(session, file)).toBeUndefined();
   });
 
   /** A compile that names each of `rounds` in turn, then compiles for real. */

@@ -66,10 +66,13 @@ describe("style preprocessing failures outside Vite", () => {
     expect((cause as Error).message).toContain("authored scss is broken");
   });
 
-  it("returns null rather than throwing when no preprocessor owns the lang", async () => {
-    // The absence of a preprocessor is not a build failure: the block is
-    // reported unavailable so the host refuses it with its own message.
-    expect(await preprocessStyle("stylus", "a\n  color red", "/test/Styl.vue", null)).toBeNull();
+  it("names the lang no preprocessor owns", async () => {
+    await expect(
+      preprocessStyle("stylus", "a\n  color red", "/test/Styl.vue", null),
+    ).rejects.toMatchObject({
+      message: expect.stringContaining('lang="stylus" in /test/Styl.vue'),
+      reason: expect.any(String),
+    });
   });
 });
 

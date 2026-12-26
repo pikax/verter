@@ -58,7 +58,7 @@ VerterVite({
 **Type:** `(filename: string, source: string, isProd: boolean) => string`
 **Default:** Hash-based ID generation
 
-Custom component ID generator. The ID is used for scoped CSS (`data-v-xxxxxxxx`) and HMR tracking.
+Custom component ID generator. The ID is used for scoped CSS (`data-v-xxxxxxxx`).
 
 ```ts
 VerterVite({
@@ -100,22 +100,40 @@ VerterVite({
 });
 ```
 
+### `declarations`
+
+**Default:** `false`
+
+Writes one declaration file for every Vue component of the build: `src/Field.vue` gives `Field.d.vue.ts`, with its props, events, slots and generic parameters. Offered under Vite, Rollup and Rolldown; other bundlers refuse the option.
+
+```ts
+VerterVite({ declarations: true });
+```
+
+A component outside the build's root directory gets a warning and no file. See [Building with Verter](/building#a-component-package).
+
+### `typeCheck`
+
+**Default:** `false`
+
+Checks the project with `verter-tsc` when a build starts, and fails the build at the first type error, templates included. It needs the `verter-tsc` package. A Vite dev server does not check.
+
+```ts
+VerterVite({ typeCheck: true });
+VerterVite({ typeCheck: { tsconfig: "tsconfig.app.json" } });
+```
+
+The tsconfig is `tsconfig.json` in the build's root directory unless you name another one, and its `include` must cover the `.vue` files. See [Building with Verter](/building#checking-types-in-the-build).
+
 ### `template`
 
 **Type:** `object`
 **Default:** `undefined`
 
-Template compiler options. Accepted for compatibility with `@vitejs/plugin-vue`, but currently only `isCustomElement` is forwarded to the Rust template compiler.
+Accepted so that a configuration written for `@vitejs/plugin-vue` still loads. None of its options changes the output:
 
-```ts
-VerterVite({
-  template: {
-    compilerOptions: {
-      isCustomElement: (tag) => tag.startsWith("my-"),
-    },
-  },
-});
-```
+- `compilerOptions.isCustomElement`: custom elements are not supported. A tag the function accepts, and that is not an imported component, fails the build at that tag. Without the function such a tag compiles as a component that Vue looks up by name.
+- `compilerOptions.delimiters`: anything but `{{ }}` is refused.
 
 ## Migration from @vitejs/plugin-vue
 
@@ -149,15 +167,11 @@ VerterVite({
    pnpm remove @vitejs/plugin-vue
    ```
 
-The `template.compilerOptions.isCustomElement` option carries over directly. Other `@vitejs/plugin-vue` options (such as `reactivityTransform` or `script.defineModel`) are handled natively by Verter and do not need explicit configuration.
+`defineModel` and the reactive destructure of `defineProps()` need no option. Custom elements (`template.compilerOptions.isCustomElement`) and other delimiters are not supported; [Building with Verter](/building#what-is-not-supported) lists every known gap.
 
 ## HMR Behavior
 
-Verter supports Vite's Hot Module Replacement out of the box. When you edit a `.vue` file:
-
-- **Template changes** trigger a component re-render without full page reload.
-- **Script changes** trigger a full component reload via HMR.
-- **Style changes** are applied instantly via Vite's CSS HMR.
+A change to a `.vue` file reloads the page, whichever block changed. Verter does not update a mounted component in place, so the state of the page is lost. Other files update as Vite does it.
 
 ## Build Timing
 

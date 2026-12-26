@@ -650,26 +650,44 @@ describe("typed response readers", () => {
 });
 
 describe("typed compile diagnostic disposition", () => {
-  it("throws on error-severity diagnostics", async () => {
+  it("throws on error-severity diagnostics, at the place the first one names", async () => {
     const { forwardTypedDiagnostics } = await import("./compiler");
-    expect(() =>
-      forwardTypedDiagnostics("/test/App.vue", {
+    const source = "<template>\r\n  <p>é{{ a + }}</p>\r\n</template>";
+    const spanStart = source.indexOf("a + ");
+    let thrown: unknown;
+    try {
+      forwardTypedDiagnostics("/test/App.vue", source, {
         canonicalId: "/test/App.vue",
         diagnostics: {
           hasErrors: true,
           diagnostics: [
-            { severity: "error", code: "E1", message: "typed boom", spanStart: 0, spanEnd: 0 },
+            {
+              severity: "error",
+              code: "E1",
+              message: "typed boom",
+              spanStart,
+              spanEnd: spanStart + 3,
+              spanEncoding: "utf16.v1",
+            },
           ],
         },
         products: [],
-      }),
-    ).toThrow(/typed boom/);
+      });
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toMatchObject({
+      message: "[verter] /test/App.vue:2:10: typed boom",
+      id: "/test/App.vue",
+      loc: { file: "/test/App.vue", line: 2, column: 9 },
+      code: "E1",
+    });
   });
 
   it("throws when hasErrors is set even without an error item", async () => {
     const { forwardTypedDiagnostics } = await import("./compiler");
     expect(() =>
-      forwardTypedDiagnostics("/test/App.vue", {
+      forwardTypedDiagnostics("/test/App.vue", "", {
         canonicalId: "/test/App.vue",
         diagnostics: { hasErrors: true, diagnostics: [] },
         products: [],
@@ -682,6 +700,7 @@ describe("typed compile diagnostic disposition", () => {
     const warn = vi.fn();
     forwardTypedDiagnostics(
       "/test/App.vue",
+      "",
       {
         canonicalId: "/test/App.vue",
         diagnostics: {

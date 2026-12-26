@@ -15,6 +15,14 @@ export type BlockPreprocessor = (
 
 export type VerterFrameworkLanguage = "auto" | "vue" | "sveltejs";
 
+export interface TypeCheckOptions {
+  /**
+   * The tsconfig that covers the components, from the project root.
+   * @default "tsconfig.json"
+   */
+  tsconfig?: string;
+}
+
 export interface VerterPluginOptions {
   /** Framework selection. Auto detects `.vue` and `.svelte` per file. */
   lang?: VerterFrameworkLanguage;
@@ -52,12 +60,31 @@ export interface VerterPluginOptions {
   /** Vue-only cross-file prop-constness optimization. */
   crossFileOptimize?: boolean;
   /**
-   * Template compiler options. Accepted for compatibility with `@vitejs/plugin-vue`
-   * but currently only `isCustomElement` is forwarded.
+   * Write a declaration file for every component of the build next to its
+   * output, from Verter's own analysis: props, emitted events, slots and
+   * generic parameters. `src/Field.vue` gives `Field.d.vue.ts`, the name
+   * TypeScript looks up for `import … from "./Field.vue"`. Offered under Vite,
+   * Rollup and Rolldown, for Vue components.
+   * @default false
+   */
+  declarations?: boolean;
+  /**
+   * Check the project's types with `verter-tsc` when a build starts, and fail
+   * the build at the first type error. Needs the `verter-tsc` package. A Vite
+   * dev server does not check.
+   * @default false
+   */
+  typeCheck?: boolean | TypeCheckOptions;
+  /**
+   * Template options, in the shape of `@vitejs/plugin-vue`. Builds do not
+   * support custom elements or other delimiters: a tag `isCustomElement`
+   * accepts, and any `delimiters` but `{{ }}`, are errors. Every other entry
+   * is ignored.
    */
   template?: {
     compilerOptions?: {
       isCustomElement?: (tag: string) => boolean;
+      delimiters?: [string, string];
       [key: string]: unknown;
     };
     [key: string]: unknown;

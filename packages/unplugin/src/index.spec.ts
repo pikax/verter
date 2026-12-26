@@ -309,6 +309,20 @@ describe("type exports", () => {
     expect(plugin).toBeDefined();
     expect(plugin.name).toBe("unplugin-verter");
   });
+
+  it.each([
+    {
+      bundler: "vite",
+      option: "template.compilerOptions.delimiters",
+      options: { template: { compilerOptions: { delimiters: ["[[", "]]"] } } },
+    },
+    { bundler: "webpack", option: "declarations", options: { declarations: true } },
+    { bundler: "esbuild", option: "declarations", options: { declarations: true } },
+  ])("refuses an option $bundler builds would ignore", ({ bundler, option, options }) => {
+    expect(() => createPlugin(options as any, { framework: bundler } as any)).toThrow(
+      `"${option}"`,
+    );
+  });
 });
 
 describe("vite style virtual modules", () => {
@@ -361,13 +375,10 @@ $color: red
   color: $color
 </style>`;
 
-    await plugin.transform(sfc, file);
+    const component = await plugin.transform(sfc, file);
 
-    // The Rust host output should contain lang.sass (original lang), not lang.css
-    const script = await plugin.load(`${file}?vue&type=script&lang.js`);
-    expect(script).toBeDefined();
-    expect(script.code).toContain("lang.sass");
-    expect(script.code).not.toContain("lang.css");
+    expect(component.code).toContain("lang.sass");
+    expect(component.code).not.toContain("lang.css");
   });
 
   it("load() returns raw SCSS source (Vite owns preprocessing)", async () => {
@@ -859,11 +870,29 @@ const primary = "red";
 <style lang="scss">@error "Cannot find package from authored Sass";</style>`,
         filename,
       ),
-    ).rejects.toThrow(/Failed to preprocess style lang="scss" in \/test\/BrokenScss\.vue/);
+    ).rejects.toThrow(
+      /BrokenScss\.vue:2:8: <style lang="scss"> cannot be compiled: .*authored Sass/,
+    );
   });
 });
 
 describe("vite compat shim", () => {
+  it("states Vue's feature flags and keeps the ones the project states", async () => {
+    const vue = await import("./vite");
+    const define = { __VUE_PROD_DEVTOOLS__: true, OWN: "1" };
+    const resolved = await resolveConfig(
+      { configFile: false, plugins: [vue.default()], define },
+      "build",
+    );
+    expect(resolved.define).toEqual({
+      __VUE_OPTIONS_API__: true,
+      __VUE_PROD_DEVTOOLS__: true,
+      __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: false,
+      OWN: "1",
+    });
+    await (resolved.plugins.find(({ name }) => name === "vite:vue") as any).closeBundle();
+  });
+
   // @ai-generated - Tests that vite entry returns single plugin named vite:vue
   it("vite plugin returns single plugin named vite:vue with compat API", async () => {
     const mod = await import("./vite");
@@ -1144,7 +1173,7 @@ describe("disk fallback without workspace", () => {
     } as any) as any;
   }
 
-  it("types an external non-native style as processed-content-required", async () => {
+  it("fails an external style no preprocessor owns at its place in the file", async () => {
     const plugin = createPlugin();
     const filename = join(tempDir, "ExternalStyle.vue").replace(/\\/g, "/");
     writeFileSync(join(tempDir, "external.css"), ".from-disk { color: red; }\n");
@@ -1155,7 +1184,7 @@ describe("disk fallback without workspace", () => {
 <style src="./external.css" lang="postcss"></style>`,
         filename,
       ),
-    ).rejects.toThrow(/block content is unavailable: ProcessedContentRequired/);
+    ).rejects.toThrow(/ExternalStyle\.vue:2:29: <style lang="postcss"> cannot be compiled/);
   });
 });
 
@@ -1628,7 +1657,7 @@ describe("preCompile", () => {
   });
 
   // @ai-generated - External src resolution during preCompile
-  it("fails closed for external non-native style pending supplied bytes", async () => {
+  it("fails on an external style no preprocessor owns", async () => {
     const vueSfc = `<script setup>\nconst x = 1\n</script>\n<template><div>{{ x }}</div></template>\n<style src="./style.css" lang="postcss" scoped></style>\n`;
     const css = `.box { color: red; }\n`;
 
@@ -1637,7 +1666,7 @@ describe("preCompile", () => {
 
     const plugin = createPreCompilePlugin();
     await expect(plugin.buildStart()).rejects.toThrow(
-      /block content is unavailable: ProcessedContentRequired/,
+      /App\.vue:5:26: <style lang="postcss"> cannot be compiled/,
     );
   });
 

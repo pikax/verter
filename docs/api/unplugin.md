@@ -168,14 +168,14 @@ export default defineConfig({
 import type { VerterPluginOptions } from "@verter/unplugin";
 ```
 
-| Option              | Type                                                            | Default         | Description                                                              |
-| ------------------- | --------------------------------------------------------------- | --------------- | ------------------------------------------------------------------------ |
-| `lang`              | `"auto" \| "vue" \| "sveltejs"`                            | entry-dependent | Framework selection; the named `Verter` instance defaults to `auto`      |
-| `include`           | `string \| RegExp \| (string \| RegExp)[]`                      | entry-dependent | File patterns to include                                                  |
-| `componentId`       | `(filename: string, source: string, isProd: boolean) => string` | hash-based      | Custom component ID generator                                             |
+| Option              | Type                                                            | Default         | Description                                                                |
+| ------------------- | --------------------------------------------------------------- | --------------- | -------------------------------------------------------------------------- |
+| `lang`              | `"auto" \| "vue" \| "sveltejs"`                                 | entry-dependent | Framework selection; the named `Verter` instance defaults to `auto`        |
+| `include`           | `string \| RegExp \| (string \| RegExp)[]`                      | entry-dependent | File patterns to include                                                   |
+| `componentId`       | `(filename: string, source: string, isProd: boolean) => string` | hash-based      | Custom component ID generator                                              |
 | `preCompile`        | `boolean`                                                       | `false`         | Pre-compile selected carrier files during `buildStart()` for cache warming |
-| `crossFileOptimize` | `boolean`                                                       | `false`         | Vue-only prop constness optimization; requires `preCompile: true`         |
-| `template`          | `object`                                                        | --              | Vue template options compatible with `@vitejs/plugin-vue`                 |
+| `crossFileOptimize` | `boolean`                                                       | `false`         | Vue-only prop constness optimization; requires `preCompile: true`          |
+| `template`          | `object`                                                        | --              | Vue template options compatible with `@vitejs/plugin-vue`                  |
 
 An `Options` type alias is also exported for compatibility with code importing `Options` from `@vitejs/plugin-vue`.
 
@@ -194,7 +194,7 @@ When a string is provided, it matches via `filename.endsWith(pattern)`. When a `
 
 ### `componentId`
 
-Overrides the default hash-based component ID generation. The component ID is used for scoped CSS attribute selectors (`data-v-<id>`) and HMR tracking.
+Overrides the default hash-based component ID generation. The component ID is used for scoped CSS attribute selectors (`data-v-<id>`).
 
 ```ts
 Verter({
@@ -244,19 +244,37 @@ Verter({
 });
 ```
 
-### `template`
+### `declarations`
 
-Template compiler options, accepted for compatibility with `@vitejs/plugin-vue`. Currently only `compilerOptions.isCustomElement` is forwarded to the Rust compiler.
+**Default:** `false`
+
+Writes one declaration file for every Vue component of the build: `src/Field.vue` gives `Field.d.vue.ts`, with its props, events, slots and generic parameters. Offered under Vite, Rollup and Rolldown; other bundlers refuse the option.
 
 ```ts
-Verter({
-  template: {
-    compilerOptions: {
-      isCustomElement: (tag) => tag.startsWith("my-"),
-    },
-  },
-});
+Verter({ declarations: true });
 ```
+
+A component outside the build's root directory gets a warning and no file. See [Building with Verter](/building#a-component-package).
+
+### `typeCheck`
+
+**Default:** `false`
+
+Checks the project with `verter-tsc` when a build starts, and fails the build at the first type error, templates included. It needs the `verter-tsc` package. A Vite dev server does not check.
+
+```ts
+Verter({ typeCheck: true });
+Verter({ typeCheck: { tsconfig: "tsconfig.app.json" } });
+```
+
+The tsconfig is `tsconfig.json` in the build's root directory unless you name another one, and its `include` must cover the `.vue` files. See [Building with Verter](/building#checking-types-in-the-build).
+
+### `template`
+
+Accepted so that a configuration written for `@vitejs/plugin-vue` still loads. None of its options changes the output:
+
+- `compilerOptions.isCustomElement`: custom elements are not supported. A tag the function accepts, and that is not an imported component, fails the build at that tag. Without the function such a tag compiles as a component that Vue looks up by name.
+- `compilerOptions.delimiters`: anything but `{{ }}` is refused.
 
 ## Vite-Specific Behavior
 
@@ -277,19 +295,17 @@ Under Vite, style preprocessing (SCSS/Sass/Less) belongs to Vite's CSS pipeline.
 pnpm add -D sass
 ```
 
-Without `sass`, such a block warns and compiles as unavailable; a genuine SCSS syntax error fails the build with the Sass compiler's own message.
+Without `sass`, such a block fails the build at the block's position; so does an SCSS syntax error, with the Sass compiler's own message.
 
 ## HMR
 
-Hot Module Replacement strategy is auto-detected from the bundler framework:
+Verter does not update a mounted component in place.
 
-| Framework             | HMR Strategy |
-| --------------------- | ------------ |
-| Vite, Rolldown        | `"vite"`     |
-| webpack, Rspack       | `"webpack"`  |
-| esbuild, Rollup, Farm | `"none"`     |
+- **Vite**: a change to a `.vue` file reloads the page, whichever block changed. The state of the page is lost. Other files update as Vite does it.
+- **webpack, Rspack**: the changed module is accepted, and the component on the page keeps its old output until you reload. Set `devServer.hot` to `false` to have the dev server reload the page.
+- **esbuild, Rollup, Rolldown, Farm**: a watch build writes the new output; nothing reaches the page.
 
-In production builds, HMR is always disabled regardless of the bundler.
+A production build contains none of this.
 
 ## Build Timing
 

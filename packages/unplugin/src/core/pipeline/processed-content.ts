@@ -46,22 +46,18 @@ export function stageIdOf(request: HostPreprocessorRequest): ProcessedStageId {
   return `${request.contentClass}:${request.lang}` as ProcessedStageId;
 }
 
-/**
- * Run the external stage for one request. `null` when no tool is available for
- * the dialect. Throws when a tool is available and fails.
- */
+/** Run the external stage for one request. Throws `PreprocessError` when it gives no result. */
 export async function processBlock(
   request: HostPreprocessorRequest,
   carrier: string,
   binding: SessionBinding,
-): Promise<ProcessedContentEnvelope | null> {
+): Promise<ProcessedContentEnvelope> {
   const result = await preprocessBlock(
     request,
     carrier,
     binding.hostConfig,
     binding.options.customBlocks,
   );
-  if (!result) return null;
   const sourceMap = result.sourceMap ?? null;
   return {
     echo: copyCapturedBlockContentEcho(request),
@@ -147,8 +143,7 @@ export async function applyProcessedContent(
   for (const request of upsert.preprocessorRequests ?? []) {
     // The bundler's own CSS pipeline handles styles.
     if (binding.hostCssPipeline && request.contentClass === "style") continue;
-    const envelope = await processBlock(request, carrier, binding);
-    if (envelope) envelopes.push(envelope);
+    envelopes.push(await processBlock(request, carrier, binding));
   }
   if (envelopes.length === 0) return envelopes;
 

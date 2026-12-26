@@ -123,6 +123,11 @@ export type ModuleIdentification =
       /** The id as the bundler gave it. */
       readonly raw: string;
       readonly request: HostResolvedId;
+      /**
+       * Set on a style block with `src`: the file the bundler reads the style
+       * from. `request` then names the block in its carrier.
+       */
+      readonly contentFile?: string;
       readonly id: BundlerModuleId;
       readonly framework: CarrierFramework;
       readonly graph: BundlerGraphKind;
@@ -314,7 +319,8 @@ export class BundlerHostSession {
     for (const [name, fixedId] of Object.entries(GENERATED_MODULE_IDS)) {
       if (rawId === fixedId) return { kind: "generated", name: name as GeneratedModuleName };
     }
-    const request = this.host().resolve(rawId);
+    const external = externalStyleOf(rawId);
+    const request = this.host().resolve(external?.request ?? rawId);
     if ("rejected" in request) {
       // A virtual-file suffix the grammar does not know is not this package's id.
       if (request.rejected === "unknown-virtual-suffix") return { kind: "foreign" };
@@ -332,6 +338,7 @@ export class BundlerHostSession {
       kind: "carrier-module",
       raw: rawId,
       request,
+      ...(external ? { contentFile: external.file } : {}),
       id: mintModuleId(
         this.sessionId,
         graph,
@@ -391,6 +398,23 @@ export class BundlerHostSession {
     this.nativeHost = null;
     host?.close();
   }
+}
+
+/**
+ * The id of a style block whose content is `file`. It is the file's own path
+ * with the block in the query, so the bundler reads, resolves and watches the
+ * stylesheet where it is; `request` is the block's id in its carrier.
+ */
+export function externalStyleId(file: string, carrier: string, request: string): string {
+  const query = request.slice(request.indexOf("?") + 1);
+  return `${file}?${query.replace("&lang.", () => `&src=${encodeURIComponent(carrier)}&lang.`)}`;
+}
+
+/** The parts of an id `externalStyleId` wrote; `null` for any other id. */
+function externalStyleOf(rawId: string): { file: string; request: string } | null {
+  const parts = /^([^?]+)\?(vue&type=style&.*?)&src=([^&]+)(&.*)$/.exec(rawId);
+  if (!parts) return null;
+  return { file: parts[1], request: `${decodeURIComponent(parts[3])}?${parts[2]}${parts[4]}` };
 }
 
 function hmrStrategyFor(adapter: BundlerAdapterKind): SessionBinding["hmrStrategy"] {

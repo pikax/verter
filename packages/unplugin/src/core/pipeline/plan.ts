@@ -1,13 +1,17 @@
 import type { HostVirtualNodeKind } from "@verter/native";
 import { transformVueStyle } from "../compiler";
 import { EXPORT_HELPER_CODE, EXPORT_HELPER_ID } from "../constants";
-import type { CarrierRecord } from "../host-session/catalog";
+import type { AuthoredStyleBlock, CarrierRecord } from "../host-session/catalog";
 import type {
   CarrierFramework,
   GeneratedModuleName,
   HostCanonicalId,
 } from "../host-session/identity";
-import type { ModuleIdentification, SessionBinding } from "../host-session/session";
+import {
+  externalStyleId,
+  type ModuleIdentification,
+  type SessionBinding,
+} from "../host-session/session";
 import { PipelineRefusalError } from "./admission";
 import type { CarrierDemandKey, CarrierPipeline, DemandContext } from "./carrier-demand";
 
@@ -47,6 +51,8 @@ export type TransformPlan =
       readonly index: number;
       /** The request itself said `scoped`. */
       readonly scopedHint: boolean;
+      /** The file the style comes from, for a block with `src`. */
+      readonly contentFile?: string;
     }
   | {
       readonly kind: "style-compiled";
@@ -98,6 +104,8 @@ export function planLoad(identification: ModuleIdentification, binding: SessionB
   const carrier = carrierOf(identification);
   // The carrier's own file is the bundler's to read.
   if (carrier === null || carrier.request.marker === undefined) return SKIP;
+  // So is the file of a style block with `src`.
+  if (carrier.contentFile !== undefined) return SKIP;
   const key = demandKeyOf(carrier);
   const request = carrier.raw;
   const { kind, index = 0 } = carrier.request.nodeKind;
@@ -133,7 +141,7 @@ export function planTransform(
     scopedHint: request.scoped,
   };
   return styleLaneFor(binding, framework) === "bundler-css"
-    ? { kind: "style-scope", ...style }
+    ? { kind: "style-scope", ...style, contentFile: carrier.contentFile }
     : { kind: "style-compiled", ...style };
 }
 
@@ -188,6 +196,8 @@ export async function executeLoad(
       const record = await pipeline.demand(plan.key, { kind: "disk" }, ctx);
       if (plan.lane === "bundler-css") {
         const authored = record.authoredStyles[plan.index] ?? notPublished(plan.request);
+        // A block with `src` has no content here; its stylesheet is its own module.
+        if (authored.file !== undefined) return notPublished(plan.request);
         return { code: authored.content, map: null };
       }
       const compiled = record.compiledStyles[plan.index] ?? notPublished(plan.request);
@@ -227,7 +237,7 @@ export async function executeTransform(
       const authored = record.authoredStyles[plan.index] ?? notPublished(plan.request);
       return applyViteStyleLane(
         code,
-        record.rawPath,
+        plan.contentFile ?? record.rawPath,
         componentIdOf(record),
         plan.scopedHint || authored.scoped,
       );
@@ -305,16 +315,22 @@ export function emitMainModule(
   const scriptRequest = moduleId({ kind: "script" }, mainLang);
   const styleLines: string[] = [];
   const cssModules: Array<[string, string]> = [];
+  const styleRequest = (style: AuthoredStyleBlock, index: number, lang: string) => {
+    const request = moduleId({ kind: "style", index }, lang);
+    return style.file === undefined
+      ? request
+      : externalStyleId(style.file, record.rawPath, request);
+  };
   record.authoredStyles.forEach((style, index) => {
     const lang = style.lang || "css";
     if (style.module) {
       // `lang.module.<ext>` makes the CSS pipeline default-export the class map.
-      const request = moduleId({ kind: "style", index }, `module.${lang}`);
+      const request = styleRequest(style, index, `module.${lang}`);
       const local = `style${index}`;
       styleLines.push(`import ${local} from ${JSON.stringify(request)}`);
       cssModules.push([typeof style.module === "string" ? style.module : "$style", local]);
     } else {
-      const request = moduleId({ kind: "style", index }, lang);
+      const request = styleRequest(style, index, lang);
       styleLines.push(`import ${JSON.stringify(request)}`);
     }
   });

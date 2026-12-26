@@ -1,7 +1,7 @@
 import type { UnpluginFactory } from "unplugin";
 import { createUnplugin } from "unplugin";
 import { existsSync, statSync } from "node:fs";
-import type { ResolvedConfig } from "vite";
+import type { ResolvedConfig, UserConfig } from "vite";
 import type { VerterPluginOptions, VerterFrameworkLanguage } from "./core/types";
 import { EXPORT_HELPER_CODE } from "./core/constants";
 import { canonicalizeId } from "@verter/native";
@@ -24,12 +24,15 @@ import {
   transformIncludes,
 } from "./core/pipeline/plan";
 import type { HookOutput } from "./core/pipeline/plan";
+import { commonDirectory, componentDeclaration, declarationName } from "./core/declarations";
+import { checkTypes } from "./core/type-check";
 
 export type {
   VerterPluginOptions,
   VerterFrameworkLanguage,
   HmrStrategy,
   Options,
+  TypeCheckOptions,
 } from "./core/types";
 
 type RuntimeFramework = Exclude<VerterFrameworkLanguage, "auto">;
@@ -54,15 +57,47 @@ interface HookContextLike {
   readonly environment?: HookGraphContext["environment"];
 }
 
+/** What a bundler with Rollup's output hooks lends `generateBundle`. */
+interface GenerateContextLike extends HookContextLike {
+  getModuleIds(): Iterable<string>;
+  emitFile(file: { type: "asset"; fileName: string; source: string }): unknown;
+}
+
+type OutputBundleLike = Record<string, { isEntry?: boolean; facadeModuleId?: string | null }>;
+
+/** The bundlers whose output hooks declaration files are written through. */
+const DECLARATION_BUNDLERS = new Set(["vite", "rollup", "rolldown"]);
+
+/** Options that would change the output of a compiler that has them, and do not here. */
+function refuseUnsupportedOptions(opts: VerterPluginOptions, bundler: string): void {
+  const delimiters = opts.template?.compilerOptions?.delimiters;
+  if (delimiters && (delimiters[0] !== "{{" || delimiters[1] !== "}}")) {
+    throw new Error(
+      `[verter] "template.compilerOptions.delimiters" is not supported: templates use {{ }}`,
+    );
+  }
+  if (opts.declarations && !DECLARATION_BUNDLERS.has(bundler)) {
+    throw new Error(`[verter] "declarations" is not offered for ${bundler}`);
+  }
+}
+
 function boundMethod<T>(owner: object | undefined, method: unknown): T | null {
   return typeof method === "function" ? (method.bind(owner) as T) : null;
 }
+
+/** Vue's bundler build reads these flags, and warns in the browser when nothing states them. */
+const VUE_FEATURE_FLAGS = {
+  __VUE_OPTIONS_API__: true,
+  __VUE_PROD_DEVTOOLS__: false,
+  __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: false,
+};
 
 function createFrameworkFactory(
   pinnedFramework?: RuntimeFramework,
 ): UnpluginFactory<VerterPluginOptions | undefined> {
   return (options, meta) => {
     const opts = options ?? {};
+    refuseUnsupportedOptions(opts, meta.framework);
     const frameworkSelection = pinnedFramework ?? opts.lang ?? "auto";
     // A framework entry's `include` means "these files are that framework".
     const pinnedCarriers = pinnedFramework
@@ -77,6 +112,8 @@ function createFrameworkFactory(
     // What `configResolved` stated; a session closed by `closeBundle` is bound
     // again from it by the next hook.
     let lastInput: SessionBindingInput | null = null;
+    // A Vite dev server (or a Vitest run) transforms for display; only builds check types.
+    let serving = false;
 
     function inputFromEnvironment(): SessionBindingInput {
       return {
@@ -132,6 +169,56 @@ function createFrameworkFactory(
       return { code: output.code, map: output.map, meta: { vite: { lang: output.lang } } } as any;
     }
 
+    /** One declaration file for every component of the finished module graph. */
+    async function emitDeclarations(
+      this: GenerateContextLike,
+      _output: unknown,
+      bundle: OutputBundleLike,
+    ): Promise<void> {
+      if (!opts.declarations) return;
+      const { active, pipeline } = ensureSession();
+      const graph = graphOf(active, this);
+      const ctx = demandContext(active, this);
+      const root = canonicalizeId(active.binding.root);
+      const owned = (file: string): boolean => file.startsWith(`${root}/`);
+
+      const declarations = new Map<HostCanonicalId, string>();
+      const pending: Array<{ carrier: HostCanonicalId; rawPath: string }> = [];
+      for (const id of this.getModuleIds()) {
+        const module = active.identify(id, graph);
+        if (module.kind !== "carrier-module" || module.request.marker !== undefined) continue;
+        const { canonicalId, rawPath } = module.request;
+        pending.push({ carrier: canonicalId as HostCanonicalId, rawPath });
+      }
+      for (const { carrier, rawPath } of pending) {
+        if (declarations.has(carrier) || carrier.includes("/node_modules/")) continue;
+        if (active.frameworkFor(rawPath) !== "vue") continue;
+        if (!owned(carrier)) {
+          ctx.warn?.({
+            message: `[verter] no declaration file for ${rawPath}: it is outside ${root}`,
+          });
+          continue;
+        }
+        const record = await pipeline.demand({ carrier, rawPath, graph }, { kind: "disk" }, ctx);
+        declarations.set(carrier, componentDeclaration(active.host(), rawPath));
+        // A component only imported for a type is in no bundle, and the
+        // declaration of its importer still names it.
+        for (const file of record.closure) {
+          if (active.includesCarrier(file)) pending.push({ carrier: file, rawPath: file });
+        }
+      }
+
+      const entries = Object.values(bundle)
+        .filter((chunk) => chunk.isEntry && chunk.facadeModuleId)
+        .map((chunk) => canonicalizeId(chunk.facadeModuleId as string))
+        .filter(owned);
+      const base = commonDirectory([...entries, ...declarations.keys()]);
+      for (const [carrier, source] of declarations) {
+        const fileName = declarationName(carrier.slice(base.length + 1));
+        this.emitFile({ type: "asset", fileName, source });
+      }
+    }
+
     // Build instrumentation: VERTER_TIMING=1 prints the pipeline's work counters at buildEnd.
     const timing = process.env.VERTER_TIMING === "1";
 
@@ -172,9 +259,12 @@ function createFrameworkFactory(
       },
 
       async buildStart() {
+        const { active, pipeline } = ensureSession();
+        if (opts.typeCheck && !serving) {
+          await checkTypes(active.binding.root, opts.typeCheck === true ? {} : opts.typeCheck);
+        }
         if (!opts.preCompile) return;
 
-        const { active, pipeline } = ensureSession();
         const graph = graphOf(active, this);
         const { scanCarrierFiles } = await import("./core/scanner");
         const files = await scanCarrierFiles(
@@ -256,9 +346,24 @@ function createFrameworkFactory(
         ensureSession().pipeline.invalidate(id);
       },
 
+      rollup: { generateBundle: emitDeclarations as never },
+      rolldown: { generateBundle: emitDeclarations as never },
+
       // Vite-specific hooks
       vite: {
+        generateBundle: emitDeclarations as never,
+
+        config({ define }: UserConfig) {
+          if (frameworkSelection === "sveltejs") return;
+          return {
+            define: Object.fromEntries(
+              Object.entries(VUE_FEATURE_FLAGS).filter(([flag]) => define?.[flag] === undefined),
+            ),
+          };
+        },
+
         configResolved(resolvedConfig: ResolvedConfig) {
+          serving = resolvedConfig.command === "serve";
           lastInput = {
             adapter: meta.framework,
             root: resolvedConfig.root,

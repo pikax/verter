@@ -78,7 +78,7 @@ module.exports = {
 
 ## HMR Behavior
 
-When using webpack-dev-server, Verter supports Hot Module Replacement. The HMR strategy is automatically set to `"webpack"` when running under webpack, which uses webpack's built-in HMR API instead of Vite's.
+Verter does not update a mounted component in place. webpack-dev-server accepts the changed module, and the component on the page keeps its old output until you reload. Set `devServer.hot` to `false` to have the dev server reload the page for you.
 
 ## Options
 
@@ -88,7 +88,10 @@ All options from the [Vite integration guide](./vite#options) are available:
 - [`componentId`](./vite#componentid) -- Custom component ID generator
 - [`preCompile`](./vite#precompile) -- Pre-compile `.vue` files at build start
 - [`crossFileOptimize`](./vite#crossfileoptimize) -- Cross-file prop constness optimization
-- [`template`](./vite#template) -- Template compiler options
+- [`typeCheck`](./vite#typecheck) -- Check types when a build starts
+- [`template`](./vite#template) -- Accepted for compatibility
+
+`declarations` is not offered under webpack.
 
 ```js
 const VerterWebpack = require("@verter/unplugin/webpack").default;
@@ -97,11 +100,6 @@ module.exports = {
   plugins: [
     VerterWebpack({
       preCompile: true,
-      template: {
-        compilerOptions: {
-          isCustomElement: (tag) => tag.startsWith("my-"),
-        },
-      },
     }),
   ],
 };

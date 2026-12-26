@@ -21,6 +21,8 @@ export interface PublishedMain {
 export interface AuthoredStyleBlock {
   readonly blockToken: string;
   readonly content: string;
+  /** The file a block with `src` takes its content from; `content` is then not it. */
+  readonly file?: string;
   readonly lang: string;
   readonly scoped: boolean;
   /** `false`, `true` (`$style`), or the exposed name. */
