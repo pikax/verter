@@ -48,13 +48,3 @@ fn a_listener_prop_is_found_under_every_spelling_of_the_event() {
         ["onRowSelect", "onRow-select"]
     );
 }
-
-#[test]
-fn an_identifier_is_read_inside_its_span_only() {
-    let source = "x{ item, é }y";
-    let span = Span { start: 1, end: 13 };
-    assert_eq!(identifier_at(source, 4, span), Some("item"));
-    for outside in [0, 1, 2, 7, 9, 13, 40] {
-        assert_eq!(identifier_at(source, outside, span), None, "{outside}");
-    }
-}

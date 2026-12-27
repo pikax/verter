@@ -91,6 +91,16 @@ pub struct RawIdentifierReference {
     pub declaration: Option<RawTemplateDeclaration>,
 }
 
+/// A name the parameter of a `v-slot` takes a value from or gives one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawSlotName {
+    /// File-absolute.
+    pub span: Span,
+    /// The property of what the slot hands over that is read here, for a key
+    /// of the outermost object pattern. `None` for a name that only declares.
+    pub property: Option<String>,
+}
+
 /// What the markup does with an expression.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ExpressionRole {
@@ -182,6 +192,8 @@ pub(crate) struct FoundIdentifiers {
     /// Every place that holds one whole name standing for one thing, of the
     /// markup and of its expressions, in source order.
     pub(crate) names: Vec<Span>,
+    /// The names of every `v-slot` parameter, in source order.
+    pub(crate) slot_names: Vec<RawSlotName>,
     /// The spans that did not parse, in source order.
     pub(crate) unread: Vec<Span>,
     /// Some expression, parsed or not, was left out of the references.
@@ -193,6 +205,7 @@ pub(crate) struct IdentifierInventory<'s> {
     source: &'s str,
     references: Vec<RawIdentifierReference>,
     names: Names,
+    slot_names: Vec<RawSlotName>,
     unread: Vec<Span>,
     /// An expression could not be walked, so names are missing.
     incomplete: bool,
@@ -204,6 +217,7 @@ impl<'s> IdentifierInventory<'s> {
             source,
             references: Vec::new(),
             names: Names::default(),
+            slot_names: Vec::new(),
             unread: Vec::new(),
             incomplete: false,
         }
@@ -212,12 +226,14 @@ impl<'s> IdentifierInventory<'s> {
     pub(crate) fn finish(mut self) -> FoundIdentifiers {
         self.references
             .sort_by_key(|reference| (reference.span.start, reference.span.end));
+        self.slot_names.sort_by_key(|name| name.span.start);
         // A pattern is read for the names it declares and those it refers to.
         self.unread.sort_by_key(|span| (span.start, span.end));
         self.unread.dedup();
         FoundIdentifiers {
             references: self.references,
             names: self.names.sorted().single,
+            slot_names: self.slot_names,
             incomplete: self.incomplete || !self.unread.is_empty(),
             unread: self.unread,
         }
@@ -294,6 +310,20 @@ impl<'s> IdentifierInventory<'s> {
         };
         if let Some(name) = &v_slot.dynamic_name {
             self.expression(name, inner.as_deref(), false);
+        }
+        if let Some(params) = v_slot.parsed.params() {
+            let properties = slot_properties(params);
+            // A shorthand is the property it reads first of all.
+            let only_declared = v_slot.parsed.locals.iter().filter(|local| {
+                let mut read = properties.iter();
+                !read.any(|property| property.span.start == local.start)
+            });
+            let declared = only_declared.map(|span| RawSlotName {
+                span: *span,
+                property: None,
+            });
+            self.slot_names.extend(declared);
+            self.slot_names.extend(properties);
         }
         let read = v_slot
             .parsed
@@ -693,6 +723,25 @@ impl<'s> IdentifierInventory<'s> {
 
 fn oxc_region(span: Span) -> oxc_span::Span {
     oxc_span::Span::new(span.start, span.end)
+}
+
+/// The properties the parameters of a `v-slot` take from what the slot hands
+/// over, which is the first of them. Deeper keys belong to a property's value.
+fn slot_properties(params: &FormalParameters<'_>) -> Vec<RawSlotName> {
+    let Some(BindingPattern::ObjectPattern(pattern)) =
+        params.items.first().map(|first| &first.pattern)
+    else {
+        return Vec::new();
+    };
+    let keys = pattern.properties.iter().map(|property| &property.key);
+    keys.filter_map(|key| {
+        let span = key.span();
+        Some(RawSlotName {
+            span: Span::new(span.start, span.end),
+            property: Some(key.static_name()?.into_owned()),
+        })
+    })
+    .collect()
 }
 
 /// Add every name `pattern` declares, `offset` making its span file-absolute.

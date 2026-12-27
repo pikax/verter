@@ -23,8 +23,8 @@ use verter_session_query::analysis::template::{
     TemplateDiagnosticSeverity, TemplateDirective, TemplateElement, TemplateEventHandler,
     TemplateExpressionDiagnostic, TemplateExpressionLocator, TemplateExpressionRecord,
     TemplateIdentifierAccess, TemplateIdentifierDeclaration, TemplateIdentifierReference,
-    TemplateMemberRead, TemplatePropUsage, TemplateRef, TemplateTextSegment, UnresolvedBinding,
-    VForDirective, VModelDirective,
+    TemplateMemberRead, TemplatePropUsage, TemplateRef, TemplateSlotName, TemplateTextSegment,
+    UnresolvedBinding, VForDirective, VModelDirective,
 };
 use verter_session_query::analysis::types::{
     AnalyzedBinding, AnalyzedMacro, AnalyzedMacroKind, VueApiCallSite, VueApiClassification,
@@ -691,6 +691,14 @@ pub(crate) fn convert_raw_to_analysis(
             .map(identifier_reference)
             .collect(),
         names: raw.names.clone(),
+        slot_names: raw
+            .slot_names
+            .iter()
+            .map(|name| TemplateSlotName {
+                span: name.span,
+                property: name.property.clone(),
+            })
+            .collect(),
         // prop/emit definitions and type_enhancements come from script analysis.
         ..Default::default()
     };

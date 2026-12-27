@@ -129,6 +129,29 @@ const SHADOWED_SPOTS: &[&str] = &[
     "class=\"outside\" :item :|label",
 ];
 
+/// The child has a property of its own with the name the parent gives another.
+const RENAMED: Fixture = &[
+    (
+        "src/Pair.vue",
+        "vue",
+        r#"<script setup lang="ts">
+defineSlots<{ default(props: { title: string; local: number; size: number; user: object }): unknown }>()
+</script>
+<template><slot title="é" /></template>
+"#,
+    ),
+    (
+        "src/Page.vue",
+        "vue",
+        r#"<script setup lang="ts">
+import Pair from './Pair.vue'
+const local = 'é'
+</script>
+<template><Pair v-slot="{ title: local, user: { size } }">{{ local }}</Pair></template>
+"#,
+    ),
+];
+
 const VUE_SPOTS: &[&str] = &[
     "<|Card",
     "</|Card",
@@ -262,6 +285,30 @@ async fn a_member_of_an_imported_type_leads_to_the_same_places_as_in_the_library
 #[tokio::test(flavor = "multi_thread")]
 async fn a_shorthand_leads_to_the_declaration_in_scope_as_in_the_library() {
     assert_same_targets(SHADOWED, "src/Grid.vue", SHADOWED_SPOTS, &[]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_renamed_slot_prop_leads_to_the_same_places_as_in_the_library() {
+    // The last one reads a property of `user`, whatever the child has itself.
+    let spots = ["{ |title: local", "title: |local", "{ |size }"];
+    assert_same_targets(RENAMED, "src/Page.vue", &spots, &["{ |size }"]).await;
+    // Both could be wrong in the same way.
+    let [(child, _, pair), (parent, _, page)] = RENAMED else {
+        panic!("two files");
+    };
+    let at = |path: &str, source: &str, text: &str, name: &str| {
+        let start = source.find(text).expect(text);
+        place(path, start, start + name.len())
+    };
+    let title = page.find("title: local").expect("the key");
+    let local = title + "title: ".len();
+    assert_eq!(
+        [title, local].map(|offset| library_targets(Given(RENAMED), parent, page, offset)),
+        [
+            vec![at(child, pair, "title: string", "title")],
+            vec![at(parent, page, "local, user", "local")],
+        ]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

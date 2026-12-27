@@ -4,7 +4,9 @@
 //! `verter_type_expr` carrier. `verter_session` converts them into
 //! `verter_session_query::analysis::template::TemplateAnalysisSnapshot`.
 
-use super::template_identifiers::{IdentifierInventory, RawIdentifierReference, TemplateScope};
+use super::template_identifiers::{
+    IdentifierInventory, RawIdentifierReference, RawSlotName, TemplateScope,
+};
 use crate::ast::types::{AstNodeKind, ElementNode, TemplateAst};
 use crate::common::Span;
 use crate::template::binding::BindingType;
@@ -38,6 +40,8 @@ pub struct RawTemplateData {
     /// Every place of the markup and its expressions that holds one whole name
     /// standing for one thing, in source order.
     pub names: Vec<Span>,
+    /// The names of every `v-slot` parameter, in source order.
+    pub slot_names: Vec<RawSlotName>,
     pub template_refs: Vec<RawTemplateRef>,
     pub event_handlers: Vec<RawEventHandler>,
     pub v_for_directives: Vec<RawVForData>,
@@ -427,6 +431,7 @@ pub fn extract_raw_template_data(
     let identifiers = identifiers.finish();
     data.identifier_references = identifiers.references;
     data.names = identifiers.names;
+    data.slot_names = identifiers.slot_names;
     data.has_expression_errors |= identifiers.incomplete;
     data.max_nesting_depth = max_depth;
     data

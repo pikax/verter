@@ -239,7 +239,7 @@ impl VerterLanguageServer {
         let analysis = self.documents.get_analysis(uri)?;
         let template = analysis.template.as_ref()?;
         let offset = doc.line_index.position_to_offset(position)?;
-        let used = component_contract::contract_use_at(template, &doc.source, offset)?;
+        let used = component_contract::contract_use_at(template, offset)?;
         // The cursor must be on a prop NAME (not a value / directive).
         let ContractMember::Prop {
             name, name_span, ..

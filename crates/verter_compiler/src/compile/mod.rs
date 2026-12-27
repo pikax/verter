@@ -19,7 +19,8 @@ pub mod types;
 pub use helpers::*;
 pub use template_data::*;
 pub use template_identifiers::{
-    RawIdentifierAccess, RawIdentifierReference, RawTemplateDeclaration, RawTemplateDeclarationKind,
+    RawIdentifierAccess, RawIdentifierReference, RawSlotName, RawTemplateDeclaration,
+    RawTemplateDeclarationKind,
 };
 pub use types::*;
 // The macro-codegen DTO vocabulary is owned by the dependency-neutral

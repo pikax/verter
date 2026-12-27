@@ -537,7 +537,11 @@ impl VerterLanguageServer {
         let analysis = self.documents.get_analysis(uri)?;
         let template = analysis.template.as_ref()?;
         let offset = doc.line_index.position_to_offset(position)?;
-        let used = component_contract::contract_use_at(template, &doc.source, offset)?;
+        if let Some(local) = component_contract::slot_local_at(template, offset) {
+            return location_from_span(uri, &doc.line_index, local)
+                .map(GotoDefinitionResponse::Scalar);
+        }
+        let used = component_contract::contract_use_at(template, offset)?;
         let child = self.resolve_component_document_for_usage(uri, &analysis, used.component)?;
 
         let mut locations = Vec::new();

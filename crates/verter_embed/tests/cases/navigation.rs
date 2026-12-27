@@ -246,6 +246,44 @@ fn what_is_passed_to_an_options_component_leads_to_its_options() {
     );
 }
 
+/// In the pattern of a `v-slot` a key of the outermost object is a property of
+/// the child. Every other word is not, even one the child has a property for.
+#[test]
+fn a_slot_pattern_leads_to_the_child_by_its_outermost_keys_only() {
+    let child = r#"<script setup lang="ts">
+defineSlots<{ default(props: { title: string; local: number; count: number; user: { local: string }; rest: string; 'data-id': string }): unknown; whole(props: { props: string; title: string }): unknown }>()
+</script>
+<template><slot /></template>
+"#;
+    let source = r#"<script setup lang="ts">
+import Pair from './Pair.vue'
+const local = 1
+</script>
+<template>
+  <Pair #default="{ title: local, user: { local: inner }, count = local, 'data-id': id, ...rest }">{{ inner + id }}</Pair>
+  <Pair><template #whole="props: { title: string }">{{ props }}</template></Pair>
+</template>
+"#;
+    assert_leads(
+        "src/Page.vue",
+        source,
+        &Files::new([("src/Pair.vue", child)]),
+        &[
+            ("{ |title: local", "SlotProp src/Pair.vue:2 title"),
+            ("title: |local", "TemplateBinding src/Page.vue:6 local"),
+            ("|user: {", "SlotProp src/Pair.vue:2 user"),
+            ("{ |local: inner", ""),
+            ("local: |inner", "TemplateBinding src/Page.vue:6 inner"),
+            ("|count = ", "SlotProp src/Pair.vue:2 count"),
+            ("count = |local", "TemplateBinding src/Page.vue:6 local"),
+            ("'|data-id': id", "SlotProp src/Pair.vue:2 'data-id'~"),
+            ("...|rest", "TemplateBinding src/Page.vue:6 rest"),
+            ("|props: {", "TemplateBinding src/Page.vue:7 props"),
+            (": { |title: string", ""),
+        ],
+    );
+}
+
 /// The name of a registration says nothing about what is registered, even when
 /// something else imported has that name.
 #[test]

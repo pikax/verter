@@ -456,6 +456,26 @@ fn assert_names(path: &str, source: &str, names: &[(&str, bool)]) {
     }
 }
 
+/// A name of the script is found whatever state the styles are in, as they are
+/// while they are being typed.
+#[test]
+fn an_unfinished_style_takes_no_name_of_the_script_away() {
+    for (lang, style) in [
+        ("css", ".a { content: \"é"),
+        ("css", "@import \"é"),
+        ("css", "@import url(\"é"),
+        ("css", ".a[title=\"é"),
+        ("scss", "@use \"é"),
+        ("less", ".a { content: 'é"),
+    ] {
+        let source = format!(
+            "<script setup>\nconst count = 1\n</script>\n<template>{{{{ count }}}}</template>\n<style lang=\"{lang}\">{style}</style>\n"
+        );
+        assert_names("src/Panel.vue", &source, &[("const |count| =", true)]);
+        analyze(&ComponentInput::new("src/Panel.vue", &source), NoFiles).expect("an analysis");
+    }
+}
+
 #[test]
 fn what_is_generated_or_not_exact_is_no_edit_target() {
     let analysis = panel(files());

@@ -117,15 +117,18 @@ fn style_names(
             (range.end - range.start >= before + after)
                 .then(|| ByteRange::new(range.start + before, range.end - after))
         };
+        // Not all of it is there, or not as it is spelled: an unfinished string
+        // has no closing quote to leave out.
+        let doubtful = token.contains_escape() || token.flags & TokenFlags::UNTERMINATED != 0;
         let name = match token.kind() {
+            _ if unfinished || doubtful => None,
             TokenKind::Ident | TokenKind::ScssVariable => Some(range),
             TokenKind::Function => inner(0, 1),
             TokenKind::AtKeyword | TokenKind::Hash | TokenKind::LessVariable => inner(1, 0),
             TokenKind::String => inner(1, 1).filter(|content| is_name(content.slice(source))),
             _ => None,
         };
-        let doubtful = token.contains_escape() || token.flags & TokenFlags::UNTERMINATED != 0;
-        names.extend(name.filter(|_| !unfinished && !doubtful));
+        names.extend(name);
 
         continues = match token.kind() {
             TokenKind::Delim => matches!(text, "&" | "$"),
@@ -183,6 +186,21 @@ mod tests {
             names(less, "a.less"),
             ["side", "left", "side", "color", "side"]
         );
+    }
+
+    /// A string the end of the file cuts off has no quote at its end.
+    #[test]
+    fn a_string_that_is_not_finished_holds_no_name() {
+        for (css, found) in [
+            ("a { b: \"é", ["a", "b"].as_slice()),
+            ("a { b: 'one", &["a", "b"]),
+            ("a { b: \"", &["a", "b"]),
+            ("a { b: \"é\" \"c\"", &["a", "b", "é", "c"]),
+        ] {
+            for path in ["a.css", "a.scss", "a.less", "a.styl"] {
+                assert_eq!(names(css, path), found, "{path}: {css}");
+            }
+        }
     }
 
     #[test]

@@ -5,7 +5,8 @@ use std::sync::Arc;
 use verter_parser::utils::oxc::names::is_name;
 use verter_session::NativeExportRead;
 use verter_session_query::analysis::component_contract::{
-    contract_use_at, declarations, listener_prop_candidates, name_match_rank, ContractMember,
+    contract_use_at, declarations, listener_prop_candidates, name_match_rank, slot_local_at,
+    ContractMember,
 };
 use verter_session_query::analysis::file_analysis::FileAnalysisSnapshot;
 use verter_session_query::analysis::template_directives;
@@ -377,13 +378,11 @@ impl Component {
         }
 
         let asked = match template {
-            Template::Vue(template) => {
-                contract_use_at(template, &self.session.source, offset as u32).and_then(|asked| {
-                    let range = byte_range(asked.component.span);
-                    let usage = usages.iter().find(|usage| usage.range == range)?;
-                    Some((usage, asked.member))
-                })
-            }
+            Template::Vue(template) => contract_use_at(template, offset as u32).and_then(|asked| {
+                let range = byte_range(asked.component.span);
+                let usage = usages.iter().find(|usage| usage.range == range)?;
+                Some((usage, asked.member))
+            }),
             Template::Svelte(markup) => usages.iter().find_map(|usage| {
                 let prop = usage.props.iter().find(|prop| names(&prop.name_location));
                 let event = usage
@@ -445,6 +444,10 @@ impl Component {
         let Template::Vue(analysis) = template else {
             return Vec::new();
         };
+        if let Some(local) = slot_local_at(analysis, offset as u32) {
+            let declaration = self.session.written(local, true);
+            return vec![found(TargetKind::TemplateBinding, declaration)];
+        }
         if let Some(directive) = template_directives::custom_directive_at(analysis, offset as u32) {
             let name = template_directives::binding_name(&directive.name);
             return scope

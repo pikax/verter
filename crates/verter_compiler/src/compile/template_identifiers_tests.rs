@@ -223,3 +223,45 @@ fn a_name_that_also_names_a_property_is_marked() {
         ]
     );
 }
+
+/// A key of the outermost pattern is a property the slot hands over; every
+/// other name only declares, whatever it is called.
+#[test]
+fn a_slot_parameter_tells_the_properties_it_reads_from_the_names_it_declares() {
+    let source = r#"<template>
+<Row v-slot="{ item, title: local, user: { local: inner, item: item2 }, size = item, 'data-id': id, [key]: at, ...rest }">{{ rest }}</Row>
+<Row v-slot="{ é: ü } = {}">{{ ü }}</Row>
+<Row v-slot="whole: { title: string }">{{ whole }}</Row>
+<Row v-slot="[first]">{{ first }}</Row>
+<Row v-slot="{ broken: ">x</Row>
+<p v-for="{ title: other } in rows">{{ other }}</p>
+</template>"#;
+    let names = extract(source).slot_names;
+    let names: Vec<_> = names
+        .iter()
+        .map(|name| {
+            let text = &source[name.span.start as usize..name.span.end as usize];
+            (text, name.property.as_deref())
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("item", Some("item")),
+            ("title", Some("title")),
+            ("local", None),
+            ("user", Some("user")),
+            ("inner", None),
+            ("item2", None),
+            ("size", Some("size")),
+            ("'data-id'", Some("data-id")),
+            ("id", None),
+            ("at", None),
+            ("rest", None),
+            ("é", Some("é")),
+            ("ü", None),
+            ("whole", None),
+            ("first", None),
+        ]
+    );
+}

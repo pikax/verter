@@ -6,7 +6,9 @@
 //! file, and presenting the spans, is left to the caller.
 
 use crate::analysis::file_analysis::FileAnalysisSnapshot;
-use crate::analysis::template::{TemplateAnalysisSnapshot, TemplateComponentUsage};
+use crate::analysis::template::{
+    TemplateAnalysisSnapshot, TemplateComponentUsage, TemplateSlotName,
+};
 use crate::analysis::types::{AnalyzedMacro, AnalyzedMacroKind};
 use verter_span::Span;
 
@@ -50,10 +52,9 @@ const DEFAULT_MODEL: &str = "modelValue";
 /// The name of the slot content without a name goes to.
 const DEFAULT_SLOT: &str = "default";
 
-/// The member of a child component that is named at `offset` of `source`.
+/// The member of a child component that is named at `offset`.
 pub fn contract_use_at<'a>(
     template: &'a TemplateAnalysisSnapshot,
-    source: &str,
     offset: u32,
 ) -> Option<ContractUse<'a>> {
     let within = |span: Span| (span.start..span.end).contains(&offset);
@@ -111,13 +112,13 @@ pub fn contract_use_at<'a>(
                 });
             }
             "slot" => {
-                if let Some(name) = directive
-                    .expression_span
-                    .and_then(|expression| identifier_at(source, offset, expression))
+                if let Some(name) = slot_name_at(template, offset)
+                    .filter(|_| directive.expression_span.is_some_and(within))
+                    .and_then(|name| name.property.clone())
                 {
                     return used(ContractMember::SlotBinding {
                         slot: argument_or(DEFAULT_SLOT),
-                        name: name.to_owned(),
+                        name,
                     });
                 }
             }
@@ -125,6 +126,22 @@ pub fn contract_use_at<'a>(
         }
     }
     None
+}
+
+/// The name at `offset` that the parameter of a `v-slot` only declares, such
+/// as `local` in `{ title: local }`: it is a name of this template and leads
+/// to itself. `name` in `{ user: { name } }` also reads a property, whose
+/// declaration only a type provider knows.
+pub fn slot_local_at(template: &TemplateAnalysisSnapshot, offset: u32) -> Option<Span> {
+    slot_name_at(template, offset)
+        .filter(|name| name.property.is_none())
+        .map(|name| name.span)
+        .filter(|name| template.names.contains(name))
+}
+
+fn slot_name_at(template: &TemplateAnalysisSnapshot, offset: u32) -> Option<&TemplateSlotName> {
+    let mut names = template.slot_names.iter();
+    names.find(|name| (name.span.start..name.span.end).contains(&offset))
 }
 
 /// Where `child` declares `member`, best match first. Empty when its own file
@@ -374,24 +391,6 @@ fn per_segment(name: &str, write: impl Fn(&str, &mut String)) -> String {
         write(segment, &mut out);
     }
     out
-}
-
-/// The run of ASCII identifier characters around `offset`, inside `span`.
-fn identifier_at(source: &str, offset: u32, span: Span) -> Option<&str> {
-    let is_part = |byte: &u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$');
-    let text = source.get(span.start as usize..span.end as usize)?;
-    let at = offset.checked_sub(span.start)? as usize;
-    let bytes = text.as_bytes();
-    bytes.get(at).filter(|byte| is_part(byte))?;
-    let start = bytes[..at]
-        .iter()
-        .rposition(|byte| !is_part(byte))
-        .map_or(0, |before| before + 1);
-    let end = bytes[at..]
-        .iter()
-        .position(|byte| !is_part(byte))
-        .map_or(bytes.len(), |length| at + length);
-    text.get(start..end)
 }
 
 #[cfg(test)]

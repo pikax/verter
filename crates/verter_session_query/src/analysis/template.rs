@@ -139,6 +139,22 @@ pub struct TemplateAnalysisSnapshot {
     /// standing for one thing, in source order. In-process only.
     #[serde(skip)]
     pub names: Vec<Span>,
+
+    /// The names of every `v-slot` parameter, in source order. In-process
+    /// only.
+    #[serde(skip)]
+    pub slot_names: Vec<TemplateSlotName>,
+}
+
+/// A name the parameter of a `v-slot` takes a value from or gives one.
+#[derive(Debug, Clone, PartialEq, Eq, verter_retention::heap_size::HeapSize)]
+pub struct TemplateSlotName {
+    /// Byte span in the component source.
+    pub span: Span,
+    /// The property of what the slot hands over that is read here:
+    /// `title` for both `{ title }` and the key of `{ title: local }`.
+    /// `None` for a name that only declares, such as `local`.
+    pub property: Option<String>,
 }
 
 /// How a template expression uses an identifier.

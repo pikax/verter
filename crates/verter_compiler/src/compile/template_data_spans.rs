@@ -4,7 +4,7 @@ use verter_semantic::analysis::type_eval_build::map_indexed_value_expression_spa
 use verter_type_expr::IndexedValueExpression;
 
 use super::template_data::*;
-use super::template_identifiers::{RawIdentifierReference, RawTemplateDeclaration};
+use super::template_identifiers::{RawIdentifierReference, RawSlotName, RawTemplateDeclaration};
 use crate::common::Span;
 
 impl RawTemplateData {
@@ -23,6 +23,7 @@ impl RawTemplateData {
             member_reads,
             identifier_references,
             names,
+            slot_names,
             template_refs,
             event_handlers,
             v_for_directives,
@@ -88,6 +89,9 @@ impl RawTemplateData {
             }
         }
         each(names, map);
+        for RawSlotName { span, property: _ } in slot_names {
+            *span = map(*span);
+        }
         for RawTemplateRef {
             name: _,
             is_dynamic: _,
