@@ -557,12 +557,19 @@ impl VerterLanguageServer {
                 None => {}
             }
         }
-        let mut declared: Vec<_> = component_contract::declarations(&child.analysis, &used.member)
-            .into_iter()
-            .filter_map(|span| location_from_span(&child.uri, &child.line_index, span))
-            .collect();
+        let in_child = |member: &ContractMember| -> Vec<_> {
+            component_contract::declarations(&child.analysis, member)
+                .into_iter()
+                .filter_map(|span| location_from_span(&child.uri, &child.line_index, span))
+                .collect()
+        };
+        let mut declared = in_child(&used.member);
         if declared.is_empty() {
             declared.extend(self.declared_by_a_resolved_type(&child, &used.member));
+        }
+        if declared.is_empty() {
+            let meant = component_contract::slot_spelled_alike(&child.analysis, &used.member);
+            declared.extend(meant.iter().flat_map(in_child));
         }
         locations.extend(declared);
         // Fail closed when the child declares no such member. A file-start

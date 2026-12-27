@@ -174,6 +174,35 @@ pub fn declarations(child: &FileAnalysisSnapshot, member: &ContractMember) -> Ve
     found
 }
 
+/// `member` of a slot under the name `child` has for a slot that differs from
+/// it in spelling only, such as `rowItem` for `row-item`.
+///
+/// To Vue these are two slots, and content for one never shows in the other. It
+/// is likely what was meant, which is enough to lead a reader there, and never
+/// enough to call it the declaration or to rename it.
+pub fn slot_spelled_alike(
+    child: &FileAnalysisSnapshot,
+    member: &ContractMember,
+) -> Option<ContractMember> {
+    let requested = match member {
+        ContractMember::Slot { name } => name,
+        ContractMember::SlotBinding { slot, .. } => slot,
+        _ => return None,
+    };
+    let alike = |(name, span): (&str, Span)| {
+        (name_match_rank(requested, name) == Some(1)).then(|| (1, span, name.to_owned()))
+    };
+    let (_, _, found) = select_best_ranked_candidate(typed_slots(child).filter_map(alike))
+        .or_else(|| select_best_ranked_candidate(slot_outlets(child).filter_map(alike)))?;
+    Some(match member {
+        ContractMember::SlotBinding { name, .. } => ContractMember::SlotBinding {
+            slot: found,
+            name: name.clone(),
+        },
+        _ => ContractMember::Slot { name: found },
+    })
+}
+
 /// Where a macro of `child` declares the prop `name`.
 ///
 /// Unlike [`declarations`], this never answers with a derived record: it is
@@ -250,25 +279,38 @@ fn event(child: &FileAnalysisSnapshot, name: &str) -> Vec<Span> {
 }
 
 fn slot(child: &FileAnalysisSnapshot, name: &str) -> Option<Span> {
-    let typed = macros_of(child, AnalyzedMacroKind::DefineSlots).flat_map(|mac| &mac.slot_fields);
-    best_match(name, typed.map(|slot| (slot.name.as_str(), slot.span))).or_else(|| {
-        let outlets = child
-            .template
-            .iter()
-            .flat_map(|template| &template.defined_slots);
-        best_match(name, outlets.map(|slot| (slot.name.as_str(), slot.span)))
-    })
+    let first = |slots: &mut dyn Iterator<Item = (&str, Span)>| {
+        let named = slots.filter(|(slot, span)| *slot == name && is_written(*span));
+        named
+            .map(|(_, span)| span)
+            .min_by_key(|span| (span.start, span.end))
+    };
+    first(&mut typed_slots(child)).or_else(|| first(&mut slot_outlets(child)))
 }
 
-/// The slot is matched as slots are; the binding is a TypeScript name and
-/// matches exactly.
+/// A slot and a name it hands over are keys of a type and match exactly.
 fn slot_binding(child: &FileAnalysisSnapshot, slot: &str, name: &str) -> Option<Span> {
-    let slots = macros_of(child, AnalyzedMacroKind::DefineSlots).flat_map(|mac| &mac.slot_fields);
-    let (_, _, field) = select_best_ranked_candidate(slots.filter_map(|field| {
-        name_match_rank(slot, &field.name).map(|rank| (rank, field.span, field))
-    }))?;
+    let field = macros_of(child, AnalyzedMacroKind::DefineSlots)
+        .flat_map(|mac| &mac.slot_fields)
+        .filter(|field| field.name == slot)
+        .min_by_key(|field| (field.span.start, field.span.end))?;
     let binding = field.bindings.iter().find(|binding| binding.name == name)?;
     Some(binding.span)
+}
+
+fn typed_slots(child: &FileAnalysisSnapshot) -> impl Iterator<Item = (&str, Span)> {
+    macros_of(child, AnalyzedMacroKind::DefineSlots)
+        .flat_map(|mac| &mac.slot_fields)
+        .map(|slot| (slot.name.as_str(), slot.span))
+}
+
+/// The `<slot>` elements in the template of `child`.
+fn slot_outlets(child: &FileAnalysisSnapshot) -> impl Iterator<Item = (&str, Span)> {
+    child
+        .template
+        .iter()
+        .flat_map(|template| &template.defined_slots)
+        .map(|slot| (slot.name.as_str(), slot.span))
 }
 
 fn macros_of(
@@ -317,7 +359,8 @@ fn best_match<'a>(
 
 /// Rank an authored template attribute / directive arg name against a declaration
 /// name. Exact match wins; otherwise kebab ↔ camel equivalence (Vue's HTML-case
-/// contract) ranks as a secondary hit. Used for props, events, and slots.
+/// contract) ranks as a secondary hit. This holds for props and events; a slot
+/// is matched by its exact name, see [`slot_spelled_alike`].
 pub fn name_match_rank(requested: &str, candidate: &str) -> Option<u8> {
     if requested == candidate {
         return Some(0);

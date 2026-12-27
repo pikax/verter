@@ -243,6 +243,37 @@ import Card from './parts'
     ),
 ];
 
+/// Slots whose content is written under another spelling, which never shows.
+const MISSPELLED: Fixture = &[
+    (
+        "src/Typed.vue",
+        "vue",
+        r#"<script setup lang="ts">
+defineSlots<{ rowItem(props: { title: string }): unknown }>()
+</script>
+<template><slot name="rowItem" title="a" /></template>
+"#,
+    ),
+    (
+        "src/Plain.vue",
+        "vue",
+        "<template><slot name=\"rowItem\" /></template>\n",
+    ),
+    (
+        "src/Page.vue",
+        "vue",
+        r#"<script setup lang="ts">
+import Typed from './Typed.vue'
+import Plain from './Plain.vue'
+</script>
+<template>
+  <Typed><template #row-item="{ title }">{{ title }}</template></Typed>
+  <Plain><template #row-item>x</template></Plain>
+</template>
+"#,
+    ),
+];
+
 const BARREL_SPOTS: &[&str] = &[
     "<|own-card",
     "<own|-card",
@@ -449,6 +480,41 @@ async fn a_default_import_is_told_from_an_export_of_its_name_as_in_the_library()
     let served = server_targets(service.inner(), &workspace_id, DEFAULT_IMPORT, path, name).await;
     drain_handle.abort();
     assert_eq!(served, user_card);
+}
+
+/// The library's answer may be edited, so it leads to the declaration or
+/// nowhere. The editor shows its reader the slot that was likely meant.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_editor_leads_to_a_slot_of_another_spelling() {
+    let (_temp, service, drain_handle, _provider, workspace_id) =
+        make_definition_test_server(MISSPELLED).await;
+    let server = service.inner();
+    let (path, _, page) = MISSPELLED[2];
+    let uri = workspace_uri(&workspace_id, path);
+    let children = ["src/Typed.vue", "src/Plain.vue"];
+    settle_child_contracts(server, &uri, &workspace_id, &children).await;
+    let mut found = Vec::new();
+    for (spot, child, declared) in [
+        ("row-item=", 0, "rowItem(props: { title: string })"),
+        ("title }\">", 0, "title: string"),
+        ("row-item>", 1, "<slot name=\"rowItem\" />"),
+    ] {
+        let offset = page.find(spot).expect(spot);
+        assert_eq!(
+            library_targets(Given(MISSPELLED), path, page, offset),
+            Vec::<String>::new(),
+            "{spot}"
+        );
+        let (child, _, source) = MISSPELLED[child];
+        let start = source.find(declared).expect(declared);
+        let served = server_targets(server, &workspace_id, MISSPELLED, path, offset).await;
+        let leads = served
+            .iter()
+            .any(|place| place.starts_with(&format!("{child}:{start}..")));
+        found.push((spot, leads, served));
+    }
+    drain_handle.abort();
+    assert!(found.iter().all(|(_, leads, _)| *leads), "{found:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

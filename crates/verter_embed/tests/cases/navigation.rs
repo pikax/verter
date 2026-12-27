@@ -284,6 +284,76 @@ const local = 1
     );
 }
 
+/// A slot is a key of an object: another spelling of it is another slot.
+#[test]
+fn a_slot_is_matched_by_the_exact_name_it_is_declared_by() {
+    let declared = r#"<script setup lang="ts">
+defineSlots<{ rowItem(props: { title: string }): unknown; 'row-end'(): unknown }>()
+</script>
+<template><slot name="rowItem" title="a" /><slot name="row-end" /></template>
+"#;
+    let outlets = "<template><slot name=\"rowItem\" /><slot name=\"row-end\" /></template>\n";
+    let imported = r#"<script setup lang="ts">
+import type { Slots } from './slots'
+defineSlots<Slots>()
+</script>
+<template><p /></template>
+"#;
+    let types = "export interface Slots { rowItem(): unknown; 'row-end'(): unknown }\n";
+    let source = r#"<script setup lang="ts">
+import Child from './Child.vue'
+</script>
+<template>
+  <Child><template #row-item="{ title }">{{ title }}</template><template #rowEnd>x</template></Child>
+  <Child><template #rowItem="{ title }">{{ title }}</template><template #row-end>x</template></Child>
+</template>
+"#;
+    for (child, exact) in [
+        (
+            declared,
+            [
+                "Slot src/Child.vue:2 rowItem",
+                "Slot src/Child.vue:2 'row-end'~",
+            ],
+        ),
+        (
+            outlets,
+            [
+                "Slot src/Child.vue:1 <slot name=\"rowItem\" />~",
+                "Slot src/Child.vue:1 <slot name=\"row-end\" />~",
+            ],
+        ),
+        (
+            imported,
+            [
+                "Slot src/slots.ts:1 rowItem",
+                "Slot src/slots.ts:1 'row-end'~",
+            ],
+        ),
+    ] {
+        assert_leads(
+            "src/Page.vue",
+            source,
+            &Files::new([("src/Child.vue", child), ("src/slots.ts", types)]),
+            &[
+                ("#|row-item", ""),
+                ("#|rowEnd", ""),
+                ("#|rowItem", exact[0]),
+                ("#|row-end", exact[1]),
+            ],
+        );
+    }
+    assert_leads(
+        "src/Page.vue",
+        source,
+        &Files::new([("src/Child.vue", declared)]),
+        &[
+            ("#row-item=\"{ |title", ""),
+            ("#rowItem=\"{ |title", "SlotProp src/Child.vue:2 title"),
+        ],
+    );
+}
+
 /// `<Form.Input>` is another component than `Form`. Which one is known only for
 /// a member of a whole module, so nothing it is given is looked up in `Form`.
 #[test]

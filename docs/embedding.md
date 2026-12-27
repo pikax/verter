@@ -284,7 +284,8 @@ can be told from names only after `import * as Form`; otherwise neither `Input` 
 what is passed to it has a target without a type host.
 
 There is no guess: a position that names nothing, or something whose declaration is
-not known, has no targets. A name in a script is left to the type host.
+not known, has no targets. So has a slot that the component spells differently:
+`#row-item` is another slot than `rowItem`. A name in a script is left to the type host.
 
 ## Virtual code
 

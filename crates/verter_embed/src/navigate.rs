@@ -698,7 +698,8 @@ impl Component {
         let slot = |name: &str| {
             let slots = surface.slots.iter();
             let slots = slots.map(|slot| (slot.name.as_str(), slot.declaration.as_ref()));
-            best(TargetKind::Slot, name, slots, svelte)
+            // Another spelling of a slot is another slot.
+            best(TargetKind::Slot, name, slots, true)
         };
         match member {
             // Svelte hands snippets and callbacks over as properties.
