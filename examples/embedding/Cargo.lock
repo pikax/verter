@@ -2005,6 +2005,7 @@ dependencies = [
  "serde",
  "serde_json",
  "verter_compiler",
+ "verter_css_syntax",
  "verter_execution",
  "verter_language",
  "verter_macro_dto",
