@@ -373,6 +373,35 @@ const said = `see total ${row['billing.total']}`, short = `total`
     assert_names("src/Panel.vue", source, &names);
 }
 
+/// `v-model:open` names the prop `open` and the event `update:open`; `:open`
+/// names the prop only.
+#[test]
+fn the_argument_of_a_model_is_no_edit_target() {
+    let source = r#"<script setup lang="ts">
+import Card from './Card.vue'
+const shown = 1, size = 2
+</script>
+<template><Card v-model:open="shown" :wide="size" /></template>
+"#;
+    let document = virtual_document(&ComponentInput::new("src/Panel.vue", source));
+    let document = document.expect("a document");
+    for (name, whole) in [("open", false), ("wide", true)] {
+        let start = source.find(&format!(":{name}=")).expect(name) + 1;
+        let argument = ByteRange::new(start, start + name.len());
+        let repeats = document.text.match_indices(name);
+        let copies = repeats.map(|(at, _)| ByteRange::new(at, at + name.len()));
+        let mut found = 0;
+        for location in copies.filter_map(|copy| document.to_original(copy)) {
+            if location.original().is_some_and(|at| at.range == argument) {
+                found += 1;
+                let targets = edit_targets([&location]).targets;
+                assert_eq!(targets.len(), usize::from(whole), "{name}");
+            }
+        }
+        assert!(found > 0, "{name} has no copy");
+    }
+}
+
 /// `{title}` names the property and the variable, with spaces as without.
 #[test]
 fn a_svelte_shorthand_is_no_edit_target() {

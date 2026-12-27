@@ -589,7 +589,10 @@ impl<'s> IdentifierInventory<'s> {
             if let (Some(start), Some(end), false) =
                 (prop.arg_start, prop.arg_end, prop.is_dynamic == Some(true))
             {
-                self.written_name(Span::new(start, end), false);
+                // `v-model:open` names the prop and the event `update:open`.
+                let is_model = prop.kind(self.source.as_bytes())
+                    == DirectiveKind::Builtin(BuiltinDirective::Model);
+                self.written_name(Span::new(start, end), is_model);
             }
             for modifier in &prop.modifiers {
                 self.written_name(*modifier, false);
