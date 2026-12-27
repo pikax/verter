@@ -59,6 +59,10 @@ const CONFIGURATION: &str = r#"{
   },
 }"#;
 
+/// A function written as the default of a name taken out of an object.
+const HOOKS: &str = "export function use({ onDone = () => {}, end: onEnd = () => {} } = {}) \
+    { onDone(); onEnd() }\n";
+
 const HIDDEN: &str = "<script setup lang=\"ts\">const own = 1</script>\n";
 
 /// The files asked about and how answers are shown.
@@ -78,6 +82,11 @@ impl Project {
                 ("Child.vue", CHILD),
                 ("models.ts", MODELS),
                 ("deep/far.ts", FAR),
+                ("hooks.ts", HOOKS),
+                (
+                    "Hooks.vue",
+                    &format!("<script lang=\"ts\">\n{HOOKS}</script>\n"),
+                ),
                 ("Hidden.vue", HIDDEN),
                 ("Hidden.vue.ts", "export default {}\n"),
                 ("Other.svelte", "<script>let a = 1</script>"),
@@ -184,6 +193,11 @@ const SPOTS: &[(QueryKind, &str, &str)] = {
         (Definition, "models.ts", "return |to"),
         (Type, "models.ts", "this.|name"),
         (Type, "deep/far.ts", "|deep"),
+        // `onDone` also names the property that is read, `onEnd` does not.
+        (Signature, "hooks.ts", "|onDone()"),
+        (Signature, "hooks.ts", "|onEnd()"),
+        (Signature, "Hooks.vue", "|onDone()"),
+        (Signature, "Hooks.vue", "|onEnd()"),
         // Nothing is there.
         (Definition, "App.vue", "|<p"),
         (Type, "App.vue", "|<p"),
@@ -220,6 +234,10 @@ const EXPECTED: &str = r#"
         Definition return |to -> models.ts:4 to in to: string
         Type this.|name -> string
         Type |deep -> boolean
+        Signature |onDone() -> (): void @ hooks.ts:1 onDone (not exact) in () => {}
+        Signature |onEnd() -> (): void @ hooks.ts:1 onEnd in () => {}
+        Signature |onDone() -> (): void @ Hooks.vue:2 onDone (not exact) in () => {}
+        Signature |onEnd() -> (): void @ Hooks.vue:2 onEnd in () => {}
         Definition |<p -> 
         Type |<p -> no type
         Signature {{ |count -> no signature

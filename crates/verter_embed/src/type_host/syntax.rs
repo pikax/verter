@@ -219,7 +219,7 @@ impl Tree {
             ((0, end), (0, 0), false)
         } else {
             let name = self.name_of(node);
-            let exact = name.is_some_and(|name| self.is_own_name(node, name));
+            let exact = name.is_some_and(|name| self.is_own_name(name));
             (self.range(node), self.range(name.unwrap_or(node)), exact)
         };
         Some(RawDeclaration {
@@ -231,9 +231,15 @@ impl Tree {
         })
     }
 
-    /// Whether `name` is an identifier that names the declaration `node` and
-    /// nothing else.
-    fn is_own_name(&self, node: NodeId, name: NodeId) -> bool {
+    /// Whether `name` is an identifier that names one declaration and nothing
+    /// else.
+    ///
+    /// What it names is what it is a part of: a function without a name of its
+    /// own is called by the name it is assigned to.
+    fn is_own_name(&self, name: NodeId) -> bool {
+        let Some(node) = self.table.parent(name) else {
+            return false;
+        };
         let identifier = matches!(
             self.table.kind(name),
             kind::IDENTIFIER | kind::PRIVATE_IDENTIFIER

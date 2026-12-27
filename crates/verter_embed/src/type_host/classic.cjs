@@ -337,13 +337,19 @@ function describe(declaration) {
     file: source.fileName,
     range: range(declaration),
     name: range(name ?? declaration),
-    exact: isOwnName(declaration, name),
+    exact: isOwnName(name),
   };
 }
 
-/** Whether `name` is an identifier that names `declaration` and nothing else. */
-function isOwnName(declaration, name) {
+/**
+ * Whether `name` is an identifier that names one declaration and nothing else.
+ *
+ * What it names is what it is a part of: a function without a name of its own
+ * is called by the name it is assigned to.
+ */
+function isOwnName(name) {
   if (!name || !(ts.isIdentifier(name) || ts.isPrivateIdentifier(name))) return false;
+  const declaration = name.parent;
   if (ts.isShorthandPropertyAssignment(declaration) || ts.isExportAssignment(declaration)) {
     return false;
   }
