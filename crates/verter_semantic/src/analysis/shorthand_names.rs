@@ -1,12 +1,13 @@
 //! Names a script writes once for two things.
 //!
-//! `{ title }` names a property and a variable, and `import { title }` the
-//! export of a module and the binding for it. Changing the bytes of such a name
-//! changes both, so whoever edits one of them has to know.
+//! `{ title }` names a property and a variable, `import { title }` the export of
+//! a module and the binding for it, and `constructor(readonly title)` a parameter
+//! and a property. Changing the bytes of such a name changes both, so whoever
+//! edits one of them has to know.
 
 use oxc_ast::ast::{
-    AssignmentTargetPropertyIdentifier, BindingProperty, ExportSpecifier, ImportSpecifier,
-    ObjectProperty, Program,
+    AssignmentTargetPropertyIdentifier, BindingPattern, BindingProperty, ExportSpecifier,
+    FormalParameter, ImportSpecifier, ObjectProperty, Program,
 };
 use oxc_ast_visit::{walk, Visit};
 use oxc_span::GetSpan;
@@ -52,6 +53,15 @@ impl<'a> Visit<'a> for ShorthandNames {
     ) {
         self.add(it.binding.span);
         walk::walk_assignment_target_property_identifier(self, it);
+    }
+
+    fn visit_formal_parameter(&mut self, it: &FormalParameter<'a>) {
+        if it.accessibility.is_some() || it.readonly || it.r#override {
+            if let BindingPattern::BindingIdentifier(name) = &it.pattern {
+                self.add(name.span);
+            }
+        }
+        walk::walk_formal_parameter(self, it);
     }
 
     fn visit_import_specifier(&mut self, it: &ImportSpecifier<'a>) {

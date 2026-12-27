@@ -82,6 +82,7 @@ mod compile;
 mod input;
 mod location;
 mod model;
+mod names;
 mod navigate;
 mod offsets;
 mod output_map;

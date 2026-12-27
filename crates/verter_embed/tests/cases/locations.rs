@@ -261,6 +261,69 @@ fn a_position_is_no_edit_target() {
     assert_eq!(edit_targets(&name).targets[0].range, whole);
 }
 
+/// Part of a name is not the name: replacing it would leave the rest.
+#[test]
+fn part_of_a_name_or_more_than_one_is_no_edit_target() {
+    let source = r#"<script setup lang="ts">
+import Card from './Card.vue'
+const count = 1
+const all = { 'pick-one': count-count }
+class Entry { constructor(readonly title: string, plain: number) { all[title] = plain } }
+</script>
+<template>
+  <Card :max-size="count-1" :label="all" @pick-one="count" />{{ count }}
+</template>
+"#;
+    let input = ComponentInput::new("src/Panel.vue", source);
+    let document = virtual_document(&input).expect("a document");
+    // What stands between the bars, and whether it is one whole name.
+    for (marked, whole) in [
+        ("const |count| = 1", true),
+        ("const c|ou|nt = 1", false),
+        ("const |cou|nt = 1", false),
+        ("const c|ount| = 1", false),
+        ("const |count = 1|", false),
+        ("'|pick-one|': count", true),
+        ("'|pick|-one': count", false),
+        ("'pick-|one|': count", false),
+        ("|'pick-one'|: count", false),
+        (": |count|-count", true),
+        ("count-|count| }", true),
+        ("all[|title|] = plain", true),
+        ("readonly |title|: string", false),
+        ("|plain|: number", true),
+        ("=\"|count|-1\"", true),
+        ("=\"c|ou|nt-1\"", false),
+        (":|label|=", true),
+        (":la|bel|=", false),
+        ("{{ |count| }}", true),
+        ("{{ |cou|nt }}", false),
+    ] {
+        let parts: Vec<_> = marked.split('|').collect();
+        let [before, text, after] = parts[..] else {
+            panic!("{marked}");
+        };
+        let line = source.find(&parts.concat()).expect(marked) + before.len();
+        let written = ByteRange::new(line, line + text.len());
+        assert!(source[written.end..].starts_with(after));
+        let copies = document.to_generated(written);
+        assert!(!copies.is_empty(), "{marked} has no copy");
+        for copy in copies.iter().filter(|copy| copy.exact) {
+            for location in [
+                document.to_original(copy.range),
+                document.to_declaration(copy.range),
+            ] {
+                let found = original(location.clone());
+                assert_eq!((found.range, found.exact), (written, whole), "{marked}");
+                let sorted = edit_targets(&location);
+                assert_eq!(sorted.targets.len(), usize::from(whole), "{marked}");
+                let reasons = sorted.refused.iter().map(|refused| refused.reason);
+                assert!(reasons.eq((!whole).then_some(NotEditable::Inexact)));
+            }
+        }
+    }
+}
+
 #[test]
 fn what_is_generated_or_not_exact_is_no_edit_target() {
     let analysis = panel(files());

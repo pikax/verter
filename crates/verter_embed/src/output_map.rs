@@ -1,16 +1,14 @@
 //! The way back from compiled text to what was written, by its source map.
 
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use verter_compiler::oxc_sourcemap::OwnedSourceMap;
-use verter_span::Span;
 
 use crate::location::{GeneratedLocation, Location};
 use crate::model::ByteRange;
+use crate::names::Names;
 use crate::offsets::Utf16Offsets;
 use crate::session::Session;
-use crate::template::Template;
 
 /// A source map with byte offsets in place of lines and columns.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,8 +24,7 @@ pub(crate) struct OutputMap {
 struct MappedSource {
     path: String,
     text: Arc<str>,
-    /// The names in it that stand for two things at once.
-    shorthands: HashSet<Span>,
+    names: Names,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,34 +123,24 @@ impl OutputMap {
         if text.is_empty() || !follows || !source.text[start..].starts_with(text) {
             return Some(source.at(ByteRange::new(start, start), false));
         }
-        let end = start + text.len();
-        let alone = !source
-            .shorthands
-            .contains(&Span::new(start as u32, end as u32));
-        Some(source.at(ByteRange::new(start, end), alone))
+        let range = ByteRange::new(start, start + text.len());
+        Some(source.at(range, source.names.holds_one(&source.text, range)))
     }
 }
 
 impl MappedSource {
     fn new(session: &Session, name: &str, content: &str) -> Self {
         if name == session.path() {
-            let script = session.host.scheduler_script_analysis(&session.paths.file);
-            let mut shorthands: HashSet<Span> = script
-                .iter()
-                .flat_map(|script| script.shorthand_names.iter().copied())
-                .collect();
-            let template = Template::read(session);
-            shorthands.extend(template.iter().flat_map(Template::shorthand_names));
             return Self {
                 path: name.to_owned(),
                 text: Arc::clone(&session.source),
-                shorthands,
+                names: Names::of_component(session),
             };
         }
         Self {
             path: session.paths.external(name).unwrap_or(name).to_owned(),
             text: content.into(),
-            shorthands: HashSet::new(),
+            names: Names::default(),
         }
     }
 

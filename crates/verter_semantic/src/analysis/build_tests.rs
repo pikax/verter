@@ -2116,7 +2116,8 @@ fn names_written_once_for_two_things_are_listed() {
         const { «title», size: width, ...others } = props;\n\
         ({ «title», size: width } = next);\n\
         const all = { «title», size: width, title: title, [title]: 1, title() {} };\n\
-        export { «all», width as size };";
+        export { «all», width as size };\n\
+        class Card { constructor(public «size»: number, readonly «kind» = 'a', private override «at»?: number, plain = 1) {} }";
     let mut expected = Vec::new();
     let mut plain = String::new();
     for (index, part) in source.split(['«', '»']).enumerate() {

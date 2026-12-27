@@ -131,6 +131,7 @@ that name and nothing else. It is `false` where
 - the name is spelled in another way, such as `item-id` for the prop `itemId`;
 - one written name stands for two things, such as `:count`, which names the prop
   and the variable passed to it, or `{ title }` in a pattern;
+- the range is part of a name, such as `size` of `max-size`;
 - the range is that of a larger construct, such as a `defineModel` call that
   names no model, or a component, which is its whole file.
 
@@ -233,7 +234,7 @@ let start = compiled.script.code.find("total").unwrap();
 let place = compiled.script.locate(ByteRange::new(start, start + "total".len()));
 ```
 
-A place is `exact` only where the output is a copy of what was written.
+A place is `exact` only where the output is a copy of one whole name.
 
 ### What does not compile
 

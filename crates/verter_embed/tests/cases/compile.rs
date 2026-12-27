@@ -294,6 +294,24 @@ fn a_name_written_for_two_things_is_no_edit_target_in_the_output() {
     assert_eq!(edits.refused.len(), 1);
 }
 
+#[test]
+fn part_of_a_name_is_no_edit_target_in_the_output() {
+    let source = "<script setup>\nconst count = 1\n</script>\n<template>{{ count }}</template>\n<style>\np { background-color: red }\n</style>\n";
+    let compiled = compiled("Panel.vue", source, &options(|_| {}));
+    let style = &compiled.styles[0].text;
+    for (location, whole) in [
+        (locate(&compiled.script, "count = 1", "count"), true),
+        (locate(&compiled.script, "count = 1", "ou"), false),
+        (locate(&compiled.script, "count = 1", "count = 1"), false),
+        (locate(style, "background-color", "background-color"), true),
+        (locate(style, "background-color", "color"), false),
+    ] {
+        let found = original(location.clone());
+        assert_eq!(found.exact, whole, "{}", found.range.slice(source));
+        assert_eq!(edit_targets(&location).targets.len(), usize::from(whole));
+    }
+}
+
 /// Without TypeScript in the output, an import nothing uses is left out, but
 /// not one that is written for what its module does.
 #[test]

@@ -1,7 +1,6 @@
 //! The module TypeScript checks in a component's place, and the way back from
 //! it to what the component's author wrote.
 
-use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
 use verter_compiler::code_transform::{MappingSpan, ProjectedClass};
@@ -18,9 +17,9 @@ use verter_session::svelte_projection_mapper::{SvelteProjectionSeverity, SvelteP
 use crate::input::{AnalyzeError, ComponentInput, NoFiles};
 use crate::location::{GeneratedLocation, Location};
 use crate::model::{ByteRange, Diagnostic, Severity};
+use crate::names::Names;
 use crate::paths::ProjectPaths;
-use crate::session::{self, Session};
-use crate::template::Template;
+use crate::session::Session;
 
 /// Generate the module that stands for one component in a TypeScript program.
 ///
@@ -85,21 +84,21 @@ pub struct VirtualDocument {
     roles: AuthoredRoles,
     restatements: Restatements,
     constructs: Constructs,
-    shorthands: Shorthands,
+    names: KnownNames,
 }
 
-/// The names of a component that stand for two things at once, found when they
-/// are first asked for. They follow from the document's other fields.
+/// The names of the component, read when they are first asked for. They follow
+/// from the document's other fields.
 #[derive(Debug, Clone, Default)]
-struct Shorthands(Arc<OnceLock<HashSet<ByteRange>>>);
+struct KnownNames(Arc<OnceLock<Names>>);
 
-impl PartialEq for Shorthands {
+impl PartialEq for KnownNames {
     fn eq(&self, _other: &Self) -> bool {
         true
     }
 }
 
-impl Eq for Shorthands {}
+impl Eq for KnownNames {}
 
 /// The language a virtual document is written in, as TypeScript's
 /// `ScriptKind` names it.
@@ -263,7 +262,7 @@ impl VirtualDocument {
     ) -> Option<Location> {
         match source {
             Ok(found) => {
-                let exact = found.exact && !self.stands_for_two(found.range);
+                let exact = found.exact && self.holds_one_name(found.range);
                 Some(Location::at(&self.path, found.range, exact))
             }
             Err(Refusal::NoCarrierPreimage) => {
@@ -287,24 +286,15 @@ impl VirtualDocument {
         })
     }
 
-    /// Whether the author wrote a name at `original` for two things at once.
-    fn stands_for_two(&self, original: ByteRange) -> bool {
-        let names = self.shorthands.0.get_or_init(|| {
+    /// Whether the author wrote one name at `original`, for one thing.
+    fn holds_one_name(&self, original: ByteRange) -> bool {
+        let names = self.names.0.get_or_init(|| {
             let input = ComponentInput::new(&self.path, self.source.as_bytes());
-            let Ok(session) = Session::open(&input, Arc::new(NoFiles)) else {
-                return HashSet::new();
-            };
-            let script = session.host.scheduler_script_analysis(&session.paths.file);
-            let script = script.iter().flat_map(|script| &script.shorthand_names);
-            let template = Template::read(&session);
-            let template = template.iter().flat_map(Template::shorthand_names);
-            script
-                .copied()
-                .chain(template)
-                .map(session::byte_range)
-                .collect()
+            Session::open(&input, Arc::new(NoFiles))
+                .map(|session| Names::of_component(&session))
+                .unwrap_or_default()
         });
-        names.contains(&original)
+        names.holds_one(&self.source, original)
     }
 
     /// The original range `generated` stands for, which is exact when both hold
@@ -563,7 +553,7 @@ impl Generator {
             constructs: constructs.unwrap_or_default(),
             map: result.plane,
             roles,
-            shorthands: Shorthands::default(),
+            names: KnownNames::default(),
         }
     }
 
@@ -606,7 +596,7 @@ impl Generator {
             constructs: made.constructs,
             map: made.plane,
             roles: made.roles,
-            shorthands: Shorthands::default(),
+            names: KnownNames::default(),
         }
     }
 }
