@@ -14,7 +14,7 @@ use verter_embed::{
     TypeHostError, TypeHostOptions,
 };
 
-use super::super::processes::{files, Told, Watch, ROOT};
+use super::super::processes::{alike, files, Told, Watch, ROOT};
 use super::super::support::{node, options, spelled, Disk, Overlay};
 use super::{compiler, installed};
 
@@ -42,6 +42,62 @@ fn for_each_kind(case: impl Fn(CompilerKind, TypeHostOptions, Watch)) {
             options(ROOT, compiler).start_process(watch.clone()),
             watch,
         );
+    }
+}
+
+/// The compiler that answers and the declarations it answers from are the ones
+/// at the path that was given, beside others whose names a careless reading of
+/// a path takes for it.
+#[test]
+fn a_compiler_answers_from_the_exact_place_it_was_named_at() {
+    for kind in KINDS {
+        let directory = tempfile::tempdir().expect("a directory");
+        let base = directory.path().canonicalize().expect("it exists");
+        let installed = match compiler(kind) {
+            Compiler::Classic { package, .. } => package.join("lib/typescript.js"),
+            Compiler::Native { binary, .. } => binary,
+            other => panic!("the case does not know {other:?}"),
+        };
+        let mut named = Vec::new();
+        for (package, word) in alike(&base) {
+            let library = package.join("lib");
+            std::fs::create_dir_all(&library).expect("a directory");
+            let manifest = r#"{ "name": "typescript", "version": "5.9.0" }"#;
+            std::fs::write(package.join("package.json"), manifest).expect("a file");
+            let declared = format!("declare const place: '{word}';\n");
+            // The native compiler does not start without the first of them.
+            for name in ["lib.d.ts", "lib.esnext.full.d.ts"] {
+                std::fs::write(library.join(name), &declared).expect("a file");
+            }
+            let file = library.join(installed.file_name().expect("a file"));
+            if named.is_empty() {
+                // A link to the file itself is quick, and is no link to follow.
+                if std::fs::hard_link(&installed, &file).is_err() {
+                    std::fs::copy(&installed, &file).expect("a file");
+                }
+            } else {
+                std::fs::write(&file, "throw new Error('another one')").expect("a file");
+            }
+            named.push((package, file));
+        }
+        let (package, file) = &named[0];
+        let (compiler, program, cwd) = match kind {
+            CompilerKind::Classic => (Compiler::classic(package, node()), node(), &**package),
+            _ => (Compiler::native(file), &**file, &*package.join("lib")),
+        };
+        let program = program.canonicalize().expect("it exists");
+        let watch = Watch::default();
+        let options = options(ROOT, compiler).start_process(watch.clone());
+        let files = Overlay::new(ROOT, [("a.ts", "export const a = place\n")]);
+        let host = TypeHost::start(options, files).expect("it starts");
+        let answer = type_of(&host, "a.ts", &RequestOptions::new());
+        assert_eq!(answer, text("\"checked\""), "{kind:?}");
+        let started = watch.started();
+        assert!(!started.is_empty());
+        for spec in started {
+            assert_eq!(spec.program.to_str(), Some(&*spelled(&program)));
+            assert_eq!(spec.cwd.to_str(), Some(&*spelled(cwd)));
+        }
     }
 }
 

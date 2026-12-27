@@ -1,6 +1,7 @@
 //! Starting a type host's processes, and counting them.
 
 use std::io;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -15,6 +16,33 @@ pub(crate) const ROOT: &str = if cfg!(windows) {
 } else {
     "/no-such-project"
 };
+
+/// A name with something in it for each reading of a path that changes a name:
+/// both cases, an escape, a fragment, a space, and a letter with an accent in
+/// one character and in two.
+const EXACT: &str = "Type%20Script#5 \u{e9}e\u{301}";
+
+/// What such a reading makes of it.
+const ALIKE: [&str; 8] = [
+    "type%20script#5 \u{e9}e\u{301}",
+    "TYPE%20SCRIPT#5 \u{c9}E\u{301}",
+    "Type Script#5 \u{e9}e\u{301}",
+    "Type%2520Script%235%20%C3%A9e%CC%81",
+    "Type%20Script",
+    "Type%20Script#5",
+    "Type%20Script#5 \u{e9}\u{e9}",
+    "Type%20Script#5 e\u{301}e\u{301}",
+];
+
+/// Paths in `base` that a careless reading takes for each other, each with the
+/// word its files are to say. The first is the one that is checked. A path the
+/// system itself takes for one that was made before is left out.
+pub(crate) fn alike(base: &Path) -> impl Iterator<Item = (PathBuf, &'static str)> + '_ {
+    std::iter::once((EXACT, "checked"))
+        .chain(ALIKE.map(|name| (name, "other")))
+        .map(|(name, word)| (base.join(name), word))
+        .filter(|(path, _)| !path.exists())
+}
 
 /// Starts processes as it is told to, and knows how many are left.
 #[derive(Clone, Default)]

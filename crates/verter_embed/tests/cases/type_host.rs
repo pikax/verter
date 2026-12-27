@@ -13,7 +13,7 @@ use verter_embed::{
     TypeHost, TypeHostError,
 };
 
-use super::processes::{files, Told, Watch, ROOT};
+use super::processes::{alike, files, Told, Watch, ROOT};
 use super::support::{node, options, spelled, Overlay};
 
 /// A package at `base/name` that looks like a supported TypeScript.
@@ -24,6 +24,24 @@ fn package(base: &Path, name: impl AsRef<Path>) -> PathBuf {
     std::fs::write(package.join("package.json"), manifest).expect("a file");
     std::fs::write(package.join("lib/typescript.js"), "").expect("a file");
     package
+}
+
+/// The text of a library that loads, and answers with `word` and with what
+/// `lib.d.ts` beside it says.
+fn tells(word: &str) -> String {
+    let text = "Object.assign(exports, {
+        version: '5.9.0',
+        ScriptTarget: {},
+        ModuleResolutionKind: {},
+        createDocumentRegistry: () => ({}),
+        convertCompilerOptionsFromJson: () => ({ options: { target: 99 } }),
+        createModuleResolutionCache: () => ({}),
+        getDefaultLibFileName: () => 'lib.d.ts',
+        createLanguageService(host) {
+            throw new Error('WORD, ' + host.readFile(host.getDefaultLibFileName({})));
+        },
+    });";
+    text.replace("WORD", word)
 }
 
 #[test]
@@ -346,11 +364,13 @@ fn a_compiler_whose_name_is_read_as_another_is_refused() {
     let mut names = vec![
         PathBuf::from("typescript._VERTER_.checked"),
         PathBuf::from("typescript "),
+        PathBuf::from("typescript\u{3000}"),
     ];
     if cfg!(windows) {
         names.push("typescript.".into());
     } else {
-        names.extend(["typescript?checked".into(), "x\\..\\typescript".into()]);
+        names
+            .extend(["typescript?checked", "typescript\n", "x\\..\\typescript"].map(PathBuf::from));
     }
     #[cfg(target_os = "linux")]
     {
@@ -361,14 +381,31 @@ fn a_compiler_whose_name_is_read_as_another_is_refused() {
         let binary = library.join(&name);
         std::fs::write(&binary, "").expect("a file");
         let package = package(&base, &name);
-        for (compiler, path) in [
+        let compilers = [
             (Compiler::classic(&package, node()), &package),
             (Compiler::classic(&typescript, &binary), &binary),
             (Compiler::native(&binary), &binary),
-        ] {
+        ];
+        // The package has a plain name, and its library is a link to this one.
+        #[cfg(unix)]
+        let compilers = {
+            let linked = self::package(&base, "linked");
+            let library = linked.join("lib/typescript.js");
+            std::fs::remove_file(&library).expect("it is there");
+            std::os::unix::fs::symlink(&binary, library).expect("a link");
+            let linked = (Compiler::classic(linked, node()), &binary);
+            compilers.into_iter().chain([linked])
+        };
+        for (compiler, path) in compilers {
             let watch = Watch::default();
-            let options = options(ROOT, compiler).start_process(watch.clone());
-            let refused = TypeHost::start(options, files()).expect_err("it cannot be used");
+            // The script would be the first process of all.
+            let options = options(ROOT, compiler)
+                .start_process(watch.clone())
+                .run_package_script("prepare")
+                .env("ComSpec", "cmd");
+            let manifest = r#"{ "scripts": { "prepare": "update" } }"#;
+            let files = Overlay::new(ROOT, [("package.json", manifest)]);
+            let refused = TypeHost::start(options, files).expect_err("it cannot be used");
             assert!(
                 matches!(&refused, TypeHostError::InvalidPath { path: told, .. }
                     if *told == path.display().to_string()),
@@ -376,6 +413,75 @@ fn a_compiler_whose_name_is_read_as_another_is_refused() {
             );
             assert_eq!(watch.started(), [], "{name:?}");
         }
+    }
+}
+
+/// What a process is started with leads to the files that were checked, and
+/// not to ones whose names differ from theirs only in how a path is read.
+#[test]
+fn a_compiler_is_started_and_loaded_by_its_exact_name() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let base = directory.path().canonicalize().expect("it exists");
+    let programs = base.join("programs");
+    std::fs::create_dir(&programs).expect("a directory");
+    let mut packages = Vec::new();
+    for (at, word) in alike(&base) {
+        let library = package(&base, &at).join("lib");
+        std::fs::write(library.join("typescript.js"), tells(word)).expect("a file");
+        std::fs::write(library.join("lib.d.ts"), word).expect("a file");
+        packages.push(at);
+    }
+    let mut binaries = Vec::new();
+    for (at, word) in alike(&programs) {
+        std::fs::write(&at, word).expect("a file");
+        binaries.push(at);
+    }
+    let (package, program) = (&packages[0], &binaries[0]);
+    assert!(packages.len() > 4 && binaries.len() > 4, "there are others");
+
+    // Notes each start, with what is in the file that is started, and has
+    // Node.js take its place.
+    let start = |compiler: Compiler, watch: Watch| {
+        let starts = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&starts);
+        let options = options(ROOT, compiler).start_process(move |spec: &ProcessSpec| {
+            let word = std::fs::read_to_string(&spec.program)?;
+            seen.lock().expect("no panic").push((spec.clone(), word));
+            let mut run = spec.clone();
+            run.program = node().to_owned();
+            watch.start(&run)
+        });
+        let host = TypeHost::start(options, files());
+        let starts = std::mem::take(&mut *starts.lock().expect("no panic"));
+        for (spec, word) in &starts {
+            assert_eq!(word, "checked", "{spec:?}");
+            assert_eq!(spec.program.to_str(), Some(&*spelled(program)));
+        }
+        let starts: Vec<ProcessSpec> = starts.into_iter().map(|(spec, _)| spec).collect();
+        (host, starts)
+    };
+
+    let (host, starts) = start(Compiler::classic(package, program), Watch::default());
+    let [driver] = &starts[..] else {
+        panic!("one process: {starts:?}")
+    };
+    assert_eq!(driver.cwd.to_str(), Some(&*spelled(package)));
+    let host = host.expect("it loads");
+    let told = host.query_one(&Query::type_at("a.ts", 13), &RequestOptions::new());
+    let message = "checked, checked".to_owned();
+    assert_eq!(told, Err(TypeHostError::RequestFailed { message }));
+
+    // This one is asked for its version first. It answers nothing else.
+    let version = Watch::giving(&["-e", "console.log('Version 7.1.0-beta')"]);
+    let (host, starts) = start(Compiler::native(program), version);
+    host.expect_err("it is no compiler");
+    let [probe, server] = &starts[..] else {
+        panic!("two processes: {starts:?}")
+    };
+    assert_eq!(probe.args, ["--version"]);
+    assert_eq!(server.args[..3], ["--api", "--cwd", ROOT]);
+    for spec in [probe, server] {
+        assert_eq!(spec.cwd.to_str(), Some(&*spelled(&programs)));
     }
 }
 
@@ -433,25 +539,13 @@ fn the_compiler_that_was_checked_is_the_one_that_is_loaded() {
         std::fs::write(library.join("lib.d.ts"), name).expect("a file");
         library.join("typescript.js")
     });
-    let text = "Object.assign(exports, {
-        version: '5.9.0',
-        ScriptTarget: {},
-        ModuleResolutionKind: {},
-        createDocumentRegistry: () => ({}),
-        convertCompilerOptionsFromJson: () => ({ options: { target: 99 } }),
-        createModuleResolutionCache: () => ({}),
-        getDefaultLibFileName: () => 'lib.d.ts',
-        createLanguageService(host) {
-            throw new Error(host.readFile(host.getDefaultLibFileName({})));
-        },
-    });";
-    std::fs::write(&holds, text).expect("a file");
+    std::fs::write(&holds, tells("holds")).expect("a file");
     std::fs::remove_file(&leads).expect("it is there");
     symlink(&holds, &leads).expect("a link");
     let compiler = Compiler::classic(base.join("leads"), node());
     let host = TypeHost::start(options(ROOT, compiler), files()).expect("it loads");
     let told = host.query_one(&Query::type_at("a.ts", 13), &RequestOptions::new());
-    let message = "holds".to_owned();
+    let message = "holds, holds".to_owned();
     assert_eq!(told, Err(TypeHostError::RequestFailed { message }));
 }
 
