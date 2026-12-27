@@ -1223,6 +1223,32 @@ fn define_model_options_computed_key_may_name_an_accessor() {
     );
 }
 
+/// A key in brackets that is written out says which option it is.
+#[test]
+fn define_model_options_written_out_key_is_read_as_the_option_it_names() {
+    for (options, valid) in [
+        ("{ ['get']: () => f.value }", true),
+        ("{ [`set`]: (v) => { f.value = v } }", true),
+        ("{ ['get']() { return f.value } }", true),
+        ("{ ['default']: () => f.value }", false),
+        ("{ [`default`]: () => f.value }", false),
+        ("{ [('validator')](v) { return v === f.value } }", false),
+        ("{ [1]: () => f.value }", false),
+        ("{ ['default']: () => 1 }", true),
+    ] {
+        let result = compile_sfc(&format!(
+            "<script setup>\nimport {{ ref }} from 'vue'\nconst f = ref(0)\nconst m = defineModel({options})\n</script>\n<template><div>x</div></template>",
+        ));
+        let refused = result.errors.iter().any(|d| {
+            d.severity == crate::compile::CompileDiagnosticSeverity::Error
+                && d.message.contains(
+                    "`defineModel()` in <script setup> cannot reference locally declared variables",
+                )
+        });
+        assert_eq!(!refused, valid, "{options}: {:?}", result.errors);
+    }
+}
+
 #[test]
 fn define_model_named_get_set_setup_local_stays_valid() {
     // Named model: the options object is arg1; get/set are still skipped.

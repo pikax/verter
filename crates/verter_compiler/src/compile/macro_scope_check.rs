@@ -388,7 +388,8 @@ impl ScopeWalk<'_> {
     /// other expression) become part of the component as a whole. Official checks
     /// nothing there; here what the module evaluates is checked, since it would
     /// throw when the module loads. A function that may be an accessor is not run
-    /// there, so what it reads is left alone.
+    /// there, so what it reads is left alone: one under `[key]` may be one, one
+    /// under `['default']` is none.
     fn define_model(&mut self, call: &oxc_ast::ast::CallExpression) {
         // The arguments as the parser reads them: the options follow a name, and
         // only a string literal is one.
@@ -417,7 +418,7 @@ impl ScopeWalk<'_> {
                     self.references(key, macro_name);
                 }
             }
-            let may_be_accessor = property.computed || property_key_is_get_or_set(&property.key);
+            let may_be_accessor = may_name_an_accessor(&property.key, property.computed);
             let stays = may_be_accessor && (is_static || is_function(property));
             self.references(&property.value, macro_name.filter(|_| !stays));
         }
@@ -484,12 +485,19 @@ fn is_function(property: &ObjectProperty) -> bool {
         )
 }
 
-/// Whether an object-property key is `get` or `set` (identifier or string-literal
-/// form), matching official's `p.key.name`/`p.key.value` check.
-fn property_key_is_get_or_set(key: &PropertyKey) -> bool {
-    match key {
-        PropertyKey::StaticIdentifier(id) => matches!(id.name.as_str(), "get" | "set"),
-        PropertyKey::StringLiteral(s) => matches!(s.value.as_str(), "get" | "set"),
-        _ => false,
+/// Whether an object-property key is `get` or `set`, or may turn out to be: a
+/// `computed` key that is not written out as a literal is only known at run time.
+fn may_name_an_accessor(key: &PropertyKey, computed: bool) -> bool {
+    let is_accessor = |name: &str| matches!(name, "get" | "set");
+    if let PropertyKey::StaticIdentifier(id) = key {
+        return is_accessor(id.name.as_str());
+    }
+    match key.as_expression().map(unwrap_ts_node) {
+        Some(Expression::StringLiteral(name)) => is_accessor(name.value.as_str()),
+        Some(Expression::TemplateLiteral(name)) if name.expressions.is_empty() => name
+            .single_quasi()
+            .is_some_and(|name| is_accessor(name.as_str())),
+        Some(literal) if literal.is_literal() => false,
+        _ => computed,
     }
 }
