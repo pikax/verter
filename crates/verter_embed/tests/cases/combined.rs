@@ -259,12 +259,16 @@ fn every_import_of_a_program_is_resolved_with_the_configuration_of_the_program()
 /// is made in the same call, before it or after it.
 #[test]
 fn programs_of_two_configurations_take_nothing_from_each_other() {
-    let cases: [(&[Input], [Program; 2]); 6] = [
+    let cases: [(&[Input], [Program; 2]); 10] = [
         (&[A, NESTED], [A_ALONE, NESTED_ALONE]),
         (&[NESTED, A], [NESTED_ALONE, A_ALONE]),
         (&[B, NESTED], [B_ALONE, NESTED_ALONE]),
         (&[NESTED, B], [NESTED_ALONE, B_ALONE]),
+        (&[A, B, NESTED], [A_AND_B, NESTED_ALONE]),
         (&[A, NESTED, B], [A_AND_B, NESTED_ALONE]),
+        (&[B, A, NESTED], [B_AND_A, NESTED_ALONE]),
+        (&[B, NESTED, A], [B_AND_A, NESTED_ALONE]),
+        (&[NESTED, A, B], [NESTED_ALONE, A_AND_B]),
         (&[NESTED, B, A], [NESTED_ALONE, B_AND_A]),
     ];
     for (inputs, programs) in cases {
@@ -273,8 +277,15 @@ fn programs_of_two_configurations_take_nothing_from_each_other() {
         for (program, mut project) in programs.iter().zip(combined) {
             program.assert_is(&project);
             // The rest of it is what its own inputs give, but for the paths the
-            // other program asked for.
+            // other program asked for. An input is given and never asked for.
             let alone = projects(program.inputs).remove(0);
+            for asked in &alone.requested_files {
+                let given = inputs.iter().any(|input| input.path == asked.path);
+                assert!(
+                    given || project.requested_files.contains(asked),
+                    "{asked:?}"
+                );
+            }
             project.requested_files.clone_from(&alone.requested_files);
             assert_eq!(project, alone);
         }
