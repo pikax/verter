@@ -1,10 +1,9 @@
 //! Vue macro projection (ownership-domain analysis).
 //!
 //! Hosts the macro state types (`TsxMacroState`, `MacroBindingEntry`,
-//! `ModelBindingEntry`, `MacroSourceCtx`), the `macro_span` extractor, and
-//! the `process_*` family that emits the IDE-side macro projection (type
-//! aliases, variable rebinds, inherit-attrs detection) from the parsed
-//! `ScriptMacro` items.
+//! `ModelBindingEntry`, `MacroSourceCtx`), and the `process_*` family that
+//! emits the IDE-side macro projection (type aliases, variable rebinds,
+//! inherit-attrs detection) from the parsed `ScriptMacro` items.
 
 use crate::code_transform::EditRecorder;
 use crate::common::Span;
@@ -64,19 +63,6 @@ pub(super) struct MacroSourceCtx<'a, 'alloc> {
     pub(super) is_jsx: bool,
 }
 
-/// Extract the span from a ScriptMacro variant.
-pub(super) fn macro_span(m: &ScriptMacro<'_>) -> Span {
-    match m {
-        ScriptMacro::DefineProps { span, .. }
-        | ScriptMacro::DefineEmits { span, .. }
-        | ScriptMacro::DefineExpose { span, .. }
-        | ScriptMacro::DefineOptions { span, .. }
-        | ScriptMacro::DefineModel { span, .. }
-        | ScriptMacro::DefineSlots { span, .. }
-        | ScriptMacro::WithDefaults { span, .. } => *span,
-    }
-}
-
 // ── Macro Boxing ──────────────────────────────────────────────────
 
 /// Process all macros in the parsed items: emit type aliases (no boxing).
@@ -91,7 +77,7 @@ pub(super) fn process_macros(
         if let ScriptItem::Macro(mac) = item {
             // Skip macros whose spans overlap with parse errors
             if !skip_damaged.is_empty() {
-                let span = macro_span(mac);
+                let span = mac.expression();
                 if skip_damaged
                     .iter()
                     .any(|d| span.start < d.end && span.end > d.start)
@@ -114,16 +100,14 @@ fn process_single_macro(
 ) {
     match mac {
         ScriptMacro::DefineProps {
-            span,
             declarator,
             type_params,
-            object_arg: _,
-            array_arg: _,
+            ..
         } => {
             let entry = process_standard_macro(
                 "defineProps",
                 "props",
-                *span,
+                mac.expression(),
                 declarator.as_ref(),
                 type_params.as_ref(),
                 false,
@@ -132,16 +116,14 @@ fn process_single_macro(
             state.macro_bindings.push(entry);
         }
         ScriptMacro::DefineEmits {
-            span,
             declarator,
             type_params,
-            object_arg: _,
-            array_arg: _,
+            ..
         } => {
             let entry = process_standard_macro(
                 "defineEmits",
                 "emits",
-                *span,
+                mac.expression(),
                 declarator.as_ref(),
                 type_params.as_ref(),
                 false,
@@ -150,14 +132,14 @@ fn process_single_macro(
             state.macro_bindings.push(entry);
         }
         ScriptMacro::DefineSlots {
-            span,
             declarator,
             type_params,
+            ..
         } => {
             let entry = process_standard_macro(
                 "defineSlots",
                 "slots",
-                *span,
+                mac.expression(),
                 declarator.as_ref(),
                 type_params.as_ref(),
                 false,
@@ -165,13 +147,11 @@ fn process_single_macro(
             );
             state.macro_bindings.push(entry);
         }
-        ScriptMacro::DefineExpose {
-            span, declarator, ..
-        } => {
+        ScriptMacro::DefineExpose { declarator, .. } => {
             let entry = process_standard_macro(
                 "defineExpose",
                 "expose",
-                *span,
+                mac.expression(),
                 declarator.as_ref(),
                 None,
                 true,
@@ -180,10 +160,9 @@ fn process_single_macro(
             state.macro_bindings.push(entry);
         }
         ScriptMacro::DefineOptions {
-            span,
             declarator,
-            object_arg: _,
             has_inherit_attrs_false,
+            ..
         } => {
             if *has_inherit_attrs_false {
                 state.has_inherit_attrs_false = true;
@@ -191,7 +170,7 @@ fn process_single_macro(
             let entry = process_standard_macro(
                 "defineOptions",
                 "options",
-                *span,
+                mac.expression(),
                 declarator.as_ref(),
                 None,
                 true,
@@ -200,16 +179,13 @@ fn process_single_macro(
             state.macro_bindings.push(entry);
         }
         ScriptMacro::DefineModel {
-            span,
             declarator,
             type_params,
             name,
-            name_span: _,
-            options_span: _,
-            options_object: _,
+            ..
         } => {
             process_define_model(
-                *span,
+                mac.expression(),
                 declarator.as_ref(),
                 type_params.as_ref(),
                 *name,
@@ -218,15 +194,12 @@ fn process_single_macro(
             );
         }
         ScriptMacro::WithDefaults {
-            span,
             declarator,
-            define_props_span: _,
             define_props_type_params,
-            defaults: _,
-            defaults_arg_span: _,
+            ..
         } => {
             process_with_defaults(
-                *span,
+                mac.expression(),
                 declarator.as_ref(),
                 define_props_type_params.as_ref(),
                 ctx,

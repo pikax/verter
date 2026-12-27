@@ -481,6 +481,14 @@ pub(super) fn macro_binding_names(
 
 // ======================== process_macro_item ========================
 
+/// Remove a macro call nothing is left of, with the parentheses and type
+/// wrappers around it.
+fn remove_expression(mac: &ScriptMacro<'_>, content_start: u32, ctx: &mut ScriptContext<'_>) {
+    let whole = mac.expression();
+    let (start, end) = (content_start + whole.start, content_start + whole.end);
+    ctx.out.overwrite(start, end, "");
+}
+
 /// Process a single Vue macro call (defineProps, defineEmits, etc.).
 ///
 /// Replaces the macro call with its runtime equivalent and accumulates
@@ -589,7 +597,7 @@ pub(super) fn process_macro_item<'a>(
                 ctx.out.overwrite(abs_start, abs_end, "__props");
             } else {
                 // defineProps({...}) → (removed)
-                ctx.out.overwrite(abs_start, abs_end, "");
+                remove_expression(mac, content_start, ctx);
             }
         }
 
@@ -634,16 +642,13 @@ pub(super) fn process_macro_item<'a>(
                 ctx.out.overwrite(abs_start, abs_end, "__emit");
             } else {
                 // defineEmits([...]) → (removed)
-                ctx.out.overwrite(abs_start, abs_end, "");
+                remove_expression(mac, content_start, ctx);
             }
         }
 
         ScriptMacro::DefineOptions {
             span, object_arg, ..
         } => {
-            let abs_start = content_start + span.start;
-            let abs_end = content_start + span.end;
-
             // Capture the RAW argument expression verbatim (official slices
             // `optionsRuntimeDecl` the same way). Object literals keep their
             // braces; non-literal args (identifiers, calls) are preserved
@@ -661,7 +666,7 @@ pub(super) fn process_macro_item<'a>(
             }
 
             // Remove the entire macro call
-            ctx.out.overwrite(abs_start, abs_end, "");
+            remove_expression(mac, content_start, ctx);
         }
 
         ScriptMacro::DefineModel {
@@ -791,7 +796,7 @@ pub(super) fn process_macro_item<'a>(
             if declarator.is_some() {
                 ctx.out.overwrite(abs_start, abs_end, "__props");
             } else {
-                ctx.out.overwrite(abs_start, abs_end, "");
+                remove_expression(mac, content_start, ctx);
             }
         }
     }

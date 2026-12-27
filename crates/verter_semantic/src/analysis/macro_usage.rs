@@ -106,7 +106,9 @@ impl MacroUsageVisitor<'_> {
 
 impl<'a> Visit<'a> for MacroUsageVisitor<'_> {
     fn visit_variable_declarator(&mut self, decl: &VariableDeclarator<'a>) {
-        if let Some(Expression::CallExpression(call)) = &decl.init {
+        if let Some(Expression::CallExpression(call)) =
+            decl.init.as_ref().map(Expression::get_inner_expression)
+        {
             if let Expression::Identifier(callee) = &call.callee {
                 // Destructured defineProps/withDefaults — provider-owned TS6133.
                 if matches!(callee.name.as_str(), "defineProps" | "withDefaults")

@@ -674,6 +674,12 @@ unresolved declaration shapes remain distinct. The compiler forwards that
 typed detail in `TscDeclarationShapeReason`; it never collapses the carrier to
 a generic semantic-inference failure or a diagnostic string.
 
+A macro may be written in parentheses or a type assertion
+(`defineProps([…]) as T`, `defineEmits([…])!`). `ScriptMacro::span` is the call;
+`ScriptMacro::expression()` is the call with what it is written in. Code that
+removes or replaces a macro uses `expression()`, or the rest of the assertion stays
+in the output.
+
 The compiler must never resolve a typed macro parameter, build a companion
 type environment, accept a compiler-owned external-type map, or merge
 host-resolved types into parser state. `PreparedScript` parses setup and

@@ -340,6 +340,70 @@ const row: Row = used(data)
     }
 }
 
+/// A macro is the same macro inside parentheses or a type assertion.
+#[test]
+fn a_wrapped_macro_compiles_like_a_plain_one() {
+    let source = |props: &str, emits: &str| {
+        format!(
+            "<script setup lang=\"ts\">\n{props}\n{emits}\nconst shown = () => title\n</script>\n<template><p @click=\"shown\">{{{{ title }}}}</p></template>\n"
+        )
+    };
+    let read = |code: &str| {
+        code.chars()
+            .filter(|c| !c.is_whitespace() && !matches!(c, '(' | ')' | ';'))
+            .collect::<String>()
+    };
+    let props = [
+        (
+            "const { title } = defineProps(['title'])",
+            "const { title } = defineProps(['title']) as { title: string }",
+        ),
+        (
+            "const { title } = defineProps<{ title: string }>()",
+            "const { title } = (defineProps<{ title: string }>() satisfies object)!",
+        ),
+        (
+            "const { title } = defineProps<{ title: string }>()",
+            "const { title } = <{ title: string }>(defineProps<{ title: string }>())",
+        ),
+    ];
+    let emits = [
+        (
+            "defineEmits(['save'])",
+            ";(defineEmits(['save']) as unknown)",
+        ),
+        (
+            "const emit = defineEmits<{ save: [] }>()",
+            "const emit = (defineEmits<{ save: [] }>()) as () => void",
+        ),
+    ];
+    let options = options(|options| options.force_js = true);
+    for (plain_props, wrapped_props) in props {
+        for (plain_emits, wrapped_emits) in emits {
+            let plain = compiled("Panel.vue", &source(plain_props, plain_emits), &options);
+            let wrapped = source(wrapped_props, wrapped_emits);
+            let wrapped = compiled("Panel.vue", &wrapped, &options);
+            let (plain, wrapped) = (plain.script.code, wrapped.script.code);
+            assert_eq!(read(&plain), read(&wrapped), "{plain}\n{wrapped}");
+            let left = ["defineProps", "defineEmits"].map(|name| wrapped.contains(name));
+            assert_eq!(left, [false; 2], "{wrapped}");
+        }
+    }
+
+    let with_defaults = |inner: &str, outer: (&str, &str)| {
+        let (before, after) = outer;
+        let source = format!(
+            "<script setup lang=\"ts\">\nconst props = {before}withDefaults({inner}, {{ title: 'a' }}){after}\n</script>\n<template>{{{{ props.title }}}}</template>\n"
+        );
+        read(&compiled("Panel.vue", &source, &options).script.code)
+    };
+    let call = "defineProps<{ title?: string }>()";
+    let plain = with_defaults(call, ("", ""));
+    assert!(plain.contains("default:'a'"), "{plain}");
+    let wrapped = with_defaults(&format!("({call} as object)"), ("(", ") as object"));
+    assert_eq!(plain, wrapped);
+}
+
 #[test]
 fn without_a_map_nothing_is_located() {
     let source = "<template><p/></template>";

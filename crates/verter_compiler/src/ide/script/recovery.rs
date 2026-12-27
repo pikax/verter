@@ -13,9 +13,6 @@ use oxc_span::GetSpan;
 use crate::utils::oxc::vue::ScriptItem;
 
 #[cfg(test)]
-use super::macros::macro_span;
-
-#[cfg(test)]
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PartialAstStrategy {
@@ -81,7 +78,7 @@ pub(super) fn assess_partial_ast(
     for item in &parse_result.items {
         match item {
             ScriptItem::Macro(m) => {
-                let span = macro_span(m);
+                let span = m.expression();
                 if overlaps_any(&error_ranges, span.start, span.end) {
                     damaged_macro_count += 1;
                 } else {

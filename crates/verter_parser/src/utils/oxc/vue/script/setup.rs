@@ -649,21 +649,24 @@ fn check_expression_for_async<'a>(
     }
 }
 
-/// Try to parse a macro from an expression
+/// Try to parse a macro from an expression, which may stand in parentheses and
+/// TypeScript wrappers, as Vue's `unwrapTSNode` reads it
 fn try_parse_macro_from_expression<'a>(
     expr: &'a Expression<'a>,
     ctx: &ScriptParseContext<'a>,
     declarator: Option<MacroDeclarator<'a>>,
 ) -> Option<ScriptMacro<'a>> {
-    match expr {
-        Expression::CallExpression(call) => parse_macro_call(call, ctx, declarator),
-        _ => None,
-    }
+    let Expression::CallExpression(call) = expr.get_inner_expression() else {
+        return None;
+    };
+    let expression = Span::new(expr.span().start, expr.span().end);
+    parse_macro_call(call, expression, ctx, declarator)
 }
 
 /// Parse a CallExpression into a ScriptMacro enum variant
-pub fn parse_macro_call<'a>(
+fn parse_macro_call<'a>(
     call: &'a CallExpression<'a>,
+    expression: Span,
     ctx: &ScriptParseContext<'a>,
     declarator: Option<MacroDeclarator<'a>>,
 ) -> Option<ScriptMacro<'a>> {
@@ -687,6 +690,7 @@ pub fn parse_macro_call<'a>(
             let (object_arg, array_arg) = extract_arg_spans(call, ctx);
             Some(ScriptMacro::DefineProps {
                 span,
+                expression,
                 declarator,
                 type_params,
                 object_arg,
@@ -697,6 +701,7 @@ pub fn parse_macro_call<'a>(
             let (object_arg, array_arg) = extract_arg_spans(call, ctx);
             Some(ScriptMacro::DefineEmits {
                 span,
+                expression,
                 declarator,
                 type_params,
                 object_arg,
@@ -707,6 +712,7 @@ pub fn parse_macro_call<'a>(
             let object_arg = extract_object_arg_from_call(call, 0, ctx);
             Some(ScriptMacro::DefineExpose {
                 span,
+                expression,
                 declarator,
                 type_params,
                 object_arg,
@@ -717,6 +723,7 @@ pub fn parse_macro_call<'a>(
             let has_inherit_attrs_false = detect_inherit_attrs_false(call);
             Some(ScriptMacro::DefineOptions {
                 span,
+                expression,
                 declarator,
                 object_arg,
                 has_inherit_attrs_false,
@@ -756,6 +763,7 @@ pub fn parse_macro_call<'a>(
 
             Some(ScriptMacro::DefineModel {
                 span,
+                expression,
                 declarator,
                 type_params,
                 name,
@@ -766,6 +774,7 @@ pub fn parse_macro_call<'a>(
         }
         VueMacroKind::DefineSlots => Some(ScriptMacro::DefineSlots {
             span,
+            expression,
             declarator,
             type_params,
         }),
@@ -775,7 +784,8 @@ pub fn parse_macro_call<'a>(
                 .arguments
                 .first()
                 .and_then(|arg| {
-                    if let Some(Expression::CallExpression(inner)) = arg.as_expression() {
+                    let arg = arg.as_expression().map(Expression::get_inner_expression);
+                    if let Some(Expression::CallExpression(inner)) = arg {
                         // Verify it's defineProps
                         if let Expression::Identifier(id) = &inner.callee {
                             if id.name.as_bytes() == b"defineProps" {
@@ -806,6 +816,7 @@ pub fn parse_macro_call<'a>(
 
             Some(ScriptMacro::WithDefaults {
                 span,
+                expression,
                 declarator,
                 define_props_span,
                 define_props_type_params,

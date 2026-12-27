@@ -159,7 +159,7 @@ fn classify_variable_declaration<'a>(
                 // Destructured props are props whatever the declaration's kind;
                 // `let props` is an ordinary variable that may change.
                 let reads_props = matches!(declarator.id, BindingPattern::ObjectPattern(_))
-                    && !matches!(init, Expression::CallExpression(call) if callee_identifier_name(&call.callee).as_deref() == Some("withDefaults"));
+                    && !matches!(unwrap_ts_node(init), Expression::CallExpression(call) if callee_identifier_name(&call.callee).as_deref() == Some("withDefaults"));
                 if is_const || reads_props {
                     extract_destructured_props(&declarator.id, entries);
                     // Also extract individual prop names so the template can use $props.propName
@@ -452,7 +452,7 @@ fn classify_call_expression<'a>(
 
 /// Check if an expression is a `defineProps()` or `withDefaults()` call.
 fn is_define_props_call<'a>(expr: &Expression<'a>) -> bool {
-    match expr {
+    match unwrap_ts_node(expr) {
         Expression::CallExpression(call) => {
             matches!(
                 callee_identifier_name(&call.callee).as_deref(),
@@ -513,7 +513,7 @@ fn classify_expression_statement<'a>(
     entries: &mut Vec<(Span, BindingType)>,
     ctx: &ScriptParseContext<'a>,
 ) {
-    if let Expression::CallExpression(call) = expr {
+    if let Expression::CallExpression(call) = unwrap_ts_node(expr) {
         let callee_name = callee_identifier_name(&call.callee);
         match callee_name.as_deref() {
             Some("defineProps") => {
@@ -521,8 +521,8 @@ fn classify_expression_statement<'a>(
             }
             Some("withDefaults") => {
                 if let Some(first_arg) = call.arguments.first() {
-                    if let Some(Expression::CallExpression(inner_call)) = first_arg.as_expression()
-                    {
+                    let first_arg = first_arg.as_expression().map(unwrap_ts_node);
+                    if let Some(Expression::CallExpression(inner_call)) = first_arg {
                         extract_props_from_define_props(inner_call, entries, ctx);
                     }
                 }
@@ -540,7 +540,7 @@ fn extract_individual_props_from_expr<'a>(
     entries: &mut Vec<(Span, BindingType)>,
     ctx: &ScriptParseContext<'a>,
 ) {
-    if let Expression::CallExpression(call) = expr {
+    if let Expression::CallExpression(call) = unwrap_ts_node(expr) {
         let callee_name = callee_identifier_name(&call.callee);
         match callee_name.as_deref() {
             Some("defineProps") => {
@@ -548,8 +548,8 @@ fn extract_individual_props_from_expr<'a>(
             }
             Some("withDefaults") => {
                 if let Some(first_arg) = call.arguments.first() {
-                    if let Some(Expression::CallExpression(inner_call)) = first_arg.as_expression()
-                    {
+                    let first_arg = first_arg.as_expression().map(unwrap_ts_node);
+                    if let Some(Expression::CallExpression(inner_call)) = first_arg {
                         extract_props_from_define_props(inner_call, entries, ctx);
                     }
                 }

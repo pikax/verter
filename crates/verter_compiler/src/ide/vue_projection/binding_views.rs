@@ -1510,7 +1510,7 @@ fn resolve_props_call<'a>(
     if factory_export(&call.callee, values, vue_imports) == Some("withDefaults") {
         // `withDefaults(defineProps<Props>(), ...)` binds props: return
         // the inner call so its type arguments stay visible.
-        first_argument(call).and_then(|first| match first {
+        first_argument(call).and_then(|first| match first.get_inner_expression() {
             Expression::CallExpression(inner)
                 if factory_export(&inner.callee, values, vue_imports) == Some("defineProps") =>
             {
@@ -2143,7 +2143,9 @@ fn classify_setup_body(
                 // Idiomatic `<script setup>` declares props without a
                 // script-side reference: a standalone
                 // `defineProps<...>();` still binds template rows.
-                if let Expression::CallExpression(call) = &statement.expression {
+                if let Expression::CallExpression(call) =
+                    statement.expression.get_inner_expression()
+                {
                     if let Some(props_call) = resolve_props_call(call, values, vue_imports) {
                         collect_standalone_props_call(projection, base, props_call);
                     }

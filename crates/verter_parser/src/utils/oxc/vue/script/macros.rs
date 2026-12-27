@@ -199,11 +199,16 @@ pub enum VueMacroKind {
 }
 
 /// Vue macro call with full span information
+///
+/// `span` is the call, and `expression` all of the expression around it: the
+/// parentheses and TypeScript wrappers as well, as in `(defineProps() as T)!`.
+/// Without any, the two are the same.
 #[derive(Debug)]
 pub enum ScriptMacro<'a> {
     /// defineProps<T>() or defineProps({ ... }) or defineProps([...])
     DefineProps {
         span: Span,
+        expression: Span,
         declarator: Option<MacroDeclarator<'a>>,
         type_params: Option<MacroTypeParams>,
         object_arg: Option<MacroObjectArg<'a>>,
@@ -213,6 +218,7 @@ pub enum ScriptMacro<'a> {
     /// defineEmits<T>() or defineEmits([...]) or defineEmits({ event: (payload) => true })
     DefineEmits {
         span: Span,
+        expression: Span,
         declarator: Option<MacroDeclarator<'a>>,
         type_params: Option<MacroTypeParams>,
         object_arg: Option<MacroObjectArg<'a>>,
@@ -222,6 +228,7 @@ pub enum ScriptMacro<'a> {
     /// defineExpose({ ... })
     DefineExpose {
         span: Span,
+        expression: Span,
         declarator: Option<MacroDeclarator<'a>>,
         type_params: Option<MacroTypeParams>,
         object_arg: Option<MacroObjectArg<'a>>,
@@ -230,6 +237,7 @@ pub enum ScriptMacro<'a> {
     /// defineOptions({ ... })
     DefineOptions {
         span: Span,
+        expression: Span,
         declarator: Option<MacroDeclarator<'a>>,
         object_arg: Option<MacroObjectArg<'a>>,
         /// Whether `inheritAttrs: false` is present in the options object.
@@ -239,6 +247,7 @@ pub enum ScriptMacro<'a> {
     /// defineModel<T>(name?, options?)
     DefineModel {
         span: Span,
+        expression: Span,
         declarator: Option<MacroDeclarator<'a>>,
         type_params: Option<MacroTypeParams>,
         /// OXC-decoded first string argument, if present.
@@ -255,6 +264,7 @@ pub enum ScriptMacro<'a> {
     /// defineSlots<T>()
     DefineSlots {
         span: Span,
+        expression: Span,
         declarator: Option<MacroDeclarator<'a>>,
         type_params: Option<MacroTypeParams>,
     },
@@ -262,6 +272,7 @@ pub enum ScriptMacro<'a> {
     /// withDefaults(defineProps<T>(), { ... })
     WithDefaults {
         span: Span,
+        expression: Span,
         declarator: Option<MacroDeclarator<'a>>,
         /// The inner defineProps call span (may be missing in invalid scripts)
         define_props_span: Option<Span>,
@@ -300,6 +311,20 @@ impl ScriptMacro<'_> {
             | Self::DefineModel { span, .. }
             | Self::DefineSlots { span, .. }
             | Self::WithDefaults { span, .. } => *span,
+        }
+    }
+
+    /// The span of this macro call with the parentheses and TypeScript wrappers
+    /// around it.
+    pub fn expression(&self) -> Span {
+        match self {
+            Self::DefineProps { expression, .. }
+            | Self::DefineEmits { expression, .. }
+            | Self::DefineExpose { expression, .. }
+            | Self::DefineOptions { expression, .. }
+            | Self::DefineModel { expression, .. }
+            | Self::DefineSlots { expression, .. }
+            | Self::WithDefaults { expression, .. } => *expression,
         }
     }
 }
@@ -422,7 +447,7 @@ fn find_call_type_param_in_expr<'a>(
     expr: &'a Expression<'a>,
     target: Span,
 ) -> Option<&'a TSType<'a>> {
-    match expr {
+    match expr.get_inner_expression() {
         Expression::CallExpression(call) => {
             // Check if this is our target call
             if call.span.start == target.start && call.span.end == target.end {
@@ -444,9 +469,6 @@ fn find_call_type_param_in_expr<'a>(
             }
             // Check callee if it's an expression
             find_call_type_param_in_expr(&call.callee, target)
-        }
-        Expression::ParenthesizedExpression(paren) => {
-            find_call_type_param_in_expr(&paren.expression, target)
         }
         Expression::SequenceExpression(seq) => {
             for expr in &seq.expressions {

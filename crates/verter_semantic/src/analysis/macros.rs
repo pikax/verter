@@ -702,7 +702,7 @@ pub fn lower_macro_type_argument_at_span(
         // `withDefaults(defineProps<T>(), …)` — the INNER macro call is a
         // distinct analyzer macro at the inner call's span.
         for argument in &call.arguments {
-            if let Some(Expression::CallExpression(inner)) = argument.as_expression() {
+            if let Some(inner) = argument.as_expression().and_then(wrapped_call) {
                 if let Some(lowered) = from_call(inner, source, macro_span) {
                     return Some(lowered);
                 }
@@ -715,10 +715,7 @@ pub fn lower_macro_type_argument_at_span(
         source: &str,
         macro_span: verter_span::Span,
     ) -> Option<verter_type_expr::TypeExpr> {
-        match expr {
-            Expression::CallExpression(call) => from_call(call, source, macro_span),
-            _ => None,
-        }
+        from_call(wrapped_call(expr)?, source, macro_span)
     }
 
     for stmt in &program.body {
@@ -1337,16 +1334,10 @@ impl MacroCallAddress {
                 .as_ref(),
             _ => None,
         };
-        let Some(Expression::CallExpression(call)) = top else {
-            return None;
-        };
-        let mut call: &'a CallExpression<'a> = call;
+        let mut call: &'a CallExpression<'a> = wrapped_call(top?)?;
         for &argument in &self.arguments {
             work.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            match call.arguments.get(argument as usize)?.as_expression()? {
-                Expression::CallExpression(inner) => call = inner,
-                _ => return None,
-            }
+            call = wrapped_call(call.arguments.get(argument as usize)?.as_expression()?)?;
         }
         Some(call)
     }
@@ -1382,7 +1373,7 @@ fn locate_macro_calls(
                 address.arguments.pop();
                 continue;
             };
-            if let Some(Expression::CallExpression(inner)) = argument.as_expression() {
+            if let Some(inner) = argument.as_expression().and_then(wrapped_call) {
                 address.arguments.push(ordinal as u32);
                 enter(inner, address);
                 open.push(inner.arguments.iter().enumerate());
@@ -1401,14 +1392,14 @@ fn locate_macro_calls(
         };
         match stmt {
             Statement::ExpressionStatement(expr_stmt) => {
-                if let Expression::CallExpression(call) = &expr_stmt.expression {
+                if let Some(call) = wrapped_call(&expr_stmt.expression) {
                     visit(call, &wanted, &mut address, &mut found, work);
                 }
             }
             Statement::VariableDeclaration(var_decl) => {
                 for (declarator, decl) in var_decl.declarations.iter().enumerate() {
                     work.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if let Some(Expression::CallExpression(call)) = &decl.init {
+                    if let Some(call) = decl.init.as_ref().and_then(wrapped_call) {
                         address.declarator = declarator as u32;
                         visit(call, &wanted, &mut address, &mut found, work);
                     }
@@ -1583,7 +1574,7 @@ fn find_macro_call_at_span<'a>(
             return Some(call);
         }
         for argument in &call.arguments {
-            if let Some(Expression::CallExpression(inner)) = argument.as_expression() {
+            if let Some(inner) = argument.as_expression().and_then(wrapped_call) {
                 if let Some(found) = from_call(inner, macro_span) {
                     return Some(found);
                 }
@@ -1595,10 +1586,7 @@ fn find_macro_call_at_span<'a>(
         expr: &'a Expression<'a>,
         macro_span: verter_span::Span,
     ) -> Option<&'a CallExpression<'a>> {
-        match expr {
-            Expression::CallExpression(call) => from_call(call, macro_span),
-            _ => None,
-        }
+        from_call(wrapped_call(expr)?, macro_span)
     }
     for stmt in &program.body {
         let found = match stmt {
@@ -2653,7 +2641,7 @@ fn collect_macro_call_from_expr<'a>(
     result: &mut Vec<(u32, &'a TSType<'a>)>,
 ) {
     let mut expr = expr;
-    while let Expression::CallExpression(call) = expr {
+    while let Some(call) = wrapped_call(expr) {
         let is_target =
             matches!(&call.callee, Expression::Identifier(id) if id.name == callee_name);
         if is_target {
@@ -3125,7 +3113,7 @@ fn try_extract_inner_macro(
     owner: TopLevelOwnerId,
     binding_index: Option<&crate::analysis::root_binding_index::RootBindingIndex>,
 ) {
-    if let Expression::CallExpression(call) = expr {
+    if let Some(call) = wrapped_call(expr) {
         if let Some(first_arg) = call.arguments.first() {
             if let Some(inner_expr) = first_arg.as_expression() {
                 if let Some(m) =
@@ -3158,6 +3146,16 @@ fn local_type_ref_shape(
     )
 }
 
+/// The call `expr` is, seen through the parentheses and the type wrappers
+/// around it. The parser recognizes a macro the same way, and the two number
+/// the macros of a script together.
+fn wrapped_call<'b, 'a>(expr: &'b Expression<'a>) -> Option<&'b CallExpression<'a>> {
+    match expr.get_inner_expression() {
+        Expression::CallExpression(call) => Some(call),
+        _ => None,
+    }
+}
+
 /// Try to extract a macro call from an expression.
 fn try_extract_macro(
     expr: &Expression<'_>,
@@ -3167,7 +3165,7 @@ fn try_extract_macro(
     owner: TopLevelOwnerId,
     binding_index: Option<&crate::analysis::root_binding_index::RootBindingIndex>,
 ) -> Option<AnalyzedMacro> {
-    match expr {
+    match expr.get_inner_expression() {
         Expression::CallExpression(call) => {
             let callee_name = match &call.callee {
                 Expression::Identifier(id) => Some(id.name.as_str()),

@@ -358,6 +358,24 @@ fn stp15_standalone_define_props_binds_template_rows() {
 }
 
 #[test]
+fn a_macro_in_parentheses_or_a_type_cast_binds_the_same_rows() {
+    for content in [
+        "(defineProps<{ title: string }>());\n",
+        "defineProps<{ title: string }>()!;\n",
+        "const { title } = withDefaults((defineProps<{ title: string }>()), {});\n",
+    ] {
+        let projection = project_setup(content);
+        let read = projection.read.lookup("title").expect(content);
+        assert_eq!(read.kind, BindingKind::Readonly, "{content}");
+        assert_eq!(
+            projection.write.write_target("title"),
+            Err(WriteRejection::ReadonlyProp),
+            "{content}"
+        );
+    }
+}
+
+#[test]
 fn stp15_with_defaults_keeps_inner_type_arguments() {
     let content = r#"const { title, extra } = withDefaults(defineProps<{ title: string }>(), {});
 "#;

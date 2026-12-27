@@ -152,6 +152,39 @@ const trim = modifiers.trim
     }
 }
 
+/// A macro inside parentheses or a type assertion is bound as a plain one is,
+/// and the wrapper stays around the call.
+#[test]
+fn a_wrapped_macro_is_bound_like_a_plain_one() {
+    let result = |call: &str| {
+        let source = format!("<script setup lang=\"ts\">\n{call}\nconst last = 1\n</script>");
+        generated_identifier_facts(&source, "___VERTER___props")
+    };
+    for (call, bound) in [
+        (
+            "const { title } = defineProps(['title']) as { title: string }",
+            "const ___VERTER___props = defineProps(['title']) as { title: string }, { title } = ___VERTER___props",
+        ),
+        (
+            "const { title } = (withDefaults((defineProps<Props>()), {}))!",
+            "const ___VERTER___props = (withDefaults((defineProps<___VERTER___defineProps_Type>()), {}))!, { title } = ___VERTER___props",
+        ),
+        (
+            ";(defineProps(['title']) as object)",
+            ";const ___VERTER___props=(defineProps(['title']) as object)",
+        ),
+        (
+            ";(withDefaults(defineProps<Props>(), {}))",
+            ";const ___VERTER___props=(withDefaults(defineProps<___VERTER___defineProps_Type>(), {}))",
+        ),
+    ] {
+        let facts = result(call);
+        assert!(facts.carrier.contains(bound), "{call}:\n{}", facts.carrier);
+        assert_eq!(facts.bindings, 1, "{call}:\n{}", facts.carrier);
+        assert!(facts.references > 0, "{call}:\n{}", facts.carrier);
+    }
+}
+
 // ── Bare useAttrs() cast tests ─────────────────────────────
 
 #[test]
