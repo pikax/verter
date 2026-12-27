@@ -177,12 +177,27 @@ describe("a component package whose entry is below the root of its sources", () 
   });
 
   /** Without the type check of the fixture: the declarations do not depend on it. */
-  function declare(declarations: string): void {
+  function declare(declarations: string, entry = "src/ui/index.ts"): void {
     const written = read(componentPackage, "vite.config.ts")
-      .replace("src/index.ts", "src/ui/index.ts")
+      .replace("src/index.ts", entry)
       .replace(/declarations: .*, typeCheck: true/, `declarations: ${declarations}`);
     expect(written).toContain(`verter({ declarations: ${declarations} })`);
     writeFileSync(join(nested, "vite.config.ts"), written);
+  }
+
+  /** The declaration files a use of `entry` reads from the package, and what is wrong with them. */
+  function declaredFrom(entry: string): { files: string[]; problems: string[] } {
+    const dist = join(nested, "dist");
+    const program = ts.createProgram([join(dist, entry)], { ...hostOptions(), types: [] });
+    const declarations = program
+      .getSourceFiles()
+      .filter(({ fileName }) => resolve(fileName).startsWith(dist));
+    return {
+      files: declarations.map(({ fileName }) => relative(dist, fileName)).sort(),
+      problems: declarations
+        .flatMap((file) => program.getSemanticDiagnostics(file))
+        .map(({ messageText }) => ts.flattenDiagnosticMessageText(messageText, "\n")),
+    };
   }
 
   it("is not built where the tsconfig leaves open what tsc writes", async () => {
@@ -197,23 +212,49 @@ describe("a component package whose entry is below the root of its sources", () 
     // pnpm would install the copy first, and its workspace is out of reach there.
     await succeeds(nested, "node --run build");
 
-    const dist = join(nested, "dist");
-    const program = ts.createProgram([join(dist, "ui/index.d.ts")], {
-      ...hostOptions(),
-      types: [],
+    const names = ["ChoiceList.d.vue.ts", "NumberField.d.vue.ts", "index.d.ts", "types.d.ts"];
+    expect(declaredFrom("ui/index.d.ts")).toEqual({
+      files: names.map((name) => join("ui", name)),
+      problems: [],
     });
-    const declarations = program
-      .getSourceFiles()
-      .filter(({ fileName }) => resolve(fileName).startsWith(dist));
-    expect(declarations.map(({ fileName }) => relative(dist, fileName)).sort()).toEqual(
-      ["ChoiceList.d.vue.ts", "NumberField.d.vue.ts", "index.d.ts", "types.d.ts"].map((name) =>
-        join("ui", name),
-      ),
+  }, 60_000);
+
+  /** Builds an entry whose only component is beside the project. */
+  async function buildShared(tsconfig: string) {
+    cpSync(join(componentPackage, "src/NumberField.vue"), join(directory, "shared/Field.vue"));
+    cpSync(join(componentPackage, "src/types.ts"), join(directory, "shared/types.ts"));
+    writeFileSync(
+      join(nested, "src/shared.ts"),
+      'export { default as Field } from "../../shared/Field.vue";\n',
     );
-    const problems = declarations.flatMap((file) => program.getSemanticDiagnostics(file));
-    expect(
-      problems.map(({ messageText }) => ts.flattenDiagnosticMessageText(messageText, "\n")),
-    ).toEqual([]);
+    rmSync(join(nested, "dist"), { recursive: true, force: true });
+    declare(`{ tsconfig: "${tsconfig}" }`, "src/shared.ts");
+    return run(nested, "node node_modules/vite/bin/vite.js build");
+  }
+
+  it("declares a component beside the project where the rootDir holds it", async () => {
+    const compilerOptions = { rootDir: "..", rootDirs: ["..", "dist"] };
+    writeFileSync(
+      join(nested, "tsconfig.shared.json"),
+      JSON.stringify({
+        extends: "./tsconfig.build.json",
+        compilerOptions,
+        include: ["src/shared.ts"],
+      }),
+    );
+    const { status, output } = await buildShared("tsconfig.shared.json");
+    expect(status, output).toBe(0);
+    await succeeds(nested, "node node_modules/typescript/bin/tsc -p tsconfig.shared.json");
+
+    const { files, problems } = declaredFrom("component-package/src/shared.d.ts");
+    expect(files).toContain(join("shared", "Field.d.vue.ts"));
+    expect(problems).toEqual([]);
+  }, 60_000);
+
+  it("is not built with a component outside the rootDir", async () => {
+    const { status, output } = await buildShared("tsconfig.build.json");
+    expect(status, output).not.toBe(0);
+    expect(output).toMatch(/shared\/Field\.vue.*outside "rootDir"/);
   }, 60_000);
 });
 

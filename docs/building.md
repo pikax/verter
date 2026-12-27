@@ -186,7 +186,7 @@ column. These are the known ones:
 | Less or Stylus as a CSS module, outside Vite                   | Error at the block                                                                                 |
 | `v-bind()` in scoped Less or Stylus, outside Vite              | Error naming the component                                                                         |
 | Declaration files for Svelte components                        | None are written                                                                                   |
-| Declaration files for components outside the project root      | Not written; the build warns and names the component                                               |
+| Declaration files for components outside `rootDir`             | Error naming the component                                                                         |
 | Updating a mounted component in development                    | Not offered; the page reloads                                                                      |
 
 Every other `template` option of `@vitejs/plugin-vue` is accepted and has no

@@ -257,7 +257,7 @@ Verter({ declarations: { tsconfig: "tsconfig.build.json" } });
 
 The files are laid out from the `rootDir` of `tsconfig.json`, or of the tsconfig you name: the one `tsc` writes your other declarations with. The build fails when that states no `rootDir`: its files would import others from the wrong place. Only a project without a `tsconfig.json` and without `.ts` files needs none; its files start at the deepest directory that holds the entries and the components.
 
-A component outside the build's root directory gets a warning and no file. See [Building with Verter](/building#a-component-package).
+That `rootDir` has to hold every component of the build, also one beside the project root. The build fails for a component outside it, as `tsc` does for a `.ts` file. See [Building with Verter](/building#a-component-package).
 
 ### `typeCheck`
 

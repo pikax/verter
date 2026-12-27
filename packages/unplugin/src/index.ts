@@ -1,6 +1,7 @@
 import type { UnpluginFactory } from "unplugin";
 import { createUnplugin } from "unplugin";
 import { existsSync, statSync } from "node:fs";
+import { isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ResolvedConfig, UserConfig } from "vite";
 import type { VerterPluginOptions, VerterFrameworkLanguage } from "./core/types";
@@ -194,16 +195,15 @@ function createFrameworkFactory(
       const { active, pipeline } = ensureSession();
       const graph = graphOf(active, this);
       const ctx = demandContext(active, this);
-      const root = canonicalizeId(active.binding.root);
-      const owned = (file: string): boolean => file.startsWith(`${root}/`);
+      // Neither a package's file, which brings its declaration, nor a virtual module.
+      const authored = (file: string): boolean =>
+        isAbsolute(file) && !file.includes("/node_modules/");
 
       const declarations = new Map<HostCanonicalId, string>();
       const pending: Array<{ carrier: HostCanonicalId; rawPath: string }> = [];
       const declaredByTsc = new Set<string>();
       const noteSource = (file: string): void => {
-        if (isDeclaredByTsc(file) && owned(file) && !file.includes("/node_modules/")) {
-          declaredByTsc.add(file);
-        }
+        if (isDeclaredByTsc(file) && authored(file)) declaredByTsc.add(file);
       };
       for (const id of this.getModuleIds()) {
         noteSource(canonicalizeId(id));
@@ -213,14 +213,8 @@ function createFrameworkFactory(
         pending.push({ carrier: canonicalId as HostCanonicalId, rawPath });
       }
       for (const { carrier, rawPath } of pending) {
-        if (declarations.has(carrier) || carrier.includes("/node_modules/")) continue;
+        if (declarations.has(carrier) || !authored(carrier)) continue;
         if (active.frameworkFor(rawPath) !== "vue") continue;
-        if (!owned(carrier)) {
-          ctx.warn?.({
-            message: `[verter] no declaration file for ${rawPath}: it is outside ${root}`,
-          });
-          continue;
-        }
         const record = await pipeline.demand({ carrier, rawPath, graph }, { kind: "disk" }, ctx);
         declarations.set(carrier, componentDeclaration(active.host(), rawPath));
         // A component only imported for a type is in no bundle, and the
@@ -236,7 +230,7 @@ function createFrameworkFactory(
       const entries = Object.values(bundle)
         .filter((chunk) => chunk.isEntry && chunk.facadeModuleId)
         .map((chunk) => canonicalizeId(chunk.facadeModuleId as string))
-        .filter(owned);
+        .filter(authored);
       const base = canonicalizeId(
         await declarationRoot(
           active.binding.root,
@@ -246,7 +240,9 @@ function createFrameworkFactory(
       );
       for (const [carrier, source] of declarations) {
         if (!carrier.startsWith(`${base}/`)) {
-          const message = `cannot write a declaration file: it is outside "rootDir", ${base}`;
+          const message =
+            `cannot write a declaration file: it is outside "rootDir", ${base}. ` +
+            "State one that holds it, as tsc needs too";
           throw locatedError([{ file: carrier, message }]);
         }
         const fileName = declarationName(carrier.slice(base.length + 1));
