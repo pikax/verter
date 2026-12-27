@@ -192,7 +192,8 @@ pub use membership::{
     SupportedExtensions,
 };
 pub use memory::{
-    MemoryOptions, MemorySnapshot, MemoryWorkspace, SnapshotChanges, SnapshotMemberChange,
+    FollowedLinks, MemoryOptions, MemorySnapshot, MemoryWorkspace, SnapshotChanges,
+    SnapshotMemberChange,
 };
 pub use overlay::OverlayStore;
 pub use overlay_residency::OverlayAuthority;

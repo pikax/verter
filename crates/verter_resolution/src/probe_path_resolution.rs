@@ -148,6 +148,12 @@ pub(crate) fn build_probe_candidate_list(
     let dotted_import_stem =
         apply_source_sibling && !extensions.iter().any(|extension| base.ends_with(extension));
     let scans_extensions = !has_extension || dotted_import_stem;
+    // TypeScript names the declarations of `./own.css` `own.d.css.ts` and
+    // takes them before the file itself.
+    let declared_beside = (prefers_declarations && dotted_import_stem)
+        .then(|| base.rsplit_once('.'))
+        .flatten()
+        .filter(|(stem, extension)| !stem.is_empty() && !extension.contains('/'));
     const NONE: &[&str] = &[];
     // A declaration-preferring request scans in TypeScript's two passes:
     // every TypeScript and declaration file, the name's and then its
@@ -173,6 +179,11 @@ pub(crate) fn build_probe_candidate_list(
             companion_exts
                 .iter()
                 .map(|ext| spell([companion_stem, ext, ""])),
+        )
+        .chain(
+            declared_beside
+                .into_iter()
+                .map(|(stem, extension)| spell([stem, ".d.", &format!("{extension}.ts")])),
         )
         .chain(
             has_extension

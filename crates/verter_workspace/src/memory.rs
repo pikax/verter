@@ -198,6 +198,29 @@ pub struct MemoryOptions {
     pub default_resolve_extensions: Option<Vec<String>>,
 }
 
+/// Which symbolic links an import is followed through to where the file is
+/// stored.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FollowedLinks {
+    /// Every one of them.
+    #[default]
+    Every,
+    /// Those that lead to an installed package, as TypeScript does it.
+    Installed,
+    /// None of them, as TypeScript does it with `preserveSymlinks`.
+    None,
+}
+
+impl FollowedLinks {
+    fn includes(self, path: &str) -> bool {
+        match self {
+            Self::Every => true,
+            Self::Installed => path.split('/').any(|name| name == "node_modules"),
+            Self::None => false,
+        }
+    }
+}
+
 /// Memory-only workspace: it never touches the disk. Its files are the
 /// injected ones and, when built with [`MemoryWorkspace::with_supplied_files`],
 /// the ones that source answers for.
@@ -207,6 +230,7 @@ pub struct MemoryWorkspace {
     /// Files answered on demand by the owner of the workspace, below the
     /// overlay and the injected snapshot.
     supplied: Option<Arc<SuppliedFiles>>,
+    followed_links: FollowedLinks,
     /// Registered VFS audit sinks (optional capture).
     pub(crate) sinks: crate::audit_sink::VfsAuditSinks,
 }
@@ -254,6 +278,7 @@ impl MemoryWorkspace {
         Self {
             engine,
             supplied: None,
+            followed_links: FollowedLinks::default(),
             sinks: crate::audit_sink::VfsAuditSinks::default(),
         }
     }
@@ -269,6 +294,16 @@ impl MemoryWorkspace {
     #[must_use]
     pub fn with_supplied_files(mut self, files: Arc<SuppliedFiles>) -> Self {
         self.supplied = Some(files);
+        self
+    }
+
+    /// Name what an import leads to by where it is stored only behind `links`.
+    /// [`WorkspaceRead::realpath`] answers for every link all the same.
+    ///
+    /// [`WorkspaceRead::realpath`]: crate::traits::WorkspaceRead::realpath
+    #[must_use]
+    pub fn with_followed_links(mut self, links: FollowedLinks) -> Self {
+        self.followed_links = links;
         self
     }
 
@@ -483,10 +518,12 @@ impl crate::traits::WorkspaceRead for MemoryWorkspace {
                 ))
             },
             |path| {
-                Ok((
-                    crate::traits::WorkspaceRead::realpath(self, path),
-                    Vec::new(),
-                ))
+                let stored = if self.followed_links.includes(path) {
+                    crate::traits::WorkspaceRead::realpath(self, path)
+                } else {
+                    crate::traits::WorkspaceRead::file_exists(self, path).then(|| path.to_owned())
+                };
+                Ok((stored, Vec::new()))
             },
             |manifest_path, _key| {
                 let open = self.engine.overlay.read().get(manifest_path);

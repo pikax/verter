@@ -232,7 +232,8 @@ fn a_component_that_cannot_be_read_whole_says_so() {
     assert!(matches!(refused, Err(AnalyzeError::UnsupportedFile { .. })));
 }
 
-/// A project whose packages are links into a store, as pnpm installs them.
+/// A project whose packages are links into a store, as pnpm installs them, and
+/// that has a link to a directory of its own.
 struct Store(Files);
 
 impl Store {
@@ -251,6 +252,7 @@ impl Store {
             ("/store/sizes@1/node_modules/sizes/index.d.ts", "import { Unit } from 'units'\nexport type Size = [number, Unit]\n"),
             ("/store/sizes@1/node_modules/units/package.json", r#"{ "name": "units", "types": "./index.d.ts" }"#),
             ("/store/sizes@1/node_modules/units/index.d.ts", "export type Unit = 'px' | 'em'\n"),
+            ("/shared/x.ts", "import 'sizes'\n"),
         ]))
     }
 }
@@ -262,8 +264,15 @@ impl FileAccess for Store {
     }
 
     fn real_path(&self, path: &str) -> Option<String> {
-        let rest = path.strip_prefix("/app/node_modules/sizes/")?;
-        Some(format!("/store/sizes@1/node_modules/sizes/{rest}"))
+        [
+            (
+                "/app/node_modules/sizes/",
+                "/store/sizes@1/node_modules/sizes/",
+            ),
+            ("/app/linked/", "/shared/"),
+        ]
+        .iter()
+        .find_map(|(link, stored)| Some(format!("{stored}{}", path.strip_prefix(link)?)))
     }
 }
 
@@ -337,12 +346,13 @@ fn a_project_holds_every_file_its_imports_reach_under_the_name_they_find() {
     assert_eq!(project, again);
 }
 
-/// A linked package has its own dependencies beside its stored copy, also when
-/// `paths` name the file in it with its extension. Only where the project keeps
-/// the names of links does such a file keep the name `paths` give it.
+/// A linked package has its own dependencies beside its stored copy, whether an
+/// import, a type reference or `paths` lead to it. Only where the project keeps
+/// the names of links does a file in it keep the name it was found by. A link
+/// outside the installed packages always keeps its name.
 #[test]
-fn a_file_that_paths_name_in_a_linked_package_is_taken_from_where_it_is_stored() {
-    let main = ComponentInput::new("/app/main.ts", "import 'sizes'\n");
+fn a_linked_package_is_taken_from_where_it_is_stored() {
+    let (import, refer) = ("import 'sizes'\n", "/// <reference types=\"sizes\" />\n");
     let stored = "
         /app/main.ts sizes -> /store/sizes@1/node_modules/sizes/index.d.ts (package)
         /store/sizes@1/node_modules/sizes/index.d.ts units -> /store/sizes@1/node_modules/units/index.d.ts (package)
@@ -351,24 +361,50 @@ fn a_file_that_paths_name_in_a_linked_package_is_taken_from_where_it_is_stored()
         /app/main.ts sizes -> /app/node_modules/sizes/index.d.ts (package)
         /app/node_modules/sizes/index.d.ts units -> -
         ";
+    let beside = "
+        /app/linked/x.ts sizes -> /store/sizes@1/node_modules/sizes/index.d.ts (package)
+        /app/main.ts ./linked/x -> /app/linked/x.ts
+        /store/sizes@1/node_modules/sizes/index.d.ts units -> /store/sizes@1/node_modules/units/index.d.ts (package)
+        ";
     let on = r#""preserveSymlinks": true, "#;
     let off = r#""preserveSymlinks": false, "#;
-    for (target, inherited, own, expected) in [
-        ("index", "", "", stored),
-        ("index.d.ts", "", "", stored),
-        ("index.d.ts", "", off, stored),
-        ("index.d.ts", "", on, linked),
-        ("index.d.ts", on, "", linked),
-        ("index.d.ts", on, off, stored),
+    // An input keeps the name it was given by, whatever leads to it.
+    let inputs = [
+        ComponentInput::new("/app/main.ts", "import './linked/x'\n"),
+        ComponentInput::new("/app/linked/x.ts", ""),
+    ];
+    let project = virtual_project(&inputs, Store::new()).expect("a project");
+    assert_lines(
+        &imports(&project),
+        "
+        /app/main.ts ./linked/x -> /app/linked/x.ts
+        ",
+    );
+    for (text, target, inherited, own, expected) in [
+        (import, "index", "", "", stored),
+        (import, "index.d.ts", "", "", stored),
+        (import, "index.d.ts", "", off, stored),
+        (import, "index.d.ts", "", on, linked),
+        (import, "index.d.ts", on, "", linked),
+        (import, "index.d.ts", on, off, stored),
+        (refer, "", "", "", stored),
+        (import, "index", "", on, linked),
+        (import, "", "", on, linked),
+        (refer, "", "", on, linked),
+        ("import './linked/x'\n", "", "", "", beside),
     ] {
-        let paths = format!(r#"{{ "sizes": ["./node_modules/sizes/{target}"] }}"#);
+        let paths = match target {
+            "" => "{}".to_owned(),
+            target => format!(r#"{{ "sizes": ["./node_modules/sizes/{target}"] }}"#),
+        };
         let config = format!(
             r#"{{ "extends": "./base.json", "compilerOptions": {{ {own}"paths": {paths} }} }}"#
         );
         let base = format!(r#"{{ "compilerOptions": {{ {inherited}"strict": true }} }}"#);
+        let main = ComponentInput::new("/app/main.ts", text);
         let project =
             virtual_project(&[main], Store::configured(&config, &base)).expect("a project");
-        println!("{target}, inherited: {inherited}, own: {own}");
+        println!("{text}{target}, inherited: {inherited}, own: {own}");
         assert_lines(&imports(&project), expected);
     }
 }
@@ -393,9 +429,11 @@ fn a_project_starts_from_its_inputs_and_the_declarations_configured_for_them() {
         ),
         (
             "/app/globals.d.ts",
-            "/// <reference path=\"./more.d.ts\" />\ndeclare const a: 1\n",
+            "/// <reference path=\"./more.d.ts\" />\n/// <reference path=\"./extra\" />\ndeclare const a: 1\n",
         ),
         ("/app/more.d.ts", "declare const b: 1\n"),
+        // Referred to without its extension.
+        ("/app/extra.d.ts", "declare const h: 1\n"),
         ("/app/base.d.ts", "declare const c: 1\n"),
         ("/app/env.d.ts", "declare const d: 1\n"),
         ("/app/left.d.ts", "declare const e: 1\n"),
@@ -408,14 +446,16 @@ fn a_project_starts_from_its_inputs_and_the_declarations_configured_for_them() {
     ]);
     let use_ts = ComponentInput::new("/app/src/use.ts", "export {}\n");
     let app = ComponentInput::new("/app/src/App.vue", "<template>{{ a }}</template>");
-    let project = virtual_project(&[use_ts, app], files).expect("a project");
+    // The configuration names it too, and it is still one root.
+    let env = ComponentInput::new("/app/env.d.ts", "declare const d: 1\n");
+    let project = virtual_project(&[use_ts, app, env], files).expect("a project");
     assert_eq!(
         project.roots,
         [
             "/app/src/use.ts",
             "/app/src/App.vue.ts",
-            "/app/globals.d.ts",
             "/app/env.d.ts",
+            "/app/globals.d.ts",
             "/app/node_modules/@types/ambient/index.d.ts",
         ]
     );
@@ -424,6 +464,7 @@ fn a_project_starts_from_its_inputs_and_the_declarations_configured_for_them() {
         held,
         [
             "/app/env.d.ts",
+            "/app/extra.d.ts",
             "/app/globals.d.ts",
             "/app/more.d.ts",
             "/app/node_modules/@types/ambient/index.d.ts",
@@ -494,11 +535,21 @@ fn type_references_are_found_in_the_configured_type_roots() {
 
 /// TypeScript looks everywhere for declarations before it takes code, so those
 /// another package has for this one count, and code is never part of a program.
+/// Neither is a file of another kind, one that is only augmented, or what is
+/// installed for a name that has a scheme.
 #[test]
 fn an_import_of_a_package_leads_to_its_declarations_before_its_code() {
     let main = r#"{ "main": "main.js" }"#;
     let files = Files::new([
         ("/w/app/own.js", "export {}\n"),
+        (
+            "/w/app/package.json",
+            r##"{ "imports": { "#own": "./own.js" } }"##,
+        ),
+        ("/w/app/data.json", "{}"),
+        ("/w/app/style.css", ""),
+        ("/w/app/extra.ts", "export {}\n"),
+        ("/w/app/node_modules/@types/node/fs.d.ts", "export {}\n"),
         ("/w/app/node_modules/declared/package.json", main),
         ("/w/app/node_modules/declared/main.js", "export {}\n"),
         (
@@ -519,7 +570,7 @@ fn an_import_of_a_package_leads_to_its_declarations_before_its_code() {
         ("/w/app/node_modules/code/package.json", main),
         ("/w/app/node_modules/code/main.js", "export {}\n"),
     ]);
-    let text = "import 'declared'\nimport 'declared/sub'\nimport '@scope/name'\nimport 'above'\nimport 'code'\nimport './own.js'\n";
+    let text = "import 'declared'\nimport 'declared/sub'\nimport '@scope/name'\nimport 'above'\nimport 'code'\nimport './own.js'\nimport 'code'\nimport './data.json'\nimport './style.css'\nimport 'node:fs'\nimport '#own'\ndeclare module './extra' {}\n";
     let main = ComponentInput::new("/w/app/main.ts", text).with_root("/w");
     let project = virtual_project(&[main], files).expect("a project");
     assert_lines(
@@ -531,12 +582,18 @@ fn an_import_of_a_package_leads_to_its_declarations_before_its_code() {
         /w/app/main.ts above -> /w/node_modules/above/index.d.ts (package)
         /w/app/main.ts code -> /w/app/node_modules/code/main.js (package)
         /w/app/main.ts ./own.js -> /w/app/own.js
+        /w/app/main.ts ./data.json -> /w/app/data.json
+        /w/app/main.ts ./style.css -> -
+        /w/app/main.ts node:fs -> -
+        /w/app/main.ts #own -> /w/app/own.js
+        /w/app/main.ts ./extra -> /w/app/extra.ts
         ",
     );
     let held: Vec<_> = project.files.iter().map(|file| &*file.path).collect();
     assert_eq!(
         held,
         [
+            "/w/app/data.json",
             "/w/app/main.ts",
             "/w/app/node_modules/@types/declared/index.d.ts",
             "/w/app/node_modules/@types/declared/sub.d.ts",
@@ -665,8 +722,9 @@ fn a_file_is_looked_up_with_the_widest_root_of_the_inputs_that_lead_to_it() {
             r#"{ "files": ["A.vue", "B.vue", "ambient.d.ts"] }"#,
         ),
         ("/w/app/ambient.d.ts", "/// <reference types=\"dep\" />\n"),
+        // These two import each other.
         ("/w/app/near.ts", "import './next'\n"),
-        ("/w/app/next.ts", "import 'dep'\nexport {}\n"),
+        ("/w/app/next.ts", "import 'dep'\nimport './near'\n"),
         ("/w/node_modules/dep/index.d.ts", "export {}\n"),
     ]);
     // No root of these inputs holds what the other one has.
@@ -714,6 +772,32 @@ fn a_file_is_looked_up_with_the_widest_root_of_the_inputs_that_lead_to_it() {
         ),
         ("/w/node_modules/dep/index.d.ts", "export {}\n"),
     ]);
+    // The configuration lies outside the root.
+    let configured_outside = Files::new([
+        (
+            "/w/app/tsconfig.json",
+            r#"{ "files": [], "references": [{ "path": "../ref" }] }"#,
+        ),
+        (
+            "/w/ref/tsconfig.json",
+            r#"{ "include": ["../app"], "compilerOptions": { "composite": true, "types": ["dep"] } }"#,
+        ),
+        ("/w/node_modules/dep/index.d.ts", "export {}\n"),
+    ]);
+    // The wider of the two roots around the first file leads there only while the
+    // second has no bound, and that has none only while the narrower one does.
+    let nested = Files::new([
+        ("/w/a/in/file.d.ts", "import 'dep'\nexport {}\n"),
+        ("/w/b/file.d.ts", "import 'dep'\nexport {}\n"),
+        (
+            "/w/a/node_modules/dep/index.d.ts",
+            "/// <reference path=\"../../../b/file.d.ts\" />\nexport {}\n",
+        ),
+        (
+            "/w/node_modules/dep/index.d.ts",
+            "/// <reference path=\"../../a/in/file.d.ts\" />\nexport {}\n",
+        ),
+    ]);
     let vue = |import: &str| {
         format!("<script setup lang=\"ts\">\n{import}\n</script>\n<template><p/></template>")
     };
@@ -731,7 +815,7 @@ fn a_file_is_looked_up_with_the_widest_root_of_the_inputs_that_lead_to_it() {
     type Found<'a> = &'a [(&'a str, bool)];
     type Case<'a> = (&'a Files, Inputs<'a>, Found<'a>);
     // The program's inputs with their roots, and who finds the package.
-    let cases: [Case<'_>; 14] = [
+    let cases: [Case<'_>; 16] = [
         (
             &configured,
             &[(a, &near, wide)],
@@ -856,6 +940,22 @@ fn a_file_is_looked_up_with_the_widest_root_of_the_inputs_that_lead_to_it() {
                 ("/w/d/file.d.ts", false),
             ],
         ),
+        // What a configuration outside the root names is looked up without one.
+        (
+            &configured_outside,
+            &[(a, &dep, narrow)],
+            &[("/w/app/A.vue.ts", false), ("/w/ref/tsconfig.json", true)],
+        ),
+        // The file in the circle moves between two roots that are around it.
+        (
+            &nested,
+            &[
+                (in_a, &to_b, "/w/a"),
+                ("/w/a/in/N.vue", &own, "/w/a/in"),
+                (in_b, &vue("import '../a/in/file'"), "/w/b"),
+            ],
+            &[("/w/a/in/file.d.ts", true), ("/w/b/file.d.ts", false)],
+        ),
     ];
     for (at, (files, inputs, expected)) in cases.into_iter().enumerate() {
         let mut inputs: Vec<_> = inputs
@@ -964,6 +1064,21 @@ fn packages_are_looked_up_in_the_root_of_the_file_system() {
         /app/tsconfig.json ambient -> -
         ",
     );
+    // A drive has a root of its own, and what has no drive is not on it.
+    let files = Files::new([
+        ("c:/node_modules/here/index.d.ts", "export {}\n"),
+        ("/node_modules/elsewhere/index.d.ts", "export {}\n"),
+    ]);
+    let text = "/// <reference types=\"here\" />\n/// <reference types=\"elsewhere\" />\n";
+    let main = ComponentInput::new("c:/app/main.ts", text);
+    let project = virtual_project(&[main], files).expect("a project");
+    assert_lines(
+        &imports(&project),
+        "
+        c:/app/main.ts here -> c:/node_modules/here/index.d.ts (package)
+        c:/app/main.ts elsewhere -> -
+        ",
+    );
 }
 
 /// The globals of one configuration are not those of another, so files that
@@ -1030,6 +1145,9 @@ fn files_of_different_configurations_make_a_project_each() {
             (None, vec!["/w/c/Loose.vue.ts"], vec!["/w/shared.ts"]),
         ]
     );
+    let asked = &projects[0].requested_files;
+    assert!(asked.iter().any(|file| file.path == "/w/b/env.d.ts"));
+    assert!(projects.iter().all(|it| it.requested_files == *asked));
     // One project of these is what its own inputs alone give, but for the
     // paths the others asked for.
     let mut alone = virtual_project(&inputs[1..2], files).expect("a project");
@@ -1038,6 +1156,7 @@ fn files_of_different_configurations_make_a_project_each() {
         .clone_from(&projects[1].requested_files);
     assert_eq!(alone, projects[1]);
     assert_eq!(virtual_projects(&[], NoFiles), Ok(Vec::new()));
+    assert_eq!(virtual_project(&[], NoFiles), Ok(VirtualProject::default()));
 }
 
 #[test]
@@ -1055,6 +1174,9 @@ fn inputs_that_make_no_project_are_refused() {
     }
     let refused = virtual_project(&[row("src/row.css")], NoFiles);
     assert!(matches!(refused, Err(AnalyzeError::UnsupportedFile { .. })));
+    let unreadable = ComponentInput::new("src/Row.vue", b"<p>\xff");
+    let refused = virtual_project(&[unreadable], NoFiles);
+    assert_eq!(refused, Err(AnalyzeError::NotUtf8 { offset: 3 }));
 }
 
 #[test]
@@ -1211,12 +1333,20 @@ fn every_copy_of_a_declaration_stands_for_the_same() {
 }
 
 /// A surface no macro declares is the component's own, and a JavaScript
-/// document says the same as a TypeScript one.
+/// document says the same as a TypeScript one. The rows after these are the
+/// forms of a declaration that take a source of their own.
 #[test]
 fn what_no_macro_declares_stands_for_the_component() {
     let options = "<script>\nexport default { props: { msg: String } }\n</script>\n<template><p>{{ msg }}</p></template>\n";
     let setup = "<script setup>\nconst { size } = defineProps({ size: Number })\n</script>\n<template><p>{{ size }}</p></template>\n";
     let instance = "import(\"vue\").ComponentPublicInstance, ";
+    let script_only =
+        "<script lang=\"ts\">\nexport default { props: { msg: String } }\n</script>\n";
+    let namespace = "<script lang=\"ts\">\nexport * as default from './parts'\n</script>\n<template><p>x</p></template>\n";
+    let overloads = "<script lang=\"ts\">\nexport default function (a: string): void\nexport default function (a: unknown) {}\n</script>\n<template><p>x</p></template>\n";
+    let shorthand = "<script setup lang=\"ts\">\nconst size = 1\n</script>\n<template><p :title=\"String({ size })\" /></template>\n";
+    let generic = "<script setup lang=\"ts\" generic=\"Item\">\nimport type { PropType } from 'vue'\ndefineProps({ item: Object as PropType<Item> })\n</script>\n<template><p>{{ item }}</p></template>\n";
+    let required = "<script setup lang=\"ts\">\nconst open = defineModel<string>('open', { required: true })\n</script>\n<template><p>{{ open }}</p></template>\n";
     for (source, after, name, kind, written) in [
         (
             setup,
@@ -1232,6 +1362,48 @@ fn what_no_macro_declares_stands_for_the_component() {
             "__VerterPublicComponent",
             ConstructKind::Component,
             "export default { props: { msg: String } }",
+        ),
+        (
+            script_only,
+            "",
+            "__VerterPublicInstance = InstanceType<",
+            ConstructKind::Component,
+            "export default { props: { msg: String } }",
+        ),
+        (
+            namespace,
+            "",
+            "import * as __VerterAuthoredDefault",
+            ConstructKind::Component,
+            "export * as default from './parts'",
+        ),
+        (
+            overloads,
+            "",
+            "__VerterAuthoredDefault",
+            ConstructKind::Component,
+            "export default function (a: string): void\nexport default function (a: unknown) {}",
+        ),
+        (
+            shorthand,
+            "",
+            "size: __VerterCtx.",
+            ConstructKind::TemplateExpression,
+            "size",
+        ),
+        (
+            generic,
+            "const __VerterRuntimeProps = <",
+            "Item",
+            ConstructKind::GenericParameter,
+            "Item",
+        ),
+        (
+            required,
+            "type __VerterPublicProps",
+            "\"open\": ",
+            ConstructKind::Model,
+            "defineModel<string>('open', { required: true })",
         ),
     ] {
         let made = document("src/Item.vue", source);

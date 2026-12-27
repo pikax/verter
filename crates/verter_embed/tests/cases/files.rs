@@ -134,31 +134,48 @@ fn the_configuration_that_owns_a_component_is_the_one_an_editor_chooses() {
         .leak() as &'static str
     };
     let ends = r#", "disableSolutionSearching": true"#;
-    for (nearest, referenced, expected) in [
-        (config(r#""include": ["*"]"#, "near", ""), None, "src/near"),
-        (config(r#""files": ["a.ts"]"#, "near", ""), None, "above"),
+    let (nearest, script) = ("/app/src/tsconfig.json", "/app/src/jsconfig.json");
+    let covers = config(r#""include": ["*"]"#, "near", "");
+    let covers_other = config(r#""include": ["*"]"#, "referenced", "");
+    // It refers back to the one that refers to it.
+    let refers_back = config(
+        r#""include": ["*"], "references": [{ "path": "./tsconfig.json" }]"#,
+        "referenced",
+        "",
+    );
+    for (beside, expected) in [
+        (vec![(nearest, covers)], "src/near"),
         (
-            config(r#""files": ["a.ts"]"#, "near", ends),
-            None,
+            vec![(nearest, config(r#""files": ["a.ts"]"#, "near", ""))],
+            "above",
+        ),
+        (
+            vec![(nearest, config(r#""files": ["a.ts"]"#, "near", ends))],
             "src/near",
         ),
         (
-            r#"{ "files": [], "references": [{ "path": "./tsconfig.app.json" }] }"#,
-            Some(config(r#""include": ["*"]"#, "referenced", "")),
+            vec![
+                (
+                    nearest,
+                    r#"{ "files": [], "references": [{ "path": "./tsconfig.app.json" }] }"#,
+                ),
+                ("/app/src/tsconfig.app.json", refers_back),
+            ],
             "src/referenced",
         ),
+        (vec![(script, covers)], "src/near"),
+        (vec![(nearest, covers), (script, covers_other)], "src/near"),
     ] {
         let mut files = vec![
             (
                 "/app/tsconfig.json",
                 config(r#""include": ["src"]"#, "above", ""),
             ),
-            ("/app/src/tsconfig.json", nearest),
             ("/app/above/Child.vue", child),
             ("/app/src/near/Child.vue", child),
             ("/app/src/referenced/Child.vue", child),
         ];
-        files.extend(referenced.map(|text| ("/app/src/tsconfig.app.json", text)));
+        files.extend(&beside);
         let input = ComponentInput::new("/app/src/App.vue", app);
         let analysis = analyze(&input, Files::new(files)).expect("analysis");
         let found = match &analysis.usages[0].target {
@@ -166,7 +183,7 @@ fn the_configuration_that_owns_a_component_is_the_one_an_editor_chooses() {
             other => panic!("{other:?}"),
         };
         let expected = format!("/app/{expected}/Child.vue");
-        assert_eq!(found, Some(&*expected), "{nearest}");
+        assert_eq!(found, Some(&*expected), "{beside:?}");
     }
 }
 

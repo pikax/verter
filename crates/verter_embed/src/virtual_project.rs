@@ -468,8 +468,18 @@ impl Walk {
             references,
             augmentations,
         } = &*named;
-        let beside = |path: &String| join_paths(parent(id).unwrap_or("/"), path);
-        let mut leads: Vec<_> = references.paths.iter().map(beside).collect();
+        // TypeScript adds an extension to a path that is written without one.
+        let beside = |path: &String| {
+            let path = join_paths(parent(id).unwrap_or("/"), path);
+            if path.rsplit('/').next()?.contains('.') {
+                return Some(path);
+            }
+            [".ts", ".tsx", ".d.ts"]
+                .iter()
+                .map(|extension| format!("{path}{extension}"))
+                .find(|path| scope.workspace.file_exists(path))
+        };
+        let mut leads: Vec<_> = references.paths.iter().filter_map(beside).collect();
         let types = references.types.iter();
         // An augmentation names the module it adds to. TypeScript resolves
         // the name, but only an import brings the module in.

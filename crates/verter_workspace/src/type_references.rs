@@ -33,6 +33,8 @@ pub struct TypeReferences {
     /// The directories of the effective `typeRoots`, when that is set. An empty
     /// list leaves no directory to look in first.
     roots: Option<Vec<String>>,
+    /// Whether what is found is named by the link that leads to it.
+    keeps_links: bool,
 }
 
 impl TypeReferences {
@@ -41,6 +43,7 @@ impl TypeReferences {
         Self {
             config: config.map(str::to_owned),
             roots: config.and_then(|config| load_type_roots(ws, config)),
+            keeps_links: config.is_some_and(|config| preserves_symlinks(ws, config)),
         }
     }
 
@@ -54,7 +57,7 @@ impl TypeReferences {
     ) -> Option<String> {
         let config = self.config.as_deref()?;
         match &self.roots {
-            Some(_) => Declarations(ws).stored(self.in_roots(ws, boundary, config, name)),
+            Some(_) => self.named(ws, self.in_roots(ws, boundary, config, name)),
             None => self.resolve(ws, boundary, config, name),
         }
     }
@@ -77,7 +80,16 @@ impl TypeReferences {
                 declarations.installed(boundary, importer, name)
             }
         });
-        declarations.stored(found)
+        self.named(ws, found)
+    }
+
+    /// What the file `found` is called in a program.
+    fn named(&self, ws: &dyn WorkspaceRead, found: Option<String>) -> Option<String> {
+        if self.keeps_links {
+            found
+        } else {
+            Declarations(ws).stored(found)
+        }
     }
 
     fn in_roots(
@@ -113,8 +125,9 @@ impl TypeReferences {
 }
 
 /// The canonical id of the declarations of the package that `name`, as an
-/// import of the file `importer`, belongs to. These are its own or those of its
-/// `@types` package, and nothing is looked for above the directory `boundary`.
+/// import of the file `importer` in a program of `project`, belongs to. These
+/// are its own or those of its `@types` package, and nothing is looked for above
+/// the directory `boundary`.
 ///
 /// TypeScript takes them before the code of a package that lies nearer. Whether
 /// they come before code that `paths` or `baseUrl` name depends on the
@@ -123,12 +136,22 @@ impl TypeReferences {
 /// [`prefers_declarations_to_aliased_code`]: crate::config::prefers_declarations_to_aliased_code
 pub fn installed_declarations(
     ws: &dyn WorkspaceRead,
+    project: &IdeProjectConfig,
     boundary: &str,
     importer: &str,
     name: &str,
 ) -> Option<String> {
     let declarations = Declarations(ws);
-    declarations.stored(declarations.installed(boundary, importer, name))
+    let found = declarations.installed(boundary, importer, name)?;
+    if keeps_links(ws, project) {
+        return Some(found);
+    }
+    declarations.stored(Some(found))
+}
+
+fn keeps_links(ws: &dyn WorkspaceRead, project: &IdeProjectConfig) -> bool {
+    let config = project.tsconfig_path.as_deref();
+    config.is_some_and(|config| preserves_symlinks(ws, config))
 }
 
 /// What the `paths` of `project` name for the import `name`, in the order
@@ -137,7 +160,8 @@ pub fn installed_declarations(
 /// declarations beside such a file take its place, as they do where the
 /// extension comes from the import. Such a file of an installed package is named
 /// by where it is stored, since the package's own imports are looked up from
-/// there, unless `preserveSymlinks` is on. For a path, `paths` name nothing.
+/// there, unless `preserveSymlinks` is on. For a relative name, `paths` name
+/// nothing.
 pub fn path_targets<'a>(
     ws: &'a dyn WorkspaceRead,
     project: &'a IdeProjectConfig,
@@ -147,8 +171,7 @@ pub fn path_targets<'a>(
         let mut spellings = SPELLINGS.iter().map(|(written, _)| *written);
         target.ends_with(".json") || spellings.any(|written| target.ends_with(written))
     };
-    let is_path = is_relative_specifier(name) || is_absolute_specifier(name);
-    let targets = (!is_path).then(|| tsconfig_path_candidates(project, name));
+    let targets = (!is_relative_specifier(name)).then(|| tsconfig_path_candidates(project, name));
     let found = targets.into_iter().flatten().map(move |(path, target)| {
         let is_answer = names_a_file(target) && ws.file_exists(&path);
         (path, is_answer)
@@ -158,10 +181,7 @@ pub fn path_targets<'a>(
     let found = found.filter(move |found| seen.insert(found.clone()));
     found.map(move |(path, is_answer)| {
         let is_installed = path.split('/').any(|name| name == "node_modules");
-        let config = project.tsconfig_path.as_deref();
-        let follows_links = is_answer
-            && is_installed
-            && !config.is_some_and(|config| preserves_symlinks(ws, config));
+        let follows_links = is_answer && is_installed && !keeps_links(ws, project);
         let stored = follows_links.then(|| ws.realpath(&path));
         let path = stored.flatten().unwrap_or_else(|| path.to_string());
         (path, is_answer)

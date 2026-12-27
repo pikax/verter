@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use verter_embed::{
-    Compiler, CompilerKind, HostProcess, ProcessSpec, StartProcess, TypeHost, TypeHostError,
+    Compiler, CompilerKind, HostProcess, ProcessSpec, Query, RequestOptions, StartProcess,
+    TypeHost, TypeHostError,
 };
 
 use super::processes::{files, Told, Watch, ROOT};
@@ -29,16 +30,28 @@ fn package(base: &Path, name: impl AsRef<Path>) -> PathBuf {
 fn a_compiler_inside_the_root_is_refused() {
     let directory = tempfile::tempdir().expect("a directory");
     let base = directory.path().canonicalize().expect("it exists");
-    let inside = package(&base, "node_modules/typescript");
-    let watch = Watch::default();
-    let options = options(&spelled(&base), Compiler::classic(inside, node()));
-    let refused = TypeHost::start(options.start_process(watch.clone()), files());
-    let refused = refused.expect_err("it is the project's");
-    assert!(
-        matches!(refused, TypeHostError::InsideWorkspace { .. }),
-        "{refused:?}"
-    );
-    assert_eq!(watch.started(), []);
+    let root = base.join("root");
+    let inside = package(&root, "node_modules/typescript");
+    let outside = package(&base, "typescript");
+    let program = root.join("program");
+    std::fs::write(&program, "").expect("a file");
+    for (compiler, path) in [
+        (Compiler::classic(&inside, node()), &inside),
+        (Compiler::classic(&outside, &program), &program),
+        (Compiler::native(&program), &program),
+    ] {
+        let watch = Watch::default();
+        let options = options(&spelled(&root), compiler).start_process(watch.clone());
+        let refused = TypeHost::start(options, files()).expect_err("it is the project's");
+        assert_eq!(
+            refused,
+            TypeHostError::InsideWorkspace {
+                path: path.display().to_string(),
+                option: "allow_workspace_compiler",
+            }
+        );
+        assert_eq!(watch.started(), []);
+    }
 }
 
 /// What the project's own link leads to is what the project chooses, however
@@ -86,6 +99,23 @@ fn a_compiler_reached_over_a_link_inside_the_root_is_refused() {
         );
     }
 
+    // The package lies outside, and its library is a link that leads out again
+    // over the project's, from where that link is.
+    let library = package(&base, "halfway").join("lib/typescript.js");
+    std::fs::remove_file(&library).expect("it is there");
+    let over = "../../root/node_modules/typescript/lib/typescript.js";
+    symlink(over, &library).expect("a link");
+    assert_eq!(
+        library.canonicalize().ok(),
+        outside.join("lib/typescript.js").canonicalize().ok()
+    );
+    let refused = start("halfway", node().to_path_buf());
+    assert!(
+        matches!(&refused, TypeHostError::InsideWorkspace { path, .. }
+            if path == &spelled(&library)),
+        "{refused:?}"
+    );
+
     // Only the parent of the root is named, and no link of the project's.
     let missing = start("root/../elsewhere/typescript", base.join("nowhere"));
     assert!(
@@ -97,16 +127,35 @@ fn a_compiler_reached_over_a_link_inside_the_root_is_refused() {
 #[test]
 fn a_compiler_that_cannot_be_used_is_not_replaced() {
     let directory = tempfile::tempdir().expect("a directory");
+    let base = directory.path().canonicalize().expect("it exists");
     let package = |name: &str, manifest: &str| {
-        let package = directory.path().join(name);
+        let package = base.join(name);
         std::fs::create_dir_all(&package).expect("a directory");
         std::fs::write(package.join("package.json"), manifest).expect("a file");
         package
     };
-    let missing = directory.path().join("nowhere");
+    let missing = base.join("nowhere");
     let old = package("old", r#"{ "name": "typescript", "version": "4.9.5" }"#);
+    let older = package("older", r#"{ "name": "typescript", "version": "5.4.4" }"#);
     let native = package("new", r#"{ "name": "typescript", "version": "7.0.0" }"#);
+    let tagged = package("tagged", r#"{ "name": "typescript", "version": "latest" }"#);
     let other = package("other", r#"{ "name": "something", "version": "5.9.0" }"#);
+    let unnamed = package("unnamed", r#"{ "name": "typescript" }"#);
+    let empty = base.join("empty");
+    std::fs::create_dir(&empty).expect("a directory");
+    // Of the first version that is supported.
+    let bare = package("bare", r#"{ "name": "typescript", "version": "5.4.5" }"#);
+    let library = |package: &Path| {
+        let package = PathBuf::from(spelled(package));
+        package.join("lib").join("typescript.js")
+    };
+    let hollow = package("hollow", r#"{ "name": "typescript", "version": "5.9.0" }"#);
+    std::fs::create_dir_all(library(&hollow)).expect("a directory");
+    let whole = package("whole", r#"{ "name": "typescript", "version": "5.9.0" }"#);
+    std::fs::create_dir(whole.join("lib")).expect("a directory");
+    // Not the version its manifest names.
+    let text = "exports.version = '4.9.5'; exports.createDocumentRegistry = () => ({});";
+    std::fs::write(library(&whole), text).expect("a file");
     let watch = Watch::default();
     let start = |compiler| {
         let options = options(ROOT, compiler).start_process(watch.clone());
@@ -122,31 +171,90 @@ fn a_compiler_that_cannot_be_used_is_not_replaced() {
         let named = missing.display().to_string();
         assert!(error.to_string().contains(&named), "{error}");
     }
-    for (package, version) in [(&old, "4.9.5"), (&native, "7.0.0")] {
+    let unsupported = |kind: CompilerKind, version: &str| TypeHostError::UnsupportedVersion {
+        kind,
+        version: version.to_owned(),
+        supported: kind.supported_versions(),
+    };
+    for (package, version) in [
+        (&old, "4.9.5"),
+        (&older, "5.4.4"),
+        (&native, "7.0.0"),
+        (&tagged, "latest"),
+    ] {
         let error = start(Compiler::classic(package, node()));
-        assert!(
-            matches!(&error, TypeHostError::UnsupportedVersion { version: found, .. }
-                if found == version),
-            "{error:?}"
-        );
+        assert_eq!(error, unsupported(CompilerKind::Classic, version));
     }
-    let error = start(Compiler::classic(&other, node()));
-    assert!(
-        matches!(error, TypeHostError::NotACompiler { .. }),
-        "{error:?}"
-    );
+    let error = start(Compiler::classic(&bare, node()));
+    let path = library(&bare).display().to_string();
+    assert_eq!(error, TypeHostError::NotFound { path });
+    let manifest = other.join("package.json");
+    for (package, runtime, path, reason) in [
+        (
+            &other,
+            node(),
+            spelled(&other),
+            "it is not the `typescript` package",
+        ),
+        (
+            &unnamed,
+            node(),
+            spelled(&unnamed),
+            "its `package.json` names no package and version",
+        ),
+        (&empty, node(), spelled(&empty), "it has no `package.json`"),
+        (
+            &manifest,
+            node(),
+            manifest.display().to_string(),
+            "it is not a directory",
+        ),
+        (
+            &hollow,
+            node(),
+            library(&hollow).display().to_string(),
+            "it is not a file",
+        ),
+        (
+            &whole,
+            empty.as_path(),
+            empty.display().to_string(),
+            "it is not a file",
+        ),
+    ] {
+        let error = start(Compiler::classic(package, runtime));
+        let reason = reason.to_owned();
+        assert_eq!(error, TypeHostError::NotACompiler { path, reason });
+    }
     assert_eq!(watch.started(), [], "none of these is run");
 
-    // It has to be run to be known.
-    let error = start(Compiler::native(node()));
-    assert!(
-        matches!(
-            error,
-            TypeHostError::NotACompiler { .. } | TypeHostError::UnsupportedVersion { .. }
+    // These have to be run to be known. Node says a version of its own.
+    let stored = node().canonicalize().expect("it exists");
+    for (compiler, watch, expected) in [
+        (
+            Compiler::native(node()),
+            Watch::default(),
+            TypeHostError::NotACompiler {
+                path: spelled(&stored),
+                reason: "it does not answer `--version` as TypeScript does".to_owned(),
+            },
         ),
-        "{error:?}"
-    );
-    assert_eq!((watch.started().len(), watch.left()), (1, 0));
+        (
+            Compiler::native(node()),
+            Watch::giving(&["-e", "console.log('Version 6.0.0')"]),
+            unsupported(CompilerKind::Native, "6.0.0"),
+        ),
+        (
+            Compiler::classic(&whole, node()),
+            Watch::default(),
+            unsupported(CompilerKind::Classic, "4.9.5"),
+        ),
+    ] {
+        let options = options(ROOT, compiler).start_process(watch.clone());
+        let error = TypeHost::start(options, files()).expect_err("it cannot be used");
+        assert_eq!(error, expected);
+        assert_eq!((watch.started().len(), watch.left()), (1, 0), "{expected}");
+    }
 }
 
 /// The system does not go through what is not there, or is no directory, and a
@@ -232,7 +340,8 @@ fn a_compiler_whose_name_is_read_as_another_is_refused() {
     let directory = tempfile::tempdir().expect("a directory");
     // As the system spells it, which on Windows takes every name as it is.
     let base = directory.path().canonicalize().expect("it exists");
-    let library = package(&base, "typescript").join("lib");
+    let typescript = package(&base, "typescript");
+    let library = typescript.join("lib");
     std::fs::write(library.join("typescript"), "").expect("a file");
     let mut names = vec![
         PathBuf::from("typescript._VERTER_.checked"),
@@ -251,15 +360,18 @@ fn a_compiler_whose_name_is_read_as_another_is_refused() {
     for name in names {
         let binary = library.join(&name);
         std::fs::write(&binary, "").expect("a file");
-        for compiler in [
-            Compiler::classic(package(&base, &name), node()),
-            Compiler::native(binary),
+        let package = package(&base, &name);
+        for (compiler, path) in [
+            (Compiler::classic(&package, node()), &package),
+            (Compiler::classic(&typescript, &binary), &binary),
+            (Compiler::native(&binary), &binary),
         ] {
             let watch = Watch::default();
             let options = options(ROOT, compiler).start_process(watch.clone());
             let refused = TypeHost::start(options, files()).expect_err("it cannot be used");
             assert!(
-                matches!(refused, TypeHostError::InvalidPath { .. }),
+                matches!(&refused, TypeHostError::InvalidPath { path: told, .. }
+                    if *told == path.display().to_string()),
                 "{name:?}: {refused:?}"
             );
             assert_eq!(watch.started(), [], "{name:?}");
@@ -313,6 +425,34 @@ fn the_compiler_that_was_checked_is_the_one_that_is_loaded() {
         );
         std::fs::remove_file(&link).expect("it is there");
     }
+
+    // The declarations of the language are read beside the library that was
+    // checked, and not beside the link to it. This library only tells them.
+    let [holds, leads] = ["holds", "leads"].map(|name| {
+        let library = package(&base, name).join("lib");
+        std::fs::write(library.join("lib.d.ts"), name).expect("a file");
+        library.join("typescript.js")
+    });
+    let text = "Object.assign(exports, {
+        version: '5.9.0',
+        ScriptTarget: {},
+        ModuleResolutionKind: {},
+        createDocumentRegistry: () => ({}),
+        convertCompilerOptionsFromJson: () => ({ options: { target: 99 } }),
+        createModuleResolutionCache: () => ({}),
+        getDefaultLibFileName: () => 'lib.d.ts',
+        createLanguageService(host) {
+            throw new Error(host.readFile(host.getDefaultLibFileName({})));
+        },
+    });";
+    std::fs::write(&holds, text).expect("a file");
+    std::fs::remove_file(&leads).expect("it is there");
+    symlink(&holds, &leads).expect("a link");
+    let compiler = Compiler::classic(base.join("leads"), node());
+    let host = TypeHost::start(options(ROOT, compiler), files()).expect("it loads");
+    let told = host.query_one(&Query::type_at("a.ts", 13), &RequestOptions::new());
+    let message = "holds".to_owned();
+    assert_eq!(told, Err(TypeHostError::RequestFailed { message }));
 }
 
 /// The program that is started is the one that was checked, at every start of
@@ -382,16 +522,14 @@ fn the_program_that_was_checked_is_the_one_that_is_started() {
 fn a_compiler_that_changed_after_the_check_is_not_started() {
     let directory = tempfile::tempdir().expect("a directory");
     let base = directory.path().canonicalize().expect("it exists");
-    for (case, native, scripted, changed) in [
-        ("classic-program", false, true, "program"),
-        (
-            "classic-library",
-            false,
-            true,
-            "typescript/lib/typescript.js",
-        ),
-        ("native-program", true, true, "program"),
-        ("native-version", true, false, "program"),
+    let library = "typescript/lib/typescript.js";
+    let written = Some("another one");
+    for (case, native, scripted, changed, now) in [
+        ("classic-program", false, true, "program", written),
+        ("classic-library", false, true, library, written),
+        ("classic-removed", false, true, library, None),
+        ("native-program", true, true, "program", written),
+        ("native-version", true, false, "program", written),
     ] {
         let case_base = base.join(case);
         let typescript = package(&case_base, "typescript");
@@ -404,10 +542,14 @@ fn a_compiler_that_changed_after_the_check_is_not_started() {
         };
         let started = Arc::new(Mutex::new(0));
         let (count, changed) = (Arc::clone(&started), case_base.join(changed));
+        let told = format!("`{}` was replaced", spelled(&changed));
         // Every process says a version and ends well, whatever it stands for.
         let update = move |_: &ProcessSpec| -> io::Result<Box<dyn HostProcess>> {
             *count.lock().expect("no panic") += 1;
-            std::fs::write(&changed, "another one")?;
+            match now {
+                Some(text) => std::fs::write(&changed, text)?,
+                None => std::fs::remove_file(&changed)?,
+            }
             let child = Command::new(node())
                 .args(["-e", "console.log('Version 7.1.0-beta')"])
                 .stdin(Stdio::piped())
@@ -422,10 +564,7 @@ fn a_compiler_that_changed_after_the_check_is_not_started() {
         let manifest = r#"{ "scripts": { "prepare": "update" } }"#;
         let files = Overlay::new(ROOT, [("package.json", manifest)]);
         let error = TypeHost::start(options, files).expect_err("it changed");
-        assert!(
-            error.to_string().contains("was replaced"),
-            "{case}: {error}"
-        );
+        assert!(error.to_string().contains(&told), "{case}: {error}");
         assert_eq!(*started.lock().expect("no panic"), 1, "{case}");
     }
 }

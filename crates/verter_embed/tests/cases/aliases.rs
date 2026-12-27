@@ -32,9 +32,11 @@ enum Named {
     /// An import of this path inside the name, and what the patterns that begin
     /// with the name lead to.
     Inside(&'static str, Patterns),
+    /// The same with this in front of the name, which makes a path of it.
+    Path(&'static str, &'static str, Patterns),
     BaseUrl,
 }
-use Named::{BaseUrl, Inside, Paths};
+use Named::{BaseUrl, Inside, Path, Paths};
 
 /// Patterns, each with its targets.
 type Patterns = &'static [(&'static str, &'static [&'static str])];
@@ -59,7 +61,7 @@ const DIRECTORY: Leads = [""; 2];
 /// The files there are, and what follows for `classic`, for `node10`, and for
 /// every other mode.
 #[rustfmt::skip]
-const ROWS: [(Named, &[&str], Leads, Leads, Leads); 30] = [
+const ROWS: [(Named, &[&str], Leads, Leads, Leads); 33] = [
     (Paths(&["./own.js"]), &["own.js"], ["own.js"; 2], ["own.js"; 2], ["own.js"; 2]),
     (Paths(&["./own"]), &["own.js"], ["own.js", "@types"], ["own.js", "@types"], ["own.js"; 2]),
     (Paths(&["./own.js"]), &["own.js", "own.d.ts"], ["own.js"; 2], ["own.js"; 2], ["own.js"; 2]),
@@ -90,6 +92,10 @@ const ROWS: [(Named, &[&str], Leads, Leads, Leads); 30] = [
     (Inside("/own", EXACT), &["src/own.ts"], ["-", "@types"], ["-", "@types"], ["-", "@types"]),
     (BaseUrl, &["own.js"], ["own.js", "@types"], ["own.js", "@types"], ["own.js"; 2]),
     (BaseUrl, &["own.d.ts"], ["own.d.ts"; 2], ["own.d.ts"; 2], ["own.d.ts"; 2]),
+    // No pattern is for a relative import, and one may be for an absolute one.
+    (Path("./", "/own", ALL), &["own.ts", "src/own.ts"], ["own.ts"; 2], ["own.ts"; 2], ["own.ts"; 2]),
+    (Path("/", "/own", ALL), &["src/own.ts"], ["src/own.ts"; 2], ["src/own.ts"; 2], ["src/own.ts"; 2]),
+    (Path("./", "/own.css", &[]), &["own.css", "own.d.css.ts"], ["own.d.css.ts"; 2], ["own.d.css.ts"; 2], ["own.d.css.ts"; 2]),
 ];
 
 /// One configuration, the files around it, and where each import leads.
@@ -133,14 +139,18 @@ pub(super) fn programs() -> Vec<Program> {
                             paths[&name] = json!(entries.collect::<Vec<_>>());
                             (name.clone(), "index.d.ts".to_owned())
                         }
-                        Inside(inside, patterns) => {
+                        Inside(inside, patterns) | Path(_, inside, patterns) => {
+                            let before = match named {
+                                Path(before, ..) => *before,
+                                _ => "",
+                            };
                             for (pattern, entries) in *patterns {
                                 let entries = entries.iter().map(|entry| below(entry));
                                 let entries = json!(entries.collect::<Vec<_>>());
-                                paths[format!("{name}{pattern}")] = entries;
+                                paths[format!("{before}{name}{pattern}")] = entries;
                             }
                             let stem = inside.trim_start_matches('/').trim_end_matches(".js");
-                            (format!("{name}{inside}"), format!("{stem}.d.ts"))
+                            (format!("{before}{name}{inside}"), format!("{stem}.d.ts"))
                         }
                         BaseUrl => (format!("{name}/own"), "own.d.ts".to_owned()),
                     };

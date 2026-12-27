@@ -21,6 +21,7 @@ use verter_session_query::resolution::{
 use verter_span::Span;
 use verter_workspace::config::{
     load_project_references, load_type_packages, prefers_declarations_to_aliased_code,
+    preserves_symlinks,
 };
 use verter_workspace::resolver::ide_project_config;
 use verter_workspace::snapshot_builder::{
@@ -29,8 +30,8 @@ use verter_workspace::snapshot_builder::{
 use verter_workspace::type_references::{installed_declarations, path_targets, TypeReferences};
 use verter_workspace::workspace_snapshot::SnapshotGeneration;
 use verter_workspace::{
-    CanonicalPath, MemoryOptions, MemoryWorkspace, SuppliedFileSource, SuppliedFiles,
-    WorkspaceAccess, WorkspaceRead,
+    CanonicalPath, FollowedLinks, MemoryOptions, MemoryWorkspace, SuppliedFileSource,
+    SuppliedFiles, WorkspaceAccess, WorkspaceRead,
 };
 
 use crate::input::{AnalyzeError, ComponentInput, FileAccess, RequestOutcome, RequestedFile};
@@ -292,6 +293,11 @@ impl ProjectFiles {
             };
             let workspace = self.workspace_of(root, vec![configured.clone()]);
             let config = configured.tsconfig_path.as_deref();
+            let links = match config {
+                Some(config) if preserves_symlinks(&workspace, config) => FollowedLinks::None,
+                _ => FollowedLinks::Installed,
+            };
+            let workspace = workspace.with_followed_links(links);
             Rc::new(Scope {
                 root: root.to_owned(),
                 declarations_first: config
@@ -604,7 +610,14 @@ impl Scope {
             return found;
         }
         // Whatever declares a package anywhere comes before its code.
-        installed_declarations(&self.workspace, &self.root, importer, specifier).or(found)
+        installed_declarations(
+            &self.workspace,
+            &self.configured,
+            &self.root,
+            importer,
+            specifier,
+        )
+        .or(found)
     }
 
     /// The file `paths` name for an import, unless it is code and declarations

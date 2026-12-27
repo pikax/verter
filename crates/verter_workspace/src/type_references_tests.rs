@@ -18,7 +18,7 @@ fn a_type_reference_is_looked_up_in_the_effective_type_roots_first() {
     for (path, text) in [
         (
             "base/tsconfig.json",
-            r#"{ "compilerOptions": { "typeRoots": ["./typings", "../node_modules/@types"] } }"#,
+            r#"{ "compilerOptions": { "typeRoots": ["./typings", "../node_modules/@types", "./@types"] } }"#,
         ),
         (
             "app/tsconfig.json",
@@ -45,6 +45,9 @@ fn a_type_reference_is_looked_up_in_the_effective_type_roots_first() {
         ),
         ("base/typings/named/lib/main.d.ts", ""),
         ("base/typings/named/index.d.ts", ""),
+        ("base/typings/theme.d.css.ts", ""),
+        // Only installed packages have a name without a scope there.
+        ("base/@types/@scope/here/index.d.ts", ""),
         (
             "node_modules/both/package.json",
             r#"{ "types": "own.d.ts" }"#,
@@ -88,6 +91,53 @@ fn a_type_reference_is_looked_up_in_the_effective_type_roots_first() {
         ("node_modules/exporting/client.js", ""),
         ("node_modules/exporting/run.js", ""),
         ("node_modules/exporting/types/client.d.ts", ""),
+        (
+            "node_modules/typings/package.json",
+            r#"{ "typings": "./typings.d.ts", "types": "./types.d.ts" }"#,
+        ),
+        ("node_modules/typings/typings.d.ts", ""),
+        ("node_modules/typings/types.d.ts", ""),
+        // A source for the types, by its name and by that of what is made of it.
+        (
+            "node_modules/source/package.json",
+            r#"{ "types": "./src/main.ts" }"#,
+        ),
+        ("node_modules/source/src/main.ts", ""),
+        (
+            "node_modules/jsx/package.json",
+            r#"{ "types": "./src/main.js" }"#,
+        ),
+        ("node_modules/jsx/src/main.tsx", ""),
+        (
+            "node_modules/folder/package.json",
+            r#"{ "types": "./lib" }"#,
+        ),
+        ("node_modules/folder/lib/index.d.ts", ""),
+        (
+            "node_modules/fallback/package.json",
+            r#"{ "main": "main.js" }"#,
+        ),
+        ("node_modules/fallback/main.js", ""),
+        ("node_modules/fallback/index.d.ts", ""),
+        ("node_modules/@types/node/fs.d.ts", ""),
+        (
+            "node_modules/listed/package.json",
+            r#"{ "exports": ["./gone.d.ts", "./own.d.ts"] }"#,
+        ),
+        ("node_modules/listed/own.d.ts", ""),
+        ("node_modules/listed/inside.d.ts", ""),
+        (
+            "node_modules/plain/package.json",
+            r#"{ "exports": { "types": "./own.d.ts", "default": "./main.js" } }"#,
+        ),
+        ("node_modules/plain/own.d.ts", ""),
+        ("node_modules/plain/main.js", ""),
+        (
+            "node_modules/wide/package.json",
+            r#"{ "exports": { "./*": "./lib/*.d.ts", "./inner/*": null } }"#,
+        ),
+        ("node_modules/wide/lib/sub.d.ts", ""),
+        ("node_modules/wide/lib/inner/one.d.ts", ""),
     ] {
         let path = root.join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -110,6 +160,20 @@ fn a_type_reference_is_looked_up_in_the_effective_type_roots_first() {
     let beside = "node_modules/beside/lib/main.d.mts";
     let client = "node_modules/exporting/types/client.d.ts";
     let near = "silent/near.d.ts";
+    let theme = "base/typings/theme.d.css.ts";
+    let here = "base/@types/@scope/here/index.d.ts";
+    let typings = "node_modules/typings/typings.d.ts";
+    let (source, jsx) = (
+        "node_modules/source/src/main.ts",
+        "node_modules/jsx/src/main.tsx",
+    );
+    let folder = "node_modules/folder/lib/index.d.ts";
+    let fallback = "node_modules/fallback/index.d.ts";
+    let (listed, plain) = (
+        "node_modules/listed/own.d.ts",
+        "node_modules/plain/own.d.ts",
+    );
+    let wide = "node_modules/wide/lib/sub.d.ts";
     for (project, name, configured, referred) in [
         ("app", "both", Some(rooted), Some(rooted)),
         (
@@ -125,6 +189,8 @@ fn a_type_reference_is_looked_up_in_the_effective_type_roots_first() {
             Some("base/typings/named/lib/main.d.ts"),
         ),
         ("app", "@scope/name", Some(scoped), Some(scoped)),
+        ("app", "@scope/here", Some(here), Some(here)),
+        ("app", "theme.css", Some(theme), Some(theme)),
         ("app", "late", None, Some(late)),
         ("app", "lost", None, None),
         ("none", "both", None, Some(own)),
@@ -140,6 +206,17 @@ fn a_type_reference_is_looked_up_in_the_effective_type_roots_first() {
         ("silent", "exporting/client", Some(client), Some(client)),
         ("silent", "exporting/run", None, None),
         ("silent", "exporting/hidden", None, None),
+        ("silent", "typings", Some(typings), Some(typings)),
+        ("silent", "source", Some(source), Some(source)),
+        ("silent", "jsx", Some(jsx), Some(jsx)),
+        ("silent", "folder", Some(folder), Some(folder)),
+        ("silent", "fallback", Some(fallback), Some(fallback)),
+        ("silent", "node:fs", None, None),
+        ("silent", "listed", Some(listed), Some(listed)),
+        ("silent", "listed/inside", None, None),
+        ("silent", "plain", Some(plain), Some(plain)),
+        ("silent", "wide/sub", Some(wide), Some(wide)),
+        ("silent", "wide/inner/one", None, None),
         ("silent", "./near", Some(near), Some(near)),
         ("silent", "./code", None, None),
     ] {
