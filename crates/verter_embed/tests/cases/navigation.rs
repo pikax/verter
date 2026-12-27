@@ -284,6 +284,131 @@ const local = 1
     );
 }
 
+/// `<Form.Input>` is another component than `Form`. Which one is known only for
+/// a member of a whole module, so nothing it is given is looked up in `Form`.
+#[test]
+fn a_member_in_a_tag_is_not_taken_for_what_it_is_a_member_of() {
+    let child = r#"<script setup lang="ts">
+defineProps<{ label: string }>()
+defineEmits<{ close: [] }>()
+defineSlots<{ header(): unknown }>()
+const checked = defineModel<boolean>('checked')
+</script>
+<template><slot name="header" /></template>
+"#;
+    let files = Files::new([
+        ("src/Form.vue", child),
+        ("src/Input.vue", child),
+        (
+            "src/parts.ts",
+            "export { default as Input } from './Input.vue'\nexport { default as Form } from './Form.vue'\nexport const Kit = {}\nexport * as Own from './parts'\n",
+        ),
+        (
+            "src/Form.svelte",
+            "<script lang=\"ts\">\nlet { label }: { label: string } = $props()\n</script>\n",
+        ),
+        ("src/all.ts", "export { default as Form } from './Form.svelte'\n"),
+    ]);
+
+    for (import, tag, root, member) in [
+        (
+            "import Form from './Form.vue'",
+            "Form.Input",
+            "Component src/Form.vue:1 ~",
+            None,
+        ),
+        (
+            "import { Form } from './parts'",
+            "Form.Input",
+            "Component src/Form.vue:1 ~",
+            None,
+        ),
+        (
+            "import { Form as F } from './parts'",
+            "F.Input",
+            "Component src/Form.vue:1 ~",
+            None,
+        ),
+        (
+            "import { Kit } from './parts'",
+            "Kit.Input",
+            "Binding src/parts.ts:3 Kit",
+            None,
+        ),
+        (
+            "const Local = {}",
+            "Local.Input",
+            "Binding src/Page.vue:2 Local",
+            None,
+        ),
+        (
+            "import * as All from './parts'",
+            "All.Input",
+            "Binding src/Page.vue:2 All",
+            Some("src/Input.vue"),
+        ),
+        (
+            "import * as All from './parts'",
+            "All.Form.Input",
+            "Binding src/Page.vue:2 All",
+            None,
+        ),
+    ] {
+        let source = format!(
+            "<script setup lang=\"ts\">\n{import}\n</script>\n<template>\n  <{tag} :label=\"1\" @close=\"2\" v-model:checked=\"a\"><template #header>x</template></{tag}>\n</template>\n"
+        );
+        let (first, last) = tag.rsplit_once('.').expect("a member");
+        let [component, label, close, checked, header] = match member {
+            Some(file) => [
+                format!("Component {file}:1 ~"),
+                format!("Prop {file}:2 label"),
+                format!("Event {file}:3 close"),
+                format!("Model {file}:5 defineModel<boolean>('checked')~"),
+                format!("Slot {file}:4 header"),
+            ],
+            None => Default::default(),
+        };
+        let spots = [
+            (format!("  <|{tag}"), root),
+            (format!("</|{tag}"), root),
+            (format!("  <{first}.|{last}"), component.as_str()),
+            (format!("</{first}.|{last}"), component.as_str()),
+            (":|label".to_owned(), label.as_str()),
+            ("@|close".to_owned(), close.as_str()),
+            ("v-model:|checked".to_owned(), checked.as_str()),
+            ("#|header".to_owned(), header.as_str()),
+        ];
+        let spots: Vec<_> = spots
+            .iter()
+            .map(|(spot, leads)| (spot.as_str(), *leads))
+            .collect();
+        assert_leads("src/Page.vue", &source, &files, &spots);
+    }
+
+    // The member of a member of a module is one of that module again.
+    let source = "<script setup>\nimport * as All from './parts'\n</script>\n<template><All.Form.Input /></template>\n";
+    let middle = [("<All.|Form.Input", "Component src/Form.vue:1 ~")];
+    assert_leads("src/Page.vue", source, &files, &middle);
+
+    let source = "<script>\nimport Form from './Form.svelte'\nimport * as All from './all'\n</script>\n<Form.Input label=\"a\" />\n<All.Form label=\"b\" />\n{#each [Form] as item}<item.Icon label=\"c\" />{/each}\n";
+    assert_leads(
+        "src/Page.svelte",
+        source,
+        &files,
+        &[
+            ("<|Form.Input", "Component src/Form.svelte:1 ~"),
+            ("<Form.|Input", ""),
+            ("|label=\"a\"", ""),
+            ("<|All.Form", "Binding src/Page.svelte:3 All"),
+            ("<All.|Form", "Component src/Form.svelte:1 ~"),
+            ("|label=\"b\"", "Prop src/Form.svelte:2 label"),
+            ("<|item.Icon", "TemplateBinding src/Page.svelte:7 item"),
+            ("<item.|Icon", ""),
+            ("|label=\"c\"", ""),
+        ],
+    );
+}
+
 /// The name of a registration says nothing about what is registered, even when
 /// something else imported has that name.
 #[test]

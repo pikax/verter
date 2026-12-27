@@ -279,6 +279,10 @@ what only it finds is added as `TypeHost`. `types` says how that went. If the ho
 fails, has other text for the component, or does not answer for its language, the
 targets found without it are still there.
 
+In `<Form.Input>`, `Form` leads to what it is declared as. Which component `Input` is
+can be told from names only after `import * as Form`; otherwise neither `Input` nor
+what is passed to it has a target without a type host.
+
 There is no guess: a position that names nothing, or something whose declaration is
 not known, has no targets. A name in a script is left to the type host.
 

@@ -10,7 +10,9 @@ use verter_session_query::analysis::component_contract::{
 };
 use verter_session_query::analysis::file_analysis::FileAnalysisSnapshot;
 use verter_session_query::analysis::template_directives;
-use verter_session_query::analysis::types::{AnalyzedMacroKind, ImportBindingKind};
+use verter_session_query::analysis::types::{
+    AnalyzedImportBinding, AnalyzedMacroKind, ImportBindingKind,
+};
 use verter_session_query::retention::heap_size::OwnedValue;
 use verter_span::Span;
 
@@ -371,10 +373,27 @@ impl Component {
             let original = location.original();
             original.is_some_and(|original| holds(original.range, offset))
         };
-        if let Some(usage) = usages.iter().find(|usage| {
-            names(&usage.name_location) || usage.closing_name_location.as_ref().is_some_and(names)
-        }) {
-            return self.component_of(usage).into_iter().collect();
+        let tag = usages.iter().find_map(|usage| {
+            let mut written = [
+                Some(&usage.name_location),
+                usage.closing_name_location.as_ref(),
+            ]
+            .into_iter()
+            .flatten();
+            let location = written.find(|location| names(location))?;
+            Some((usage, location.original()?.range.start))
+        });
+        if let Some((usage, start)) = tag {
+            // In `<Form.Input>` each word is a name of its own.
+            let end = usage
+                .name
+                .get(offset - start..)
+                .and_then(|rest| rest.find('.'));
+            let word = match end {
+                Some(end) => &usage.name[..offset - start + end],
+                None => &usage.name,
+            };
+            return self.component_of(usage, word).into_iter().collect();
         }
 
         let asked = match template {
@@ -426,7 +445,7 @@ impl Component {
         let Some((usage, member)) = asked else {
             return Vec::new();
         };
-        let Some(Meaning::Component(file)) = self.meaning_of(usage) else {
+        let Some(Meaning::Component(file)) = self.meaning_of(usage, &usage.name) else {
             return Vec::new();
         };
         let child = self.session.neighbour(&file);
@@ -469,7 +488,7 @@ impl Component {
     /// Where `binding` leads: an import to what it imports.
     fn bound(&self, binding: &ScriptBinding) -> Vec<NavigationTarget> {
         if binding.kind == BindingKind::Import {
-            if let Some(meaning) = self.imported(&binding.name, None) {
+            if let Some(meaning) = self.imported(&binding.name) {
                 return vec![self.target(meaning)];
             }
         }
@@ -484,25 +503,38 @@ impl Component {
             .collect()
     }
 
-    fn component_of(&self, usage: &ComponentUsage) -> Option<NavigationTarget> {
+    /// Where `word` leads, the tag of `usage` up to the end of one of its
+    /// names.
+    fn component_of(&self, usage: &ComponentUsage, word: &str) -> Option<NavigationTarget> {
         match &usage.target {
-            ComponentTarget::Template(binding) => Some(found(
-                TargetKind::TemplateBinding,
-                binding.declaration.clone(),
-            )),
-            _ => self.meaning_of(usage).map(|meaning| self.target(meaning)),
+            ComponentTarget::Template(binding) => (!word.contains('.')).then(|| {
+                let declaration = binding.declaration.clone();
+                found(TargetKind::TemplateBinding, declaration)
+            }),
+            _ => {
+                let meaning = self.meaning_of(usage, word);
+                meaning.map(|meaning| self.target(meaning))
+            }
         }
     }
 
-    /// What the tag of `usage` stands for.
-    fn meaning_of(&self, usage: &ComponentUsage) -> Option<Meaning> {
+    /// What `word` stands for, the tag of `usage` up to the end of one of its
+    /// names.
+    ///
+    /// `Form.Input` is not what `Form` is. Only a whole module has members that
+    /// are known by name; what any other value has is for a type host to say.
+    fn meaning_of(&self, usage: &ComponentUsage, word: &str) -> Option<Meaning> {
+        let member = word.split_once('.').map(|(_, member)| member);
         match &usage.target {
-            ComponentTarget::Import { binding, .. } => {
-                let member = usage.name.split_once('.').map(|(_, member)| member);
-                self.imported(&binding.name, member)
-                    .or_else(|| binding.declaration.clone().map(Meaning::Name))
+            ComponentTarget::Import { binding, .. } => match member {
+                None => self
+                    .imported(&binding.name)
+                    .or_else(|| binding.declaration.clone().map(Meaning::Name)),
+                Some(member) => self.exported_by_module(&binding.name, member),
+            },
+            ComponentTarget::Script(binding) if member.is_none() => {
+                binding.declaration.clone().map(Meaning::Name)
             }
-            ComponentTarget::Script(binding) => binding.declaration.clone().map(Meaning::Name),
             ComponentTarget::Registered {
                 name, declaration, ..
             } => {
@@ -514,7 +546,7 @@ impl Component {
                         .find(|component| component.name == *name)
                 });
                 registered
-                    .and_then(|component| self.imported(component.binding.as_deref()?, None))
+                    .and_then(|component| self.imported(component.binding.as_deref()?))
                     .or_else(|| Some(Meaning::Name(declaration.clone())))
             }
             ComponentTarget::SelfReference => {
@@ -524,22 +556,35 @@ impl Component {
         }
     }
 
-    /// What the import `name` stands for, or its export `member` when it is a
-    /// whole module.
-    fn imported(&self, name: &str, member: Option<&str>) -> Option<Meaning> {
-        let (import, binding) = self.facts.imports.iter().find_map(|import| {
-            let binding = import
-                .bindings
-                .iter()
-                .find(|binding| binding.name == name)?;
-            Some((import, binding))
-        })?;
-        let file = import.resolved_canonical_id.as_deref()?;
+    /// The import that declares `name`, with the module it was found at.
+    fn import_of(&self, name: &str) -> Option<(&str, &AnalyzedImportBinding)> {
+        self.facts.imports.iter().find_map(|import| {
+            let mut bindings = import.bindings.iter();
+            let binding = bindings.find(|binding| binding.name == name)?;
+            Some((import.resolved_canonical_id.as_deref()?, binding))
+        })
+    }
+
+    /// What the import `name` stands for, unless it is a whole module.
+    fn imported(&self, name: &str) -> Option<Meaning> {
+        let (file, binding) = self.import_of(name)?;
         let exported = match binding.kind {
-            ImportBindingKind::Namespace => member?,
+            ImportBindingKind::Namespace => return None,
             ImportBindingKind::Default => "default",
             ImportBindingKind::Named => binding.imported_name.as_deref().unwrap_or(name),
         };
+        self.exported(file, exported)
+    }
+
+    /// The export `member` of the module that is imported whole as `name`.
+    fn exported_by_module(&self, name: &str, member: &str) -> Option<Meaning> {
+        let (file, binding) = self.import_of(name)?;
+        let known = binding.kind == ImportBindingKind::Namespace && !member.contains('.');
+        known.then(|| self.exported(file, member)).flatten()
+    }
+
+    /// What `file` exports as `exported`.
+    fn exported(&self, file: &str, exported: &str) -> Option<Meaning> {
         if exported == "default" && ComponentLanguage::of_path(file).is_some() {
             return Some(Meaning::Component(file.to_owned()));
         }
