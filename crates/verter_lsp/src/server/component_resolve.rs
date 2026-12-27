@@ -547,7 +547,18 @@ impl VerterLanguageServer {
             ..
         } = &used.member
         {
-            match self.resolve_template_identifier(uri, &analysis, &doc.line_index, name) {
+            // A name the template declares hides the one of the script.
+            let read = template
+                .identifier_references
+                .iter()
+                .find(|read| (read.span.start..=read.span.end).contains(&offset));
+            let name = read.map_or(name, |read| &read.name);
+            let declared = match read.and_then(|read| read.declaration.as_ref()) {
+                Some(declaration) => location_from_span(uri, &doc.line_index, declaration.span)
+                    .map(GotoDefinitionResponse::Scalar),
+                None => self.resolve_template_identifier(uri, &analysis, &doc.line_index, name),
+            };
+            match declared {
                 Some(GotoDefinitionResponse::Scalar(loc)) => locations.push(loc),
                 Some(GotoDefinitionResponse::Array(locs)) => locations.extend(locs),
                 Some(GotoDefinitionResponse::Link(links)) => {

@@ -93,6 +93,42 @@ const IMPORTED_SPOTS: &[&str] = &[
     "|unknown",
 ];
 
+/// The template declares a name the script declares as well.
+const SHADOWED: Fixture = &[
+    (
+        "src/Cell.vue",
+        "vue",
+        r#"<script setup lang="ts">
+defineProps<{ item?: string; label?: string }>()
+defineSlots<{ default(props: { label: string }): unknown }>()
+</script>
+<template><slot label="é" /></template>
+"#,
+    ),
+    (
+        "src/Grid.vue",
+        "vue",
+        r#"<script setup lang="ts">
+import Cell from './Cell.vue'
+const item = 'é'
+const label = 'b'
+</script>
+<template>
+  <Cell v-for="item in ['a']" :key="item" :item />
+  <Cell v-slot="{ label }"><Cell :label /></Cell>
+  <Cell class="outside" :item :label />
+</template>
+"#,
+    ),
+];
+
+const SHADOWED_SPOTS: &[&str] = &[
+    ":key=\"item\" :|item",
+    "<Cell :|label",
+    "class=\"outside\" :|item",
+    "class=\"outside\" :item :|label",
+];
+
 const VUE_SPOTS: &[&str] = &[
     "<|Card",
     "</|Card",
@@ -217,6 +253,11 @@ async fn a_vue_position_leads_to_the_same_places_as_in_the_library() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_member_of_an_imported_type_leads_to_the_same_places_as_in_the_library() {
     assert_same_targets(IMPORTED, "src/List.vue", IMPORTED_SPOTS, &["|unknown"]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shorthand_leads_to_the_declaration_in_scope_as_in_the_library() {
+    assert_same_targets(SHADOWED, "src/Grid.vue", SHADOWED_SPOTS, &[]).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
