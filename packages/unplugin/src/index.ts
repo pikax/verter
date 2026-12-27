@@ -27,10 +27,10 @@ import {
 } from "./core/pipeline/plan";
 import type { HookOutput } from "./core/pipeline/plan";
 import {
-  commonDirectory,
   componentDeclaration,
   declarationName,
   declarationRoot,
+  isDeclaredByTsc,
 } from "./core/declarations";
 import { locatedError } from "./core/diagnostics";
 import { checkTypes } from "./core/type-check";
@@ -199,7 +199,14 @@ function createFrameworkFactory(
 
       const declarations = new Map<HostCanonicalId, string>();
       const pending: Array<{ carrier: HostCanonicalId; rawPath: string }> = [];
+      const declaredByTsc = new Set<string>();
+      const noteSource = (file: string): void => {
+        if (isDeclaredByTsc(file) && owned(file) && !file.includes("/node_modules/")) {
+          declaredByTsc.add(file);
+        }
+      };
       for (const id of this.getModuleIds()) {
+        noteSource(canonicalizeId(id));
         const module = active.identify(id, graph);
         if (module.kind !== "carrier-module" || module.request.marker !== undefined) continue;
         const { canonicalId, rawPath } = module.request;
@@ -219,6 +226,7 @@ function createFrameworkFactory(
         // A component only imported for a type is in no bundle, and the
         // declaration of its importer still names it.
         for (const file of record.closure) {
+          noteSource(file);
           if (active.includesCarrier(file)) pending.push({ carrier: file, rawPath: file });
         }
       }
@@ -229,14 +237,13 @@ function createFrameworkFactory(
         .filter((chunk) => chunk.isEntry && chunk.facadeModuleId)
         .map((chunk) => canonicalizeId(chunk.facadeModuleId as string))
         .filter(owned);
-      const stated = await declarationRoot(
-        active.binding.root,
-        opts.declarations === true ? {} : opts.declarations,
+      const base = canonicalizeId(
+        await declarationRoot(
+          active.binding.root,
+          opts.declarations === true ? {} : opts.declarations,
+          [...entries, ...declarations.keys(), ...declaredByTsc],
+        ),
       );
-      const base =
-        stated === null
-          ? commonDirectory([...entries, ...declarations.keys()])
-          : canonicalizeId(stated);
       for (const [carrier, source] of declarations) {
         if (!carrier.startsWith(`${base}/`)) {
           const message = `cannot write a declaration file: it is outside "rootDir", ${base}`;

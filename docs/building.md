@@ -58,7 +58,7 @@ import { defineConfig } from "vite";
 import verter from "@verter/unplugin/vite";
 
 export default defineConfig({
-  plugins: [verter({ declarations: true, typeCheck: true })],
+  plugins: [verter({ declarations: { tsconfig: "tsconfig.build.json" }, typeCheck: true })],
   build: {
     sourcemap: true,
     lib: { entry: "src/index.ts", formats: ["es"], fileName: "index", cssFileName: "style" },
@@ -115,15 +115,9 @@ after Vite, with a tsconfig that finds the components' declarations in `dist`:
 
 A declaration imports `./types` when its component does, so both tools have to
 write the same layout: here `src/` becomes `dist/` for either. `tsc` starts at
-its `rootDir`. Verter reads the `rootDir` of `tsconfig.json`; when that states
-none, it starts at the deepest directory that holds the entry and every
-component. That is another directory when the entry is nested, say
-`src/ui/index.ts` with `rootDir` `src`. Name the tsconfig `tsc` runs with, and
-Verter takes its `rootDir`:
-
-```ts
-verter({ declarations: { tsconfig: "tsconfig.build.json" } });
-```
+its `rootDir`, and Verter takes that from the tsconfig you name, the one `tsc`
+runs with. `declarations: true` reads `tsconfig.json`. A tsconfig that states no
+`rootDir` stops the build, because the two layouts could differ.
 
 ### Using the package
 

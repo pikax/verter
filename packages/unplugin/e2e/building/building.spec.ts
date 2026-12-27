@@ -167,23 +167,33 @@ describe("a component package whose entry is below the root of its sources", () 
   const directory = realpathSync.native(mkdtempSync(join(tmpdir(), "verter-nested-")));
   afterAll(() => rmSync(directory, { recursive: true, force: true }));
 
-  it("puts each declaration where the ones of TypeScript import it from", async () => {
-    const nested = join(directory, "component-package");
+  const nested = join(directory, "component-package");
+  beforeAll(() => {
     for (const name of ["package.json", "tsconfig.json", "tsconfig.build.json"]) {
       cpSync(join(componentPackage, name), join(nested, name));
     }
     cpSync(join(componentPackage, "src"), join(nested, "src/ui"), { recursive: true });
-    writeFileSync(
-      join(nested, "vite.config.ts"),
-      read(componentPackage, "vite.config.ts")
-        .replace("src/index.ts", "src/ui/index.ts")
-        // Without the type check of the fixture: the declarations do not depend on it.
-        .replace(
-          "declarations: true, typeCheck: true",
-          'declarations: { tsconfig: "tsconfig.build.json" }',
-        ),
-    );
     symlinkSync(join(componentPackage, "node_modules"), join(nested, "node_modules"), "junction");
+  });
+
+  /** Without the type check of the fixture: the declarations do not depend on it. */
+  function declare(declarations: string): void {
+    const written = read(componentPackage, "vite.config.ts")
+      .replace("src/index.ts", "src/ui/index.ts")
+      .replace(/declarations: .*, typeCheck: true/, `declarations: ${declarations}`);
+    expect(written).toContain(`verter({ declarations: ${declarations} })`);
+    writeFileSync(join(nested, "vite.config.ts"), written);
+  }
+
+  it("is not built where the tsconfig leaves open what tsc writes", async () => {
+    declare("true");
+    const { status, output } = await run(nested, "node node_modules/vite/bin/vite.js build");
+    expect(status, output).not.toBe(0);
+    expect(output).toMatch(/"declarations" needs "rootDir" in .*tsconfig\.json/);
+  }, 60_000);
+
+  it("puts each declaration where the ones of TypeScript import it from", async () => {
+    declare('{ tsconfig: "tsconfig.build.json" }');
     // pnpm would install the copy first, and its workspace is out of reach there.
     await succeeds(nested, "node --run build");
 

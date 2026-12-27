@@ -39,13 +39,23 @@ describe("declaration files", () => {
     project("tsconfig.build.json", { outDir: "dist" }, "./base.json");
 
     it("that states the root, itself or through another", async () => {
-      const stated = await declarationRoot(root, { tsconfig: "tsconfig.build.json" });
+      const stated = await declarationRoot(root, { tsconfig: "tsconfig.build.json" }, []);
       expect(stated).toBe(join(root, "src"));
     });
 
-    it("only when it states one, which a named one has to", async () => {
-      expect(await declarationRoot(root, {})).toBeNull();
-      await expect(declarationRoot(root, { tsconfig: "tsconfig.json" })).rejects.toThrow(
+    it("which has to state one, named or not", async () => {
+      for (const options of [{}, { tsconfig: "tsconfig.json" }]) {
+        await expect(declarationRoot(root, options, ["/p/src/ui/Field.vue"])).rejects.toThrow(
+          /needs "rootDir" in .*tsconfig\.json/,
+        );
+      }
+    });
+
+    it("unless there is none and TypeScript declares nothing", async () => {
+      const without = join(root, "src");
+      const sources = ["/p/src/index.js", "/p/src/form/Field.vue"];
+      expect(await declarationRoot(without, {}, sources)).toBe("/p/src");
+      await expect(declarationRoot(without, {}, ["/p/src/index.ts"])).rejects.toThrow(
         /needs "rootDir" in .*tsconfig\.json/,
       );
     });

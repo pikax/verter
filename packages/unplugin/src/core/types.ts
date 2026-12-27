@@ -75,8 +75,8 @@ export interface VerterPluginOptions {
    * generic parameters. `src/Field.vue` gives `Field.d.vue.ts`, the name
    * TypeScript looks up for `import … from "./Field.vue"`. Offered under Vite,
    * Rollup and Rolldown, for Vue components. The files keep the layout of the
-   * sources below the `rootDir` of the tsconfig, or below the deepest directory
-   * that holds the entries and the components when `tsconfig.json` states none.
+   * sources below the `rootDir` of the tsconfig; the build fails when it states
+   * none.
    * @default false
    */
   declarations?: boolean | DeclarationOptions;

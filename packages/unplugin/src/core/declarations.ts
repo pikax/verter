@@ -34,7 +34,7 @@ export function declarationName(file: string): string {
   return `${file.slice(0, dot)}.d${file.slice(dot)}.ts`;
 }
 
-/** The deepest directory that holds every file, as `tsc` derives its `rootDir`; paths use `/`. */
+/** The deepest directory that holds every file; paths use `/`. */
 export function commonDirectory(files: readonly string[]): string {
   const [first = [], ...others] = files.map((file) => file.split("/").slice(0, -1));
   let depth = first.length;
@@ -46,20 +46,35 @@ export function commonDirectory(files: readonly string[]): string {
   return first.slice(0, depth).join("/");
 }
 
+/** Whether `tsc` writes a declaration file for the module `file`, which is no part of another. */
+export function isDeclaredByTsc(file: string): boolean {
+  return /^[^?]+\.[cm]?tsx?$/.test(file) && !/\.d\.[cm]?ts$/.test(file);
+}
+
 /**
- * The `rootDir` of the tsconfig that `tsc` declares the `.ts` files with, as
- * TypeScript itself reads it. `null` when the project's `tsconfig.json` states
- * none; a tsconfig named for `declarations` has to state one.
+ * The directory whose layout the declarations of the components keep: the
+ * `rootDir` of the tsconfig `tsc` declares the `.ts` files with, as TypeScript
+ * itself reads it. A declaration imports the ones of `tsc` by relative paths, so
+ * a tsconfig that states none stops the build. Without a tsconfig and a `.ts`
+ * file among `sources` there is nothing to agree with, and it is the deepest
+ * directory that holds them all.
  */
 export async function declarationRoot(
   root: string,
   options: DeclarationOptions,
-): Promise<string | null> {
-  const named = options.tsconfig !== undefined;
+  sources: readonly string[],
+): Promise<string> {
   const tsconfig = resolve(root, options.tsconfig ?? "tsconfig.json");
+  const exists = existsSync(tsconfig);
+  if (options.tsconfig === undefined && !exists && !sources.some(isDeclaredByTsc)) {
+    return commonDirectory(sources);
+  }
+  const remedy =
+    "state it there, or name the tsconfig tsc writes your declarations with, " +
+    'as in declarations: { tsconfig: "tsconfig.build.json" }';
+  const missing = `[verter] "declarations" needs "rootDir" in ${tsconfig}`;
+  if (!exists) throw new Error(`${missing}, which does not exist: ${remedy}`);
   const typescript = installedPackage(root, "typescript");
-  // Without either, `tsc` writes no declarations for this project.
-  if (!named && (typescript === null || !existsSync(tsconfig))) return null;
   if (typescript === null) {
     throw new Error(`[verter] "declarations" reads ${tsconfig} with TypeScript: install it`);
   }
@@ -67,17 +82,11 @@ export async function declarationRoot(
   const tsc = join(typescript, "bin/tsc");
   const { status, stdout, stderr } = await runNode([tsc, "-p", tsconfig, "--showConfig"], root);
   if (status !== 0) {
-    // `tsc` stops there as well, so it writes nothing to agree with.
-    if (!named) return null;
-    throw new Error(`[verter] "declarations" cannot read ${tsconfig}:\n${stderr}${stdout}`.trim());
+    const output = `${stderr}${stdout}`.trim();
+    throw new Error(`${missing}, which tsc cannot read: ${remedy}\n${output}`);
   }
   const { rootDir } =
     (JSON.parse(stdout) as { compilerOptions?: { rootDir?: string } }).compilerOptions ?? {};
-  if (rootDir !== undefined) return resolve(dirname(tsconfig), rootDir);
-  if (named) {
-    throw new Error(
-      `[verter] "declarations" needs "rootDir" in ${tsconfig}: it decides where tsc writes`,
-    );
-  }
-  return null;
+  if (rootDir === undefined) throw new Error(`${missing}: ${remedy}`);
+  return resolve(dirname(tsconfig), rootDir);
 }
