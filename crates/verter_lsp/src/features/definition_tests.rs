@@ -1,5 +1,6 @@
 use super::*;
 use crate::documents::carrier_structure::test_carrier_blocks;
+use crate::server::to_pascal_case;
 use verter_semantic::analysis::*;
 use verter_session_query::analysis::template::AnalyzedPropDefinition;
 use verter_session_query::analysis::template::ElementNamespace;

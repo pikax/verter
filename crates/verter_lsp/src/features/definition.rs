@@ -124,7 +124,13 @@ pub fn definition_at_position(
         );
     }
 
-    let word = word_at_offset(source, offset);
+    // The tag of a component stands for the name it is imported by, which is
+    // spelled differently for a tag in kebab-case.
+    let word = template
+        .and_then(|template| component_at_tag(template, source, offset))
+        .and_then(|component| crate::server::component_import(analysis, component))
+        .map(|(_, binding)| binding.name.clone())
+        .or_else(|| word_at_offset(source, offset));
 
     // Word-based navigation (import bindings, component tags, script bindings)
     if let Some(ref word) = word {
@@ -132,13 +138,12 @@ pub fn definition_at_position(
         for import in &analysis.imports {
             for binding in &import.bindings {
                 if binding.name == *word {
+                    let exported = crate::server::exported_name(binding);
                     // Try to resolve cross-file with precise export location
                     if let Some(ref canonical_id) = import.resolved_canonical_id {
-                        if let Some(result) = try_precise_cross_file(
-                            canonical_id,
-                            &binding.name,
-                            resolve_export_location,
-                        ) {
+                        if let Some(result) =
+                            try_precise_cross_file(canonical_id, exported, resolve_export_location)
+                        {
                             return Some(result);
                         }
                         // Default import of .vue file: the local name won't match script
@@ -160,11 +165,9 @@ pub fn definition_at_position(
                     // Try path alias resolution (tsconfig paths)
                     if let Some(resolved) = resolve_path.as_ref().and_then(|rp| rp(&import.source))
                     {
-                        if let Some(result) = try_precise_cross_file(
-                            &resolved,
-                            &binding.name,
-                            resolve_export_location,
-                        ) {
+                        if let Some(result) =
+                            try_precise_cross_file(&resolved, exported, resolve_export_location)
+                        {
                             return Some(result);
                         }
                         if crate::server::is_default_export_component_carrier(classifier, &resolved)
@@ -238,72 +241,6 @@ pub fn definition_at_position(
                 css_definition_from_template(offset, source, analysis, line_index)
             {
                 return css_result;
-            }
-
-            // Check if cursor is on a component tag — navigate to the imported component file
-            if let Some(ref template) = analysis.template {
-                for comp in &template.components {
-                    if comp.name == *word || to_pascal_case(&comp.name) == *word {
-                        if let Some(ref src) = comp.import_source {
-                            for import in &analysis.imports {
-                                if import.source == *src {
-                                    // Find the local binding name for this component import
-                                    let comp_binding = import
-                                        .bindings
-                                        .first()
-                                        .map(|b| b.name.as_str())
-                                        .unwrap_or("default");
-                                    if let Some(ref cid) = import.resolved_canonical_id {
-                                        if let Some(result) = try_precise_cross_file(
-                                            cid,
-                                            comp_binding,
-                                            resolve_export_location,
-                                        ) {
-                                            return Some(result);
-                                        }
-                                        if crate::server::is_default_export_component_carrier(
-                                            classifier, cid,
-                                        ) {
-                                            if let Some(result) = try_precise_cross_file(
-                                                cid,
-                                                "default",
-                                                resolve_export_location,
-                                            ) {
-                                                return Some(result);
-                                            }
-                                            return resolved_import_definition(cid);
-                                        }
-                                        return None;
-                                    }
-                                    if let Some(resolved) =
-                                        resolve_path.as_ref().and_then(|rp| rp(&import.source))
-                                    {
-                                        if let Some(result) = try_precise_cross_file(
-                                            &resolved,
-                                            comp_binding,
-                                            resolve_export_location,
-                                        ) {
-                                            return Some(result);
-                                        }
-                                        if crate::server::is_default_export_component_carrier(
-                                            classifier, &resolved,
-                                        ) {
-                                            if let Some(result) = try_precise_cross_file(
-                                                &resolved,
-                                                "default",
-                                                resolve_export_location,
-                                            ) {
-                                                return Some(result);
-                                            }
-                                            return resolved_import_definition(&resolved);
-                                        }
-                                        return None;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
             }
 
             // Find the binding definition using span data
@@ -562,6 +499,31 @@ fn try_precise_cross_file(
     let resolve = resolve_export_location?;
     let loc = resolve(canonical_id, binding_name)?;
     Some(GotoDefinitionResponse::Scalar(loc))
+}
+
+/// The component whose opening or closing tag has its name at `offset`.
+fn component_at_tag<'a>(
+    template: &'a verter_session_query::analysis::template::TemplateAnalysisSnapshot,
+    source: &str,
+    offset: usize,
+) -> Option<&'a verter_session_query::analysis::template::TemplateComponentUsage> {
+    template.components.iter().find(|component| {
+        let opening = component.span.start as usize + 1;
+        let named = |start: usize| {
+            (start..start + component.name.len()).contains(&offset)
+                && source
+                    .get(start..)
+                    .and_then(|rest| rest.strip_prefix(component.name.as_str()))
+                    .is_some_and(|rest| {
+                        !rest.starts_with(|c: char| c.is_alphanumeric() || c == '-')
+                    })
+        };
+        let closing = source
+            .get(opening..component.span.end as usize)
+            .and_then(|element| element.rfind("</"))
+            .map(|end| opening + end + "</".len());
+        named(opening) || closing.is_some_and(named)
+    })
 }
 
 /// Where the script declares `name`, followed to the export it is imported
@@ -933,23 +895,6 @@ fn dom_query_css_fallback(
 }
 
 use crate::utils::word_at_offset;
-
-/// Convert a kebab-case or snake_case string to PascalCase.
-fn to_pascal_case(s: &str) -> String {
-    let mut result = String::with_capacity(s.len());
-    let mut capitalize_next = true;
-    for ch in s.chars() {
-        if ch == '-' || ch == '_' {
-            capitalize_next = true;
-        } else if capitalize_next {
-            result.extend(ch.to_uppercase());
-            capitalize_next = false;
-        } else {
-            result.push(ch);
-        }
-    }
-    result
-}
 
 #[cfg(test)]
 #[path = "definition_tests.rs"]

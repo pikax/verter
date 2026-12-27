@@ -169,8 +169,9 @@ pub use self::protocol_types::*;
 pub(crate) mod server_utils;
 use self::server_utils::*;
 pub(crate) use self::server_utils::{
-    carrier_language_for, is_default_export_component_carrier, prepare_non_carrier_provider_sync,
-    self_file_language_for, sync_self_file_shadow_state, to_pascal_case, verter_owned_diagnostics,
+    carrier_language_for, component_import, exported_name, is_default_export_component_carrier,
+    prepare_non_carrier_provider_sync, self_file_language_for, sync_self_file_shadow_state,
+    to_pascal_case, verter_owned_diagnostics,
 };
 #[cfg(test)]
 pub(crate) use self::server_utils::{

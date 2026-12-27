@@ -100,6 +100,43 @@ pub(crate) fn is_default_export_component_carrier(
     carrier_language_for(classifier, path).is_some()
 }
 
+/// The import, and the name in it, that `component` is used by. One module may
+/// supply several components, in one import or in several.
+pub(crate) fn component_import<'a>(
+    analysis: &'a verter_session_query::analysis::file_analysis::FileAnalysisSnapshot,
+    component: &verter_session_query::analysis::template::TemplateComponentUsage,
+) -> Option<(
+    &'a verter_session_query::analysis::types::AnalyzedImport,
+    &'a verter_session_query::analysis::types::AnalyzedImportBinding,
+)> {
+    let source = component.import_source.as_ref()?;
+    let named = |name: &str| {
+        let imports = analysis.imports.iter();
+        imports
+            .filter(|import| import.source == *source)
+            .find_map(|import| {
+                let binding = import
+                    .bindings
+                    .iter()
+                    .find(|binding| binding.name == name)?;
+                Some((import, binding))
+            })
+    };
+    named(&component.name).or_else(|| named(&to_pascal_case(&component.name)))
+}
+
+/// The name to look a binding of an import up by in its module: the one it is
+/// exported under where that is written, and else its own.
+pub(crate) fn exported_name(
+    binding: &verter_session_query::analysis::types::AnalyzedImportBinding,
+) -> &str {
+    use verter_session_query::analysis::types::ImportBindingKind;
+    match (&binding.kind, &binding.imported_name) {
+        (ImportBindingKind::Named, Some(exported)) => exported,
+        _ => &binding.name,
+    }
+}
+
 /// When `only` is `None` (no filter), all kinds are wanted.
 /// Otherwise, checks for hierarchical prefix matching (LSP spec):
 /// `"quickfix"` matches `"quickfix.foo"` and vice-versa.

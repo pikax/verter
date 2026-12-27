@@ -152,6 +152,89 @@ const local = 'é'
     ),
 ];
 
+const PARTS: (&str, &str, &str) = (
+    "src/parts.ts",
+    "typescript",
+    "export { default as OtherCard } from './OtherCard.vue'\nexport { default as UserCard } from './UserCard.vue'\n",
+);
+const OTHER_CARD: (&str, &str, &str) = (
+    "src/OtherCard.vue",
+    "vue",
+    r#"<script setup lang="ts">
+defineProps<{ title: string }>()
+defineEmits<{ close: [] }>()
+</script>
+<template><slot name="header" /></template>
+"#,
+);
+const USER_CARD: (&str, &str, &str) = (
+    "src/UserCard.vue",
+    "vue",
+    r#"<script setup lang="ts">
+// é
+defineProps<{ title: string }>()
+defineEmits<{ close: [] }>()
+</script>
+<template><p /><slot name="header" /></template>
+"#,
+);
+
+/// Two components come from one module, in one import or in two.
+const BARRELS: [Fixture; 2] = [
+    &[
+        PARTS,
+        OTHER_CARD,
+        USER_CARD,
+        (
+            "src/Page.vue",
+            "vue",
+            r#"<script setup lang="ts">
+import { OtherCard, UserCard as OwnCard } from './parts'
+const ownCard = 1
+</script>
+<template>
+  <own-card ref="ownCard" :title="'é'" @close="1"><template #header>a</template></own-card>
+  <OwnCard class="pascal" title="b" />
+  <OtherCard class="other" title="c" />
+</template>
+"#,
+        ),
+    ],
+    &[
+        PARTS,
+        OTHER_CARD,
+        USER_CARD,
+        (
+            "src/Page.vue",
+            "vue",
+            r#"<script setup lang="ts">
+import { OtherCard } from './parts'
+import { UserCard as OwnCard } from './parts'
+const ownCard = 1
+</script>
+<template>
+  <own-card ref="ownCard" :title="'é'" @close="1"><template #header>a</template></own-card>
+  <OwnCard class="pascal" title="b" />
+  <OtherCard class="other" title="c" />
+</template>
+"#,
+        ),
+    ],
+];
+
+const BARREL_SPOTS: &[&str] = &[
+    "<|own-card",
+    "<own|-card",
+    "</own-|card",
+    ":|title",
+    "@|close",
+    "#|header",
+    "<|OwnCard",
+    "class=\"pascal\" |title",
+    "<|OtherCard",
+    "class=\"other\" |title",
+];
+
 const VUE_SPOTS: &[&str] = &[
     "<|Card",
     "</|Card",
@@ -309,6 +392,21 @@ async fn a_renamed_slot_prop_leads_to_the_same_places_as_in_the_library() {
             vec![at(parent, page, "local, user", "local")],
         ]
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_of_several_components_of_a_module_is_told_as_in_the_library() {
+    for files in BARRELS {
+        assert_same_targets(files, "src/Page.vue", BARREL_SPOTS, &[]).await;
+        // Both could be wrong in the same way.
+        let (path, _, page) = files[3];
+        let title = page.find("title=").expect("the attribute");
+        let declared = USER_CARD.2.find("title: string").expect("the prop");
+        assert_eq!(
+            library_targets(Given(files), path, page, title),
+            [place(USER_CARD.0, declared, declared + "title".len())]
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

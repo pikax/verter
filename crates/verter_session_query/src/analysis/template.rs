@@ -344,7 +344,7 @@ pub struct SvelteDirectiveInfo {
 /// A component usage in a template with prop details.
 #[derive(Debug, Clone, PartialEq, verter_retention::heap_size::HeapSize)]
 pub struct TemplateComponentUsage {
-    /// Component tag name (PascalCase normalized).
+    /// Component tag name, as written: `<user-card>` is `user-card`.
     pub name: String,
     /// Import source path if resolved from script imports (None for globals/unresolved).
     pub import_source: Option<String>,

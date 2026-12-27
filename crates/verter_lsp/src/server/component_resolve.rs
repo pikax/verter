@@ -22,8 +22,8 @@ use crate::type_provider::merge;
 
 use super::handler_guard::block_in_place_if_available;
 use super::server_utils::{
-    goto_response_from_locations, is_default_export_component_carrier, location_from_span,
-    resolve_import_path, to_pascal_case,
+    component_import, exported_name, goto_response_from_locations,
+    is_default_export_component_carrier, location_from_span, resolve_import_path,
 };
 use super::{ResolvedComponentDocument, VerterLanguageServer};
 
@@ -116,12 +116,8 @@ impl VerterLanguageServer {
                 analysis
                     .imports
                     .iter()
-                    .find(|import| import.source == import_source)
-            })
-            .and_then(|import| {
-                import
-                    .bindings
-                    .iter()
+                    .filter(|import| import.source == import_source)
+                    .flat_map(|import| &import.bindings)
                     .find(|binding| binding.name == local_binding_name)
             })
             .and_then(|binding| binding.imported_name.as_deref())
@@ -357,21 +353,7 @@ impl VerterLanguageServer {
         analysis: &verter_session_query::analysis::file_analysis::FileAnalysisSnapshot,
         component: &verter_session_query::analysis::template::TemplateComponentUsage,
     ) -> Option<String> {
-        let import_source = component.import_source.as_ref()?;
-        let import = analysis
-            .imports
-            .iter()
-            .find(|import| import.source == *import_source)?;
-
-        import
-            .bindings
-            .iter()
-            .find(|binding| {
-                binding.name == component.name || to_pascal_case(&binding.name) == component.name
-            })
-            .map(|binding| binding.name.clone())
-            .or_else(|| import.bindings.first().map(|binding| binding.name.clone()))
-            .or_else(|| Some("default".to_string()))
+        component_import(analysis, component).map(|(_, binding)| binding.name.clone())
     }
 
     pub(super) fn resolve_component_document_for_usage(
@@ -448,10 +430,11 @@ impl VerterLanguageServer {
                 if binding.name != word {
                     continue;
                 }
+                let exported = exported_name(binding);
 
                 if let Some(canonical_id) = import.resolved_canonical_id.as_deref() {
                     if let Some(location) =
-                        self.resolve_precise_export_location(canonical_id, &binding.name)
+                        self.resolve_precise_export_location(canonical_id, exported)
                     {
                         return Some(GotoDefinitionResponse::Scalar(location));
                     }
@@ -471,7 +454,7 @@ impl VerterLanguageServer {
                     self.resolve_definition_path(&uri_to_canonical_id(uri), &import.source)
                 {
                     if let Some(location) =
-                        self.resolve_precise_export_location(&resolved, &binding.name)
+                        self.resolve_precise_export_location(&resolved, exported)
                     {
                         return Some(GotoDefinitionResponse::Scalar(location));
                     }
