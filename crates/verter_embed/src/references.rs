@@ -234,19 +234,22 @@ impl Scope {
     }
 
     /// The script binding a component tag names. A tag may spell the
-    /// binding's name in kebab-case or camelCase.
+    /// binding's name in kebab-case or camelCase. `<user-card>` is compiled to
+    /// `UserCard` when there is one, and to `userCard` only without it.
     pub(crate) fn component(&self, tag: &str) -> Option<&ScriptBinding> {
         if self.svelte {
             return self.values.get(tag);
         }
-        spellings(tag)
+        let [written, camel, pascal] = spellings(tag);
+        [written, pascal, camel]
             .iter()
             .find(|name| self.setup.contains(*name))
             .and_then(|name| self.values.get(name))
     }
 }
 
-/// The names a tag may refer to, in the order Vue tries them.
+/// The names a tag may refer to, in the order Vue tries them on what is
+/// registered.
 pub(crate) fn spellings(tag: &str) -> [String; 3] {
     [
         tag.to_owned(),

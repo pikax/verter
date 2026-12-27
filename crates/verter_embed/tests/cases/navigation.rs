@@ -409,6 +409,47 @@ const checked = defineModel<boolean>('checked')
     );
 }
 
+/// `<user-card>` is `UserCard` before it is `userCard`, as it is compiled: a
+/// variable that holds the component's instance is commonly called that.
+#[test]
+fn a_tag_in_kebab_case_is_the_component_and_not_a_variable_like_it() {
+    let child = "<script setup lang=\"ts\">\ndefineProps<{ label: string }>()\n</script>\n<template><p /></template>\n";
+    let files = Files::new([("src/UserCard.vue", child)]);
+    for (script, tag, prop) in [
+        (
+            "import UserCard from './UserCard.vue'; const userCard = 1",
+            "Component src/UserCard.vue:1 ~",
+            "Prop src/UserCard.vue:2 label",
+        ),
+        (
+            "const userCard = 1; import UserCard from './UserCard.vue'",
+            "Component src/UserCard.vue:1 ~",
+            "Prop src/UserCard.vue:2 label",
+        ),
+        // Vue takes this one when there is no other.
+        (
+            "import userCard from './UserCard.vue'",
+            "Component src/UserCard.vue:1 ~",
+            "Prop src/UserCard.vue:2 label",
+        ),
+        ("const userCard = 1", "Binding src/Page.vue:2 userCard", ""),
+    ] {
+        let source = format!(
+            "<script setup lang=\"ts\">\n{script}\n</script>\n<template><user-card ref=\"userCard\" :label=\"1\"></user-card></template>\n"
+        );
+        assert_leads(
+            "src/Page.vue",
+            &source,
+            &files,
+            &[
+                ("<|user-card", tag),
+                ("</|user-card", tag),
+                (":|label", prop),
+            ],
+        );
+    }
+}
+
 /// The name of a registration says nothing about what is registered, even when
 /// something else imported has that name.
 #[test]
