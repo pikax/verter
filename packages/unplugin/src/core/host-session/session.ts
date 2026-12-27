@@ -403,18 +403,21 @@ export class BundlerHostSession {
 /**
  * The id of a style block whose content is `file`. It is the file's own path
  * with the block in the query, so the bundler reads, resolves and watches the
- * stylesheet where it is; `request` is the block's id in its carrier.
+ * stylesheet where it is; `request` is the block's id in its carrier. The path
+ * of the carrier is spelled so that it survives a server that decodes its URLs.
  */
 export function externalStyleId(file: string, carrier: string, request: string): string {
   const query = request.slice(request.indexOf("?") + 1);
-  return `${file}?${query.replace("&lang.", () => `&src=${encodeURIComponent(carrier)}&lang.`)}`;
+  const owner = Buffer.from(carrier).toString("base64url");
+  return `${file}?${query.replace("&lang.", () => `&src=${owner}&lang.`)}`;
 }
 
 /** The parts of an id `externalStyleId` wrote; `null` for any other id. */
 function externalStyleOf(rawId: string): { file: string; request: string } | null {
   const parts = /^([^?]+)\?(vue&type=style&.*?)&src=([^&]+)(&.*)$/.exec(rawId);
   if (!parts) return null;
-  return { file: parts[1], request: `${decodeURIComponent(parts[3])}?${parts[2]}${parts[4]}` };
+  const carrier = Buffer.from(parts[3], "base64url").toString();
+  return { file: parts[1], request: `${carrier}?${parts[2]}${parts[4]}` };
 }
 
 function hmrStrategyFor(adapter: BundlerAdapterKind): SessionBinding["hmrStrategy"] {

@@ -1,5 +1,7 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
 import { createRequire } from "node:module";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -167,5 +169,53 @@ describe.each(bundlers)("inline styles under %s", (name, load) => {
     await expect(
       bundle(name, load(), lessDemo, (rules) => rules.filter(({ test }) => !test.test("a.less"))),
     ).rejects.toThrow(/LessDemo\.vue/);
+  });
+});
+
+describe("a stylesheet named by src in the Vite server", () => {
+  it("reaches the page from a directory whose name a URL has to encode", async () => {
+    const root = join(realpathSync.native(directory), "100% café");
+    mkdirSync(root);
+    writeFileSync(
+      join(root, "Note.vue"),
+      '<template><p class="note">note</p></template>\n<style src="./note.css" scoped></style>\n',
+    );
+    writeFileSync(join(root, "note.css"), ".note { color: rgb(1, 2, 3); }\n");
+
+    const { createServer } = await import("vite");
+    const { default: verter } = require("@verter/unplugin/vite") as typeof import("../../src/vite");
+    const vite = await createServer({
+      root,
+      configFile: false,
+      appType: "custom",
+      cacheDir: join(directory, "vite-cache"),
+      logLevel: "silent",
+      optimizeDeps: { noDiscovery: true },
+      plugins: [verter()],
+      resolve: {
+        alias: { vue: join(packageRoot, "node_modules/vue/dist/vue.runtime.esm-bundler.js") },
+      },
+      server: { middlewareMode: true, hmr: false, watch: null },
+    });
+    const http = createHttpServer(vite.middlewares);
+    try {
+      await new Promise<void>((done) => http.listen(0, "127.0.0.1", done));
+      const { port } = http.address() as AddressInfo;
+      // As a browser asks for a module.
+      const get = (url: string) =>
+        fetch(new URL(url, `http://127.0.0.1:${port}`), {
+          headers: { "sec-fetch-dest": "script" },
+        });
+
+      const component = await (await get("/Note.vue")).text();
+      const [, style] = /["']([^"']*note\.css[^"']*)["']/.exec(component) ?? [];
+      expect(style, component).toBeDefined();
+      const module = await get(style);
+      expect(module.headers.get("content-type")).toMatch(/javascript/);
+      expect(await module.text()).toMatch(/\.note\[data-v-[\w-]+\]\s*\{\s*color: rgb\(1, 2, 3\)/);
+    } finally {
+      await new Promise((done) => http.close(done));
+      await vite.close();
+    }
   });
 });
