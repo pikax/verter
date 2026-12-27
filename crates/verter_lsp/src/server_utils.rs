@@ -125,15 +125,17 @@ pub(crate) fn component_import<'a>(
     named(&component.name).or_else(|| named(&to_pascal_case(&component.name)))
 }
 
-/// The name to look a binding of an import up by in its module: the one it is
-/// exported under where that is written, and else its own.
+/// The name to look a binding of an import up by in its module: `default` for a
+/// default import, whose own name says nothing about the module, and for a named
+/// one the name it is exported under.
 pub(crate) fn exported_name(
     binding: &verter_session_query::analysis::types::AnalyzedImportBinding,
 ) -> &str {
     use verter_session_query::analysis::types::ImportBindingKind;
-    match (&binding.kind, &binding.imported_name) {
-        (ImportBindingKind::Named, Some(exported)) => exported,
-        _ => &binding.name,
+    match binding.kind {
+        ImportBindingKind::Default => "default",
+        ImportBindingKind::Named => binding.imported_name.as_ref().unwrap_or(&binding.name),
+        ImportBindingKind::Namespace => &binding.name,
     }
 }
 

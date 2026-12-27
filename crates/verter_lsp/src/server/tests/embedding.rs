@@ -222,6 +222,27 @@ const ownCard = 1
     ],
 ];
 
+/// The name of a default import is no name of the module, which exports another
+/// component by it.
+const DEFAULT_IMPORT: Fixture = &[
+    (
+        "src/parts.ts",
+        "typescript",
+        "export { default as Card } from './OtherCard.vue'\nexport { default } from './UserCard.vue'\n",
+    ),
+    OTHER_CARD,
+    USER_CARD,
+    (
+        "src/Page.vue",
+        "vue",
+        r#"<script setup lang="ts">
+import Card from './parts'
+</script>
+<template><Card title="b" @close="1"><template #header>a</template></Card></template>
+"#,
+    ),
+];
+
 const BARREL_SPOTS: &[&str] = &[
     "<|own-card",
     "<own|-card",
@@ -407,6 +428,27 @@ async fn one_of_several_components_of_a_module_is_told_as_in_the_library() {
             [place(USER_CARD.0, declared, declared + "title".len())]
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_default_import_is_told_from_an_export_of_its_name_as_in_the_library() {
+    let spots = ["<|Card", "</|Card", "|title=", "@|close", "#|header"];
+    assert_same_targets(DEFAULT_IMPORT, "src/Page.vue", &spots, &[]).await;
+    // Both could be wrong in the same way.
+    let (path, _, page) = DEFAULT_IMPORT[3];
+    let user_card = [place(USER_CARD.0, 0, 0)];
+    let tag = page.find("Card title").expect("the tag");
+    assert_eq!(
+        library_targets(Given(DEFAULT_IMPORT), path, page, tag),
+        user_card
+    );
+    // The library leads nowhere from a script, the editor does.
+    let (_temp, service, drain_handle, _provider, workspace_id) =
+        make_definition_test_server(DEFAULT_IMPORT).await;
+    let name = page.find("Card from").expect("the import");
+    let served = server_targets(service.inner(), &workspace_id, DEFAULT_IMPORT, path, name).await;
+    drain_handle.abort();
+    assert_eq!(served, user_card);
 }
 
 #[tokio::test(flavor = "multi_thread")]
