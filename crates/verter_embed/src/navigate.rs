@@ -250,7 +250,7 @@ fn same_place(target: &NavigationTarget, location: &Location) -> bool {
 }
 
 /// `location` with its path spelled as the component's own is: a type host
-/// spells every path in full.
+/// spells every path in full, and so stays the one of a file outside its root.
 fn respelled(session: &Session, host: &TypeHost, location: Location) -> Location {
     if !session.paths.is_relative() {
         return location;
@@ -259,15 +259,9 @@ fn respelled(session: &Session, host: &TypeHost, location: Location) -> Location
         return location;
     };
     if let Ok(root) = ProjectPaths::at_root(host.root()) {
-        let inside = root.internal(&original.path).and_then(|id| {
-            Some(
-                id.strip_prefix(&root.root)?
-                    .trim_start_matches('/')
-                    .to_owned(),
-            )
-        });
-        if let Some(path) = inside.filter(|path| !path.is_empty()) {
-            original.path = path;
+        let found = root.internal(&original.path);
+        if let Some(id) = found.filter(|id| root.holds(id)) {
+            original.path = id[root.root.len()..].trim_start_matches('/').to_owned();
         }
     }
     Location::Original(original)

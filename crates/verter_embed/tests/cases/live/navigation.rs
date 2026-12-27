@@ -1,5 +1,7 @@
 //! Where a position in a template leads when a type host is asked as well.
 
+use std::path::Path;
+
 use verter_embed::{
     navigate, CancelToken, CompilerKind, ComponentInput, FileAccess, Location, NavigateOptions,
     Navigation, RequestOptions, ResolvedBy, TypeAnswer, TypeHost, TypeHostError, Unavailable,
@@ -62,7 +64,7 @@ impl Project {
 /// Relative paths are taken from the root.
 impl FileAccess for Project {
     fn read_file(&self, path: &str) -> Option<Vec<u8>> {
-        match path.starts_with(&self.root) {
+        match Path::new(path).is_absolute() {
             true => self.files.read_file(path),
             false => self.files.read_file(&format!("{}/{path}", self.root)),
         }
@@ -197,4 +199,35 @@ fn without_an_answer_of_the_type_host_the_bindings_remain() {
     let (types, shown) = ask(app, APP, "{{ |user", none().cancel(&token));
     let cancelled = TypeAnswer::Failed(TypeHostError::Cancelled);
     assert_eq!((types, shown), (cancelled, user));
+}
+
+/// The path of a target beside the root starts like one in it, but it is none.
+#[test]
+fn a_target_beside_the_root_of_the_type_host_keeps_its_full_path() {
+    let above = spelled(&installed());
+    let app = "<script setup lang=\"ts\">\nimport { User } from '../virtual-app-shared/user'\n\
+               const user = new User('a')\n</script>\n<template>{{ user.greet() }}</template>\n";
+    let project = Project {
+        root: format!("{above}/virtual-app"),
+        files: Overlay::new(
+            &above,
+            [
+                ("virtual-app/tsconfig.json", CONFIGURATION),
+                ("virtual-app/App.vue", app),
+                ("virtual-app-shared/user.ts", USER),
+            ],
+        ),
+    };
+    let host = project.start(CompilerKind::Classic);
+    let options = NavigateOptions::new().with_types(&host);
+    let input = ComponentInput::new("App.vue", app);
+    let found = navigate(&input, after(app, "user.|greet"), project.clone(), &options);
+    let found = found.expect("a component");
+
+    assert_eq!(found.types, TypeAnswer::Answered);
+    let places = found.targets.iter().map(|target| &target.location);
+    let places: Vec<_> = places.filter_map(Location::original).collect();
+    let paths: Vec<_> = places.iter().map(|at| at.path.as_str()).collect();
+    assert_eq!(paths, [format!("{above}/virtual-app-shared/user.ts")]);
+    assert_eq!(places[0].range.slice(USER), "greet");
 }
