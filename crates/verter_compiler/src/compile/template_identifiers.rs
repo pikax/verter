@@ -431,8 +431,12 @@ impl<'s> IdentifierInventory<'s> {
             ExpressionRole::Read => {}
             ExpressionRole::Written => visitor.mark(&expression, RawIdentifierAccess::Write),
             ExpressionRole::NamesItsTarget => {
-                visitor.shorthand_at.insert(offset);
-                names.names.shared.push(span);
+                // Without the spaces of `{ title }`: the marks are compared with
+                // the name's own span.
+                let name = expression.span();
+                let name = Span::new(offset + name.start, offset + name.end);
+                visitor.shorthand_at.insert(name.start);
+                names.names.shared.push(name);
             }
         }
         let region = oxc_span::Span::new(offset, offset + text.len() as u32);

@@ -411,7 +411,11 @@ impl Reader<'_> {
                     name_span, value, ..
                 } => match value {
                     // `{title}` is its own name.
-                    Some(SvelteAttributeValue::Expression(span)) if span == name_span => {
+                    Some(SvelteAttributeValue::Expression(span))
+                        if !name_span.is_empty()
+                            && span.start <= name_span.start
+                            && name_span.end <= span.end =>
+                    {
                         let role = ExpressionRole::NamesItsTarget;
                         self.identifiers
                             .expression_at(*span, scope.as_deref(), role);

@@ -2752,7 +2752,7 @@ fn svelte_attributes(
                     value,
                 } => {
                     let shorthand = !name.is_empty()
-                        && matches!(value, Some(crate::svelte::parser::SvelteAttributeValue::Expression(expression)) if attr.span.start + 1 == name_span.start && expression.end + 1 == attr.span.end);
+                        && matches!(value, Some(crate::svelte::parser::SvelteAttributeValue::Expression(expression)) if attr.span.start + 1 == expression.start && expression.end + 1 == attr.span.end);
                     let normalized_text = name.to_ascii_lowercase();
                     let normalized = builder.intern(&normalized_text);
                     let duplicate_of = duplicates.insert(normalized_text, id);

@@ -312,7 +312,7 @@ const both = "left" + "right", less = 'low'-'high'
         ("{{ \"|top\" + \"end|\" }}", false),
         ("{{ \"|top|\" +", true),
     ];
-    assert_names(source, &names);
+    assert_names("src/Panel.vue", source, &names);
 
     // Between the expressions of these scripts are tags with attributes.
     let source = r#"<script setup lang="tsx">
@@ -338,7 +338,7 @@ const view = () => <my-part max-size={count} label="three-four">{text.length-cou
         ("<|my-part max-size|=", false),
         ("|view| =", true),
     ];
-    assert_names(source, &names);
+    assert_names("src/Panel.vue", source, &names);
 }
 
 /// A word in a comment, in text or in a longer string is part of something
@@ -370,13 +370,34 @@ const said = `see total ${row['billing.total']}`, short = `total`
         ("{{ row.|total| }}", true),
         ("=\"row['|total|']", true),
     ];
-    assert_names(source, &names);
+    assert_names("src/Panel.vue", source, &names);
+}
+
+/// `{title}` names the property and the variable, with spaces as without.
+#[test]
+fn a_svelte_shorthand_is_no_edit_target() {
+    let source = r#"<script lang="ts">
+  import Child from './Child.svelte'
+  let title = 'a', label = 'b', hint = 'c', plain = 'd'
+</script>
+<Child { title } {label} {
+  hint
+} text={ plain } />
+"#;
+    let names = [
+        ("let |title| =", true),
+        ("{ |title| }", false),
+        ("{|label|}", false),
+        ("{\n  |hint|\n}", false),
+        ("text={ |plain| }", true),
+    ];
+    assert_names("src/Page.svelte", source, &names);
 }
 
 /// Checks each text of `source` between bars, given with the text around it:
 /// whether it is reported as one whole name and offered for an edit.
-fn assert_names(source: &str, names: &[(&str, bool)]) {
-    let input = ComponentInput::new("src/Panel.vue", source);
+fn assert_names(path: &str, source: &str, names: &[(&str, bool)]) {
+    let input = ComponentInput::new(path, source);
     let document = virtual_document(&input).expect("a document");
     for &(marked, whole) in names {
         let parts: Vec<_> = marked.split('|').collect();

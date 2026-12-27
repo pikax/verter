@@ -257,15 +257,24 @@ fn svelte5_event_attribute_is_a_plain_lowercase_attribute() {
 
 #[test]
 fn shorthand_attribute_records_name_as_value() {
-    let src = "<input {value} />";
-    let p = parse_clean(src);
-    let mut els = Vec::new();
-    elements(&p.template, &mut els);
-    let input = els.iter().find(|e| e.name == "input").unwrap();
-    assert!(input.attributes.iter().any(|a| matches!(
-        &a.kind,
-        SvelteAttributeKind::Plain { name, .. } if name == "value"
-    )));
+    for src in [
+        "<input {value} />",
+        "<input { value } />",
+        "<input {\n  value\n} />",
+    ] {
+        let p = parse_clean(src);
+        let mut els = Vec::new();
+        elements(&p.template, &mut els);
+        let input = els.iter().find(|e| e.name == "input").unwrap();
+        assert!(
+            input.attributes.iter().any(|a| matches!(
+                &a.kind,
+                SvelteAttributeKind::Plain { name, name_span, .. }
+                    if name == "value" && name_span.slice(src) == "value"
+            )),
+            "{src}"
+        );
+    }
 }
 
 #[test]

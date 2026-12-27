@@ -2070,15 +2070,17 @@ impl<'a> SvelteParser<'a> {
             }
         } else {
             // Attribute-value shorthand `{name}` → name == value expression. The
-            // NAME is the FULLY-trimmed identifier (`{ foo }` ⇒ name `foo`, not
-            // `foo ` — official `read_attribute`'s shorthand produces the bare
-            // identifier name). The value EXPRESSION span stays the inner span
-            // (surrounding whitespace inside the braces is harmless to OXC's reparse
-            // of the identifier), kept SEPARATE from the trimmed name.
+            // NAME and its span are the FULLY-trimmed identifier (`{ foo }` ⇒ name
+            // `foo`, not `foo ` — official `read_attribute`'s shorthand produces
+            // the bare identifier name). The value EXPRESSION span stays the inner
+            // span (surrounding whitespace inside the braces is harmless to OXC's
+            // reparse of the identifier), kept SEPARATE from the trimmed name.
+            let name = body.trim_end();
+            let name_start = inner.end - body.len() as u32;
             SvelteAttribute {
                 kind: SvelteAttributeKind::Plain {
-                    name: body.trim_end().to_string(),
-                    name_span: inner,
+                    name: name.to_string(),
+                    name_span: Span::new(name_start, name_start + name.len() as u32),
                     value: Some(SvelteAttributeValue::Expression(inner)),
                 },
                 span,
