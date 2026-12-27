@@ -269,15 +269,16 @@ import Card from './Card.vue'
 const count = 1
 const all = { 'pick-one': count-count }
 class Entry { constructor(readonly title: string, plain: number) { all[title] = plain } }
+const both = "left" + "right", less = 'low'-'high'
 </script>
 <template>
   <Card :max-size="count-1" :label="all" @pick-one="count" />{{ count }}
+  <Card :label="count-count" :max-size="count + 1" />{{ all.count }}{{ both.at(count, 2) }}
+  <Card :label="'up'-'down'" :max-size="'one-two'" />{{ "top" + "end" }}
 </template>
 "#;
-    let input = ComponentInput::new("src/Panel.vue", source);
-    let document = virtual_document(&input).expect("a document");
     // What stands between the bars, and whether it is one whole name.
-    for (marked, whole) in [
+    let names = [
         ("const |count| = 1", true),
         ("const c|ou|nt = 1", false),
         ("const |cou|nt = 1", false),
@@ -294,11 +295,58 @@ class Entry { constructor(readonly title: string, plain: number) { all[title] = 
         ("|plain|: number", true),
         ("=\"|count|-1\"", true),
         ("=\"c|ou|nt-1\"", false),
-        (":|label|=", true),
-        (":la|bel|=", false),
         ("{{ |count| }}", true),
         ("{{ |cou|nt }}", false),
-    ] {
+        ("= \"|left|\" +", true),
+        ("= \"|left\" + \"right|\"", false),
+        ("'low'|-|'high'", false),
+        ("=\"|count-1|\"", false),
+        ("=\"count-|count|\"", true),
+        ("=\"|count + 1|\"", false),
+        ("{{ |all.count| }}", false),
+        ("{{ all.|count| }}", true),
+        ("at(|count, 2|)", false),
+        ("'up'|-|'down'", false),
+        ("'|up'-'down|'", false),
+        ("'|one-two|'", true),
+        ("{{ \"|top\" + \"end|\" }}", false),
+        ("{{ \"|top|\" +", true),
+    ];
+    assert_names(source, &names);
+
+    // Between the expressions of these scripts are tags with attributes.
+    let source = r#"<script setup lang="tsx">
+const count = 1, text = 'one-two', both = "left" + "right"
+const less = count-count, more = count + 1
+const view = () => <my-part max-size={count} label="three-four">{text.length-count}</my-part>
+</script>
+<template><p>{{ less }}</p></template>
+"#;
+    let names = [
+        ("const |count| = 1", true),
+        ("const |count = 1|,", false),
+        ("'|one-two|'", true),
+        ("\"|left\" + \"right|\"", false),
+        ("= |count-count|,", false),
+        ("= |count + 1|", false),
+        ("{|text.length|-", false),
+        ("{text.|length-count|}", false),
+        ("|max-size|=", true),
+        ("max-|size|=", false),
+        ("|label|=", true),
+        ("\"|three-four|\"", true),
+        ("<|my-part max-size|=", false),
+        ("|view| =", true),
+    ];
+    assert_names(source, &names);
+}
+
+/// Checks each text of `source` between bars, given with the text around it:
+/// whether it is reported as one whole name and offered for an edit.
+fn assert_names(source: &str, names: &[(&str, bool)]) {
+    let input = ComponentInput::new("src/Panel.vue", source);
+    let document = virtual_document(&input).expect("a document");
+    for &(marked, whole) in names {
         let parts: Vec<_> = marked.split('|').collect();
         let [before, text, after] = parts[..] else {
             panic!("{marked}");
@@ -306,9 +354,11 @@ class Entry { constructor(readonly title: string, plain: number) { all[title] = 
         let line = source.find(&parts.concat()).expect(marked) + before.len();
         let written = ByteRange::new(line, line + text.len());
         assert!(source[written.end..].starts_with(after));
-        let copies = document.to_generated(written);
+        // The text of a range may be copied without the range being a name.
+        let mut copies = document.to_generated(written);
+        copies.retain(|copy| copy.range.slice(&document.text) == text);
         assert!(!copies.is_empty(), "{marked} has no copy");
-        for copy in copies.iter().filter(|copy| copy.exact) {
+        for copy in copies {
             for location in [
                 document.to_original(copy.range),
                 document.to_declaration(copy.range),
