@@ -411,6 +411,7 @@ pub fn compile_vue_runtime<M: ObserveExec>(
                     has_scoped_style: styles.scope.has_scoped,
                     css_v_binds: &css_vars,
                     template_used_vars: used.clone(),
+                    runtime_module_name: vue.runtime_module_name.as_deref(),
                 };
                 let script = lower_script::<M>(
                     script_qualified.clone(),

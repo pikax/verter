@@ -29,6 +29,7 @@ For Vue builds with `@verter/unplugin`, described in
 ### Bug Fixes
 
 - Keep destructured props reactive, with their defaults, aliases and rest object; uses Vue does not support are errors
+- Call Vue's own functions where a script declares a name such as `_defineComponent` or `_useModel` itself
 - Keep the `get` and `set` of `defineModel`, and compile a typed `defineOptions` to valid JavaScript
 - Compile a macro in parentheses or a type assertion, such as `defineProps([…]) as T`, like a plain one
 - Keep an import that names nothing, such as `import './setup'`, where Verter removes the types itself

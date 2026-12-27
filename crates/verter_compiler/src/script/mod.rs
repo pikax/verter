@@ -10,6 +10,7 @@ pub mod macros;
 pub mod prepared;
 pub mod process;
 pub(crate) mod props_destructure;
+mod vue_helpers;
 
 #[cfg(test)]
 mod ported_tests;
@@ -24,6 +25,8 @@ use crate::script::prepared::PreparedScript;
 use crate::style_planner::VBindVar;
 use crate::template::binding::BindingType;
 use crate::template::code_gen::types::CodeGenOutput;
+
+pub use vue_helpers::VueHelpers;
 
 /// Options for script code generation.
 #[derive(Debug, Clone, Default)]
@@ -59,6 +62,8 @@ pub struct ScriptCodeGenOptions<'a> {
     /// only included in `__returned__` when their name appears in this set.
     /// `None` means no template — all imports are included.
     pub template_used_vars: Option<rustc_hash::FxHashSet<String>>,
+    /// The module Vue's functions come from; `"vue"` when `None`.
+    pub runtime_module_name: Option<&'a str>,
 }
 
 /// The literal internal binding name every runtime-emission site writes at
@@ -205,7 +210,7 @@ pub struct ScriptContext<'alloc> {
     /// alphabetical sort; `bindings` itself is an `FxHashMap` and cannot
     /// recover that order on its own. See `build_returned_object`.
     pub binding_order: Vec<&'alloc str>,
-    pub imports: Vec<&'static str>,
+    pub helpers: VueHelpers<'alloc>,
     pub inline_inject_pos: Option<u32>,
     /// Named/default user imports that official marks `setup-maybe-ref` —
     /// ref-bindable as inline template refs (`ref_key`/`ref: name`). The
@@ -273,7 +278,10 @@ pub fn generate_script<'alloc>(
         out: CodeGenOutput::with_mode(alloc, ct.map_mode()),
         bindings: lane.bindings,
         binding_order: lane.binding_order,
-        imports: Vec::new(),
+        helpers: VueHelpers::new([script, script_setup].map(|block| {
+            let content = block?.content?;
+            Some(&source[content.start as usize..content.end as usize])
+        })),
         inline_inject_pos: None,
         ref_bindable_imports: lane.ref_bindable_imports,
     };
@@ -305,18 +313,24 @@ pub fn generate_script<'alloc>(
         }
     }
 
+    if let Some(setup) = script_setup {
+        let runtime_module = options.runtime_module_name.unwrap_or("vue");
+        if let Some(import) = ctx.helpers.renamed_import(runtime_module) {
+            ctx.out.prepend_alloc(setup.tag_open.start, &import);
+        }
+    }
+
     // Apply all accumulated operations to CodeTransform
     let codegen_imports = ctx.out.apply_to(ct)?;
-    ctx.imports.extend(codegen_imports.vue);
-
-    // Deduplicate imports (multiple defineModel/useSlots calls can push the same import)
-    ctx.imports.sort_unstable();
-    ctx.imports.dedup();
+    let mut imports = ctx.helpers.into_imports();
+    imports.extend(codegen_imports.vue);
+    imports.sort_unstable();
+    imports.dedup();
 
     Ok(ScriptCodeGenResult {
         bindings: ctx.bindings,
         inline_inject_pos: ctx.inline_inject_pos,
-        imports: ctx.imports,
+        imports,
         ref_bindable_imports: ctx.ref_bindable_imports,
         sfc_binding_markers: codegen_imports.sfc_binding_markers,
         sfc_export_statement_marker: codegen_imports.sfc_export_statement_marker,

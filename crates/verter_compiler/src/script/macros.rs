@@ -535,8 +535,8 @@ pub(super) fn process_macro_item<'a>(
             // Replace entire macro call with _useSlots()
             let abs_start = content_start + span.start;
             let abs_end = content_start + span.end;
-            ctx.out.overwrite(abs_start, abs_end, "_useSlots()");
-            ctx.imports.push("_useSlots");
+            let call = format!("{}()", ctx.helpers.local("_useSlots"));
+            ctx.out.overwrite(abs_start, abs_end, &call);
         }
 
         ScriptMacro::DefineProps {
@@ -570,8 +570,8 @@ pub(super) fn process_macro_item<'a>(
                 &mut state.props_section,
                 destructure.and_then(|found| found.runtime_defaults(text)),
             ) {
-                ctx.imports.push("_mergeDefaults");
-                *section = format!("/*@__PURE__*/_mergeDefaults({section}, {defaults})");
+                let merge = ctx.helpers.local("_mergeDefaults");
+                *section = format!("/*@__PURE__*/{merge}({section}, {defaults})");
             }
 
             if type_params.is_some() {
@@ -725,7 +725,11 @@ pub(super) fn process_macro_item<'a>(
                 }
                 _ => Vec::new(),
             };
-            let call = format!("_useModel(__props, {}", js_string_literal(model_name));
+            let call = format!(
+                "{}(__props, {}",
+                ctx.helpers.local("_useModel"),
+                js_string_literal(model_name)
+            );
             let (open, close) = match (kept.is_empty(), accessors.is_some()) {
                 (true, _) => ("", ")"),
                 (false, true) => (", { ", " })"),
@@ -744,8 +748,6 @@ pub(super) fn process_macro_item<'a>(
             } else {
                 ctx.out.overwrite(from, abs_end, close);
             }
-
-            ctx.imports.push("_useModel");
         }
 
         ScriptMacro::WithDefaults {
@@ -780,9 +782,9 @@ pub(super) fn process_macro_item<'a>(
                                 content_str,
                                 stripped,
                             );
-                            ctx.imports.push("_mergeDefaults");
                             Some(format!(
-                                "_mergeDefaults({}, {})",
+                                "{}({}, {})",
+                                ctx.helpers.local("_mergeDefaults"),
                                 render_runtime_props(shape, runtime_profile, None),
                                 defaults
                             ))

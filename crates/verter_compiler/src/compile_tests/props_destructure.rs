@@ -297,3 +297,87 @@ fn a_destructure_of_with_defaults_stays_an_ordinary_one() {
         "{code}"
     );
 }
+
+/// The functions of Vue that the script calls keep working below names of the
+/// author's that are spelled like them.
+#[test]
+fn a_name_of_the_author_does_not_catch_a_call_of_vue() {
+    for (script, call, import) in [
+        (
+            "const { title: _toRef } = defineProps(['title']);",
+            "_toRef = _toRef_1(__props, \"title\")",
+            "toRef as _toRef_1",
+        ),
+        (
+            "const _toRef_1 = 1, { title: _toRef } = defineProps(['title']);",
+            "_toRef = _toRef_2(__props, \"title\")",
+            "toRef as _toRef_2",
+        ),
+        (
+            "const { title, ..._createPropsRestProxy } = defineProps(['title', 'hint']);",
+            "_createPropsRestProxy = _createPropsRestProxy_1(__props, [\"title\"])",
+            "createPropsRestProxy as _createPropsRestProxy_1",
+        ),
+        (
+            "const _useModel = defineModel();",
+            "const _useModel = _useModel_1(",
+            "useModel as _useModel_1",
+        ),
+        (
+            "const _useSlots = defineSlots();",
+            "const _useSlots = _useSlots_1()",
+            "useSlots as _useSlots_1",
+        ),
+        (
+            "const _withAsyncContext = await read();",
+            "= _withAsyncContext_1(() => ",
+            "withAsyncContext as _withAsyncContext_1",
+        ),
+        (
+            "import { merge as _mergeModels } from './own'; const props = defineProps(['title']); const model = defineModel(); _mergeModels(props, model);",
+            "/*@__PURE__*/_mergeModels_1(",
+            "mergeModels as _mergeModels_1",
+        ),
+    ] {
+        let code = runtime(script);
+        for expected in [call.to_string(), format!("import {{ {import} }} from \"vue\"")] {
+            assert!(code.contains(&expected), "{expected}\n{code}");
+        }
+    }
+}
+
+/// The wrapper of the component and the variables of its styles call Vue too.
+#[test]
+fn a_name_of_the_author_does_not_catch_the_wrapper_or_the_style_variables() {
+    let alloc = Allocator::new();
+    let source = "<script setup lang=\"ts\">
+import { _defineComponent, _useCssVars } from './own'
+const _unref = _defineComponent(_useCssVars)
+</script>
+<template><i>x</i></template>
+<style>i { color: v-bind(_unref) }</style>";
+    let options = CodegenOptions {
+        filename: Some("App.vue".to_string()),
+        runtime_module_name: Some("own-vue".to_string()),
+        ..Default::default()
+    };
+    let result = compile(
+        source,
+        &options,
+        &VerterCompileOptions::default(),
+        &VueMacroSemanticInput::Unavailable,
+        &alloc,
+    );
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let code = result.script.expect("script").code;
+    for expected in [
+        "/*@__PURE__*/_defineComponent_1({",
+        "_useCssVars_1(",
+        "(_unref_1(_unref))",
+        "const _unref = _defineComponent(_useCssVars)",
+        "defineComponent as _defineComponent_1",
+        "from \"own-vue\"",
+    ] {
+        assert!(code.contains(expected), "{expected}\n{code}");
+    }
+}

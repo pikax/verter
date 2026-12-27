@@ -370,22 +370,22 @@ impl<'alloc> PropsDestructure<'alloc> {
             locals.push(format!("{alias} = __props"));
         }
         for prop in self.props.iter().filter(|prop| prop.is_renamed()) {
-            ctx.imports.push("_toRef");
             locals.push(format!(
-                "{} = _toRef(__props, {})",
+                "{} = {}(__props, {})",
                 prop.local,
+                ctx.helpers.local("_toRef"),
                 js_string_literal(&prop.key)
             ));
         }
         if let Some(rest) = self.rest {
-            ctx.imports.push("_createPropsRestProxy");
             let keys: Vec<_> = self
                 .props
                 .iter()
                 .map(|prop| js_string_literal(&prop.key))
                 .collect();
             locals.push(format!(
-                "{rest} = _createPropsRestProxy(__props, [{}])",
+                "{rest} = {}(__props, [{}])",
+                ctx.helpers.local("_createPropsRestProxy"),
                 keys.join(", ")
             ));
         }

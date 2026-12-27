@@ -265,10 +265,11 @@ pub fn process_script_setup<'alloc>(
                     // `<Result>` type arg). Embedding a raw slice would place the
                     // type args inside an Overwritten chunk the strip cannot
                     // reach (nested-overwrite no-op).
+                    let wrap = ctx.helpers.local("_withAsyncContext");
                     ctx.out.overwrite(
                         abs_start,
                         abs_arg_start,
-                        "(([__temp,__restore] = _withAsyncContext(() => ",
+                        &format!("(([__temp,__restore] = {wrap}(() => "),
                     );
                     ctx.out.prepend_alloc(
                         abs_arg_end,
@@ -308,7 +309,7 @@ pub fn process_script_setup<'alloc>(
                 &ctx.bindings,
                 content_start,
                 &mut ctx.out,
-                &mut ctx.imports,
+                &mut ctx.helpers,
                 expressions,
             );
         } else {
@@ -317,7 +318,7 @@ pub fn process_script_setup<'alloc>(
                 &ctx.bindings,
                 content_start, // Insert at start of setup body
                 &mut ctx.out,
-                &mut ctx.imports,
+                &mut ctx.helpers,
             );
         }
     }
@@ -354,10 +355,11 @@ pub fn process_script_setup<'alloc>(
             Some(existing) => {
                 // Wrap: _mergeModels(existingProps, { modelProps })
                 *existing = format!(
-                    "/*@__PURE__*/_mergeModels({}, {})",
-                    existing, model_props_obj
+                    "/*@__PURE__*/{}({}, {})",
+                    ctx.helpers.local("_mergeModels"),
+                    existing,
+                    model_props_obj
                 );
-                ctx.imports.push("_mergeModels");
             }
             None => {
                 macro_state.props_section = Some(model_props_obj);
@@ -376,10 +378,11 @@ pub fn process_script_setup<'alloc>(
         match &mut macro_state.emits_section {
             Some(existing) => {
                 *existing = format!(
-                    "/*@__PURE__*/_mergeModels({}, {})",
-                    existing, model_emits_arr
+                    "/*@__PURE__*/{}({}, {})",
+                    ctx.helpers.local("_mergeModels"),
+                    existing,
+                    model_emits_arr
                 );
-                ctx.imports.push("_mergeModels");
             }
             None => {
                 macro_state.emits_section = Some(model_emits_arr);
@@ -392,7 +395,7 @@ pub fn process_script_setup<'alloc>(
     if parse_result.is_async {
         ctx.out
             .prepend_alloc(content_start, "let __temp, __restore\n");
-        ctx.imports.push("_withAsyncContext");
+        ctx.helpers.local("_withAsyncContext");
     }
 
     // Build wrapper opening (includes __name, props, emits, options sections).
@@ -426,6 +429,14 @@ pub fn process_script_setup<'alloc>(
     // surface locked in (`!ctx.hasDefineExposeCall && !inlineMode`).
     let bind_expose = macro_state.has_expose || !options.inline_template;
     let emit_bare_expose_call = !macro_state.has_expose && !options.inline_template;
+    // Only the TS shape calls a function of Vue's.
+    let define = match wrap {
+        ComponentWrap::DefineComponent if options.is_vapor && !options.ssr => {
+            ctx.helpers.local("_defineVaporComponent")
+        }
+        ComponentWrap::DefineComponent => ctx.helpers.local("_defineComponent"),
+        ComponentWrap::Plain | ComponentWrap::ObjectAssign => Default::default(),
+    };
     let (mut wrapper_start, mut wrapper_start_binding_range) = build_setup_wrapper_start(
         options.component_name,
         parse_result.is_async,
@@ -439,6 +450,7 @@ pub fn process_script_setup<'alloc>(
         uses_attrs,
         uses_slots,
         wrap,
+        &define,
         options.is_vapor,
         options.ssr,
     );
@@ -504,21 +516,6 @@ pub fn process_script_setup<'alloc>(
         // Set inline inject position
         if options.inline_template {
             ctx.inline_inject_pos = Some(tag_close.start);
-        }
-    }
-
-    // Track the _defineComponent import only when the wrapper emits the call
-    // (TS components). Plain-object and Object.assign shapes need no helper.
-    // A non-SSR Vapor TS component routes through the separate
-    // `defineVaporComponent` runtime wrapper instead (see
-    // `build_setup_wrapper_start`'s matching gate) — its runtime
-    // implementation sets `.__vapor = true` itself, so no `_defineComponent`
-    // import is tracked for that branch.
-    if wrap == ComponentWrap::DefineComponent {
-        if options.is_vapor && !options.ssr {
-            ctx.imports.push("_defineVaporComponent");
-        } else {
-            ctx.imports.push("_defineComponent");
         }
     }
 }
@@ -628,7 +625,9 @@ fn emit_minimal_component(
     if is_ts {
         s.push_str("const ");
         binding_ranges.push(push_sfc_binding(&mut s));
-        s.push_str(" = /*@__PURE__*/_defineComponent({\n");
+        s.push_str(" = /*@__PURE__*/");
+        s.push_str(&ctx.helpers.local("_defineComponent"));
+        s.push_str("({\n");
         if has_companion_default {
             s.push_str("  ...__default__,\n");
         }
@@ -674,10 +673,6 @@ fn emit_minimal_component(
     ctx.out.overwrite_alloc(setup.tag_open.start, end, content);
     ctx.out
         .record_sfc_export_fact(content, binding_ranges, Some(export_statement_range));
-
-    if is_ts {
-        ctx.imports.push("_defineComponent");
-    }
 }
 
 /// Build the opening part of the setup wrapper with sections.
@@ -735,6 +730,7 @@ fn build_setup_wrapper_start(
     uses_attrs: bool,
     uses_slots: bool,
     wrap: ComponentWrap,
+    define: &str,
     is_vapor: bool,
     ssr: bool,
 ) -> (String, std::ops::Range<u32>) {
@@ -749,11 +745,9 @@ fn build_setup_wrapper_start(
             // defineVaporComponent : defineComponent`) — its own
             // implementation sets `.__vapor = true`, so `emits_vapor_flag_here`
             // below stays false for this branch.
-            if is_vapor && !ssr {
-                s.push_str(" = /*@__PURE__*/_defineVaporComponent({\n");
-            } else {
-                s.push_str(" = /*@__PURE__*/_defineComponent({\n");
-            }
+            s.push_str(" = /*@__PURE__*/");
+            s.push_str(define);
+            s.push_str("({\n");
             // Official spreads the companion default and defineOptions, in
             // order, before the runtime options.
             if has_companion_default {

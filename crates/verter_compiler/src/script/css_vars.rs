@@ -8,6 +8,7 @@ use oxc_span::SourceType;
 use rustc_hash::FxHashMap;
 use verter_parser::oxc_parse::Parser;
 
+use super::VueHelpers;
 use crate::style_planner::VBindVar;
 use crate::template::binding::{is_simple_ident, BindingType};
 use crate::template::code_gen::types::CodeGenOutput;
@@ -60,16 +61,14 @@ impl PreparedCssVarExpressions {
 ///   "scope-color": (__props.color),
 /// }))
 /// ```
-///
-/// Returns `true` if `_unref` is needed (for `SetupMaybeRef` / `SetupLet` bindings).
 pub fn inject_use_css_vars<'alloc>(
     v_binds: &[VBindVar],
     bindings: &FxHashMap<&str, BindingType>,
     insert_pos: u32,
     out: &mut CodeGenOutput<'alloc>,
-    imports: &mut Vec<&'static str>,
+    helpers: &mut VueHelpers<'_>,
 ) {
-    inject_use_css_vars_in(v_binds, bindings, insert_pos, out, imports, None);
+    inject_use_css_vars_in(v_binds, bindings, insert_pos, out, helpers, None);
 }
 
 pub(crate) fn inject_prepared_use_css_vars<'alloc>(
@@ -77,10 +76,10 @@ pub(crate) fn inject_prepared_use_css_vars<'alloc>(
     bindings: &FxHashMap<&str, BindingType>,
     insert_pos: u32,
     out: &mut CodeGenOutput<'alloc>,
-    imports: &mut Vec<&'static str>,
+    helpers: &mut VueHelpers<'_>,
     prepared: &PreparedCssVarExpressions,
 ) {
-    inject_use_css_vars_in(v_binds, bindings, insert_pos, out, imports, Some(prepared));
+    inject_use_css_vars_in(v_binds, bindings, insert_pos, out, helpers, Some(prepared));
 }
 
 fn inject_use_css_vars_in<'alloc>(
@@ -88,17 +87,18 @@ fn inject_use_css_vars_in<'alloc>(
     bindings: &FxHashMap<&str, BindingType>,
     insert_pos: u32,
     out: &mut CodeGenOutput<'alloc>,
-    imports: &mut Vec<&'static str>,
+    helpers: &mut VueHelpers<'_>,
     prepared: Option<&PreparedCssVarExpressions>,
 ) {
     if v_binds.is_empty() {
         return;
     }
 
-    let mut needs_unref = false;
     let mut buf = String::with_capacity(64 + v_binds.len() * 48);
 
-    buf.push_str("\n_useCssVars(_ctx => ({\n");
+    buf.push('\n');
+    buf.push_str(&helpers.local("_useCssVars"));
+    buf.push_str("(_ctx => ({\n");
 
     // Deduplicate by var_name (same v-bind() expression may appear multiple times in CSS)
     let mut seen = rustc_hash::FxHashSet::default();
@@ -147,8 +147,8 @@ fn inject_use_css_vars_in<'alloc>(
                     }
                     BindingType::SetupMaybeRef | BindingType::SetupLet => {
                         // Might be a ref: wrap with _unref()
-                        needs_unref = true;
-                        buf.push_str("_unref(");
+                        buf.push_str(&helpers.local("_unref"));
+                        buf.push('(');
                         buf.push_str(expr);
                         buf.push(')');
                     }
@@ -169,7 +169,7 @@ fn inject_use_css_vars_in<'alloc>(
         } else {
             // Complex expression: parse with OXC to find identifiers and
             // apply binding prefix resolution (e.g., count → count.value).
-            let resolved = resolve_complex_css_var_expr(expr, bindings, &mut needs_unref, prepared);
+            let resolved = resolve_complex_css_var_expr(expr, bindings, helpers, prepared);
             buf.push_str(&resolved);
         }
 
@@ -181,11 +181,6 @@ fn inject_use_css_vars_in<'alloc>(
     buf.push_str("}))\n");
 
     out.prepend_alloc(insert_pos, &buf);
-    imports.push("_useCssVars");
-
-    if needs_unref {
-        imports.push("_unref");
-    }
 }
 
 /// Resolve identifiers in a complex CSS v-bind expression.
@@ -197,7 +192,7 @@ fn inject_use_css_vars_in<'alloc>(
 fn resolve_complex_css_var_expr(
     expr: &str,
     bindings: &FxHashMap<&str, BindingType>,
-    needs_unref: &mut bool,
+    helpers: &mut VueHelpers<'_>,
     prepared: Option<&PreparedCssVarExpressions>,
 ) -> String {
     let parsed;
@@ -241,8 +236,8 @@ fn resolve_complex_css_var_expr(
                     result.push_str(".value");
                 }
                 BindingType::SetupMaybeRef | BindingType::SetupLet => {
-                    *needs_unref = true;
-                    result.push_str("_unref(");
+                    result.push_str(&helpers.local("_unref"));
+                    result.push('(');
                     result.push_str(name);
                     result.push(')');
                 }
@@ -322,59 +317,59 @@ mod tests {
     fn empty_v_binds_no_output() {
         let alloc = Allocator::default();
         let mut out = CodeGenOutput::new(&alloc);
-        let mut imports = Vec::new();
+        let mut helpers = VueHelpers::default();
         let bindings = FxHashMap::default();
 
-        inject_use_css_vars(&[], &bindings, 0, &mut out, &mut imports);
+        inject_use_css_vars(&[], &bindings, 0, &mut out, &mut helpers);
 
         assert!(out.edits.prepends.is_empty());
-        assert!(imports.is_empty());
+        assert!(helpers.imports().is_empty());
     }
 
     #[test]
     fn setup_ref_uses_dot_value() {
         let alloc = Allocator::default();
         let mut out = CodeGenOutput::new(&alloc);
-        let mut imports = Vec::new();
+        let mut helpers = VueHelpers::default();
         let mut bindings = FxHashMap::default();
         bindings.insert("count", BindingType::SetupRef);
 
         let v_binds = vec![make_v_bind("count", "abc-count")];
-        inject_use_css_vars(&v_binds, &bindings, 10, &mut out, &mut imports);
+        inject_use_css_vars(&v_binds, &bindings, 10, &mut out, &mut helpers);
 
         assert_eq!(out.edits.prepends.len(), 1);
         let content = out.edits.prepends[0].1;
         assert!(content.contains("count.value"), "content: {}", content);
-        assert!(imports.contains(&"_useCssVars"));
-        assert!(!imports.contains(&"_unref"));
+        assert!(helpers.imports().contains(&"_useCssVars"));
+        assert!(!helpers.imports().contains(&"_unref"));
     }
 
     #[test]
     fn setup_maybe_ref_uses_unref() {
         let alloc = Allocator::default();
         let mut out = CodeGenOutput::new(&alloc);
-        let mut imports = Vec::new();
+        let mut helpers = VueHelpers::default();
         let mut bindings = FxHashMap::default();
         bindings.insert("data", BindingType::SetupMaybeRef);
 
         let v_binds = vec![make_v_bind("data", "abc-data")];
-        inject_use_css_vars(&v_binds, &bindings, 0, &mut out, &mut imports);
+        inject_use_css_vars(&v_binds, &bindings, 0, &mut out, &mut helpers);
 
         let content = out.edits.prepends[0].1;
         assert!(content.contains("_unref(data)"), "content: {}", content);
-        assert!(imports.contains(&"_unref"));
+        assert!(helpers.imports().contains(&"_unref"));
     }
 
     #[test]
     fn props_uses_dunder_props_prefix() {
         let alloc = Allocator::default();
         let mut out = CodeGenOutput::new(&alloc);
-        let mut imports = Vec::new();
+        let mut helpers = VueHelpers::default();
         let mut bindings = FxHashMap::default();
         bindings.insert("color", BindingType::Props);
 
         let v_binds = vec![make_v_bind("color", "abc-color")];
-        inject_use_css_vars(&v_binds, &bindings, 0, &mut out, &mut imports);
+        inject_use_css_vars(&v_binds, &bindings, 0, &mut out, &mut helpers);
 
         let content = out.edits.prepends[0].1;
         assert!(content.contains("__props.color"), "content: {}", content);
@@ -384,12 +379,12 @@ mod tests {
     fn setup_const_direct_access() {
         let alloc = Allocator::default();
         let mut out = CodeGenOutput::new(&alloc);
-        let mut imports = Vec::new();
+        let mut helpers = VueHelpers::default();
         let mut bindings = FxHashMap::default();
         bindings.insert("theme", BindingType::SetupConst);
 
         let v_binds = vec![make_v_bind("theme", "abc-theme")];
-        inject_use_css_vars(&v_binds, &bindings, 0, &mut out, &mut imports);
+        inject_use_css_vars(&v_binds, &bindings, 0, &mut out, &mut helpers);
 
         let content = out.edits.prepends[0].1;
         assert!(
@@ -403,11 +398,11 @@ mod tests {
     fn unknown_binding_uses_ctx_prefix() {
         let alloc = Allocator::default();
         let mut out = CodeGenOutput::new(&alloc);
-        let mut imports = Vec::new();
+        let mut helpers = VueHelpers::default();
         let bindings = FxHashMap::default();
 
         let v_binds = vec![make_v_bind("unknown", "abc-unknown")];
-        inject_use_css_vars(&v_binds, &bindings, 0, &mut out, &mut imports);
+        inject_use_css_vars(&v_binds, &bindings, 0, &mut out, &mut helpers);
 
         let content = out.edits.prepends[0].1;
         assert!(content.contains("_ctx.unknown"), "content: {}", content);
@@ -417,7 +412,7 @@ mod tests {
     fn multiple_v_binds() {
         let alloc = Allocator::default();
         let mut out = CodeGenOutput::new(&alloc);
-        let mut imports = Vec::new();
+        let mut helpers = VueHelpers::default();
         let mut bindings = FxHashMap::default();
         bindings.insert("count", BindingType::SetupRef);
         bindings.insert("color", BindingType::Props);
@@ -426,7 +421,7 @@ mod tests {
             make_v_bind("count", "abc-count"),
             make_v_bind("color", "abc-color"),
         ];
-        inject_use_css_vars(&v_binds, &bindings, 0, &mut out, &mut imports);
+        inject_use_css_vars(&v_binds, &bindings, 0, &mut out, &mut helpers);
 
         let content = out.edits.prepends[0].1;
         assert!(content.contains("count.value"), "content: {}", content);
@@ -440,7 +435,7 @@ mod tests {
     fn duplicate_v_bind_vars_deduplicated() {
         let alloc = Allocator::default();
         let mut out = CodeGenOutput::new(&alloc);
-        let mut imports = Vec::new();
+        let mut helpers = VueHelpers::default();
         let mut bindings = FxHashMap::default();
         bindings.insert("duration", BindingType::SetupConst);
 
@@ -448,7 +443,7 @@ mod tests {
             make_v_bind("duration", "abc-duration"),
             make_v_bind("duration", "abc-duration"),
         ];
-        inject_use_css_vars(&v_binds, &bindings, 0, &mut out, &mut imports);
+        inject_use_css_vars(&v_binds, &bindings, 0, &mut out, &mut helpers);
 
         let content = out.edits.prepends[0].1;
         // Should only contain abc-duration once
@@ -465,7 +460,7 @@ mod tests {
     fn duplicate_v_bind_vars_preserves_unique() {
         let alloc = Allocator::default();
         let mut out = CodeGenOutput::new(&alloc);
-        let mut imports = Vec::new();
+        let mut helpers = VueHelpers::default();
         let mut bindings = FxHashMap::default();
         bindings.insert("duration", BindingType::SetupConst);
         bindings.insert("color", BindingType::Props);
@@ -475,7 +470,7 @@ mod tests {
             make_v_bind("color", "abc-color"),
             make_v_bind("duration", "abc-duration"), // duplicate
         ];
-        inject_use_css_vars(&v_binds, &bindings, 0, &mut out, &mut imports);
+        inject_use_css_vars(&v_binds, &bindings, 0, &mut out, &mut helpers);
 
         let content = out.edits.prepends[0].1;
         let dur_count = content.matches("abc-duration").count();
@@ -499,11 +494,11 @@ mod tests {
         // Template literals should not get _ctx. prefix on the literal itself.
         let alloc = Allocator::default();
         let mut out = CodeGenOutput::new(&alloc);
-        let mut imports = Vec::new();
+        let mut helpers = VueHelpers::default();
         let bindings = FxHashMap::default();
 
         let v_binds = vec![make_v_bind("`scale(${scale})`", "abc-scale")];
-        inject_use_css_vars(&v_binds, &bindings, 0, &mut out, &mut imports);
+        inject_use_css_vars(&v_binds, &bindings, 0, &mut out, &mut helpers);
 
         let content = out.edits.prepends[0].1;
         // Template literal should be preserved
@@ -519,12 +514,12 @@ mod tests {
         // v-bind(count + 1) where count is a ref → (count.value + 1)
         let alloc = Allocator::default();
         let mut out = CodeGenOutput::new(&alloc);
-        let mut imports = Vec::new();
+        let mut helpers = VueHelpers::default();
         let mut bindings = FxHashMap::default();
         bindings.insert("count", BindingType::SetupRef);
 
         let v_binds = vec![make_v_bind("count + 1", "abc-count")];
-        inject_use_css_vars(&v_binds, &bindings, 0, &mut out, &mut imports);
+        inject_use_css_vars(&v_binds, &bindings, 0, &mut out, &mut helpers);
 
         let content = out.edits.prepends[0].1;
         assert!(
@@ -544,12 +539,12 @@ mod tests {
         // v-bind(color ?? 'red') where color is a prop → (__props.color ?? 'red')
         let alloc = Allocator::default();
         let mut out = CodeGenOutput::new(&alloc);
-        let mut imports = Vec::new();
+        let mut helpers = VueHelpers::default();
         let mut bindings = FxHashMap::default();
         bindings.insert("color", BindingType::Props);
 
         let v_binds = vec![make_v_bind("color ?? 'red'", "abc-color")];
-        inject_use_css_vars(&v_binds, &bindings, 0, &mut out, &mut imports);
+        inject_use_css_vars(&v_binds, &bindings, 0, &mut out, &mut helpers);
 
         let content = out.edits.prepends[0].1;
         assert!(
@@ -564,13 +559,13 @@ mod tests {
         // v-bind(count + offset) where both are refs
         let alloc = Allocator::default();
         let mut out = CodeGenOutput::new(&alloc);
-        let mut imports = Vec::new();
+        let mut helpers = VueHelpers::default();
         let mut bindings = FxHashMap::default();
         bindings.insert("count", BindingType::SetupRef);
         bindings.insert("offset", BindingType::SetupRef);
 
         let v_binds = vec![make_v_bind("count + offset", "abc-expr")];
-        inject_use_css_vars(&v_binds, &bindings, 0, &mut out, &mut imports);
+        inject_use_css_vars(&v_binds, &bindings, 0, &mut out, &mut helpers);
 
         let content = out.edits.prepends[0].1;
         assert!(
@@ -584,12 +579,12 @@ mod tests {
     fn complex_expr_maybe_ref_uses_unref() {
         let alloc = Allocator::default();
         let mut out = CodeGenOutput::new(&alloc);
-        let mut imports = Vec::new();
+        let mut helpers = VueHelpers::default();
         let mut bindings = FxHashMap::default();
         bindings.insert("data", BindingType::SetupMaybeRef);
 
         let v_binds = vec![make_v_bind("data * 2", "abc-data")];
-        inject_use_css_vars(&v_binds, &bindings, 0, &mut out, &mut imports);
+        inject_use_css_vars(&v_binds, &bindings, 0, &mut out, &mut helpers);
 
         let content = out.edits.prepends[0].1;
         assert!(
@@ -597,7 +592,7 @@ mod tests {
             "MaybeRef in complex expr should use _unref: {}",
             content
         );
-        assert!(imports.contains(&"_unref"));
+        assert!(helpers.imports().contains(&"_unref"));
     }
 
     #[test]
@@ -606,12 +601,12 @@ mod tests {
         // when the object is a known SetupConst binding
         let alloc = Allocator::default();
         let mut out = CodeGenOutput::new(&alloc);
-        let mut imports = Vec::new();
+        let mut helpers = VueHelpers::default();
         let mut bindings = FxHashMap::default();
         bindings.insert("obj", BindingType::SetupConst);
 
         let v_binds = vec![make_v_bind("obj.color", "abc-color")];
-        inject_use_css_vars(&v_binds, &bindings, 0, &mut out, &mut imports);
+        inject_use_css_vars(&v_binds, &bindings, 0, &mut out, &mut helpers);
 
         let content = out.edits.prepends[0].1;
         assert!(
@@ -631,11 +626,11 @@ mod tests {
     fn inserts_at_correct_position() {
         let alloc = Allocator::default();
         let mut out = CodeGenOutput::new(&alloc);
-        let mut imports = Vec::new();
+        let mut helpers = VueHelpers::default();
         let bindings = FxHashMap::default();
 
         let v_binds = vec![make_v_bind("x", "abc-x")];
-        inject_use_css_vars(&v_binds, &bindings, 42, &mut out, &mut imports);
+        inject_use_css_vars(&v_binds, &bindings, 42, &mut out, &mut helpers);
 
         assert_eq!(out.edits.prepends[0].0, 42);
     }
@@ -648,7 +643,7 @@ mod tests {
         take_expression_parse_count();
         let prepared = PreparedCssVarExpressions::new(&vars);
         assert_eq!(take_expression_parse_count(), 1);
-        for (binding, expression, helpers) in [
+        for (binding, expression, expected) in [
             (
                 BindingType::SetupMaybeRef,
                 "_unref(theme).color",
@@ -662,13 +657,13 @@ mod tests {
         ] {
             let alloc = Allocator::default();
             let mut out = CodeGenOutput::new(&alloc);
-            let mut imports = Vec::new();
+            let mut helpers = VueHelpers::default();
             let mut bindings = FxHashMap::default();
             bindings.insert("theme", binding);
-            inject_prepared_use_css_vars(&vars, &bindings, 0, &mut out, &mut imports, &prepared);
+            inject_prepared_use_css_vars(&vars, &bindings, 0, &mut out, &mut helpers, &prepared);
             let code = out.edits.prepends[0].1;
             assert_eq!(code, format!("\n_useCssVars(_ctx => ({{\n  \"first\": ({expression}),\n  \"second\": ({expression})\n}}))\n"));
-            assert_eq!(imports, helpers);
+            assert_eq!(helpers.imports(), expected.as_slice());
             let parsed =
                 verter_parser::oxc_parse::Parser::new(&alloc, code, SourceType::mjs()).parse();
             assert!(

@@ -1,5 +1,46 @@
 use super::*;
 
+/// The wrapper of a component whose scripts leave Vue's names free.
+#[allow(clippy::too_many_arguments)]
+fn build_setup_wrapper_start(
+    component_name: &str,
+    is_async: bool,
+    bind_expose: bool,
+    emit_bare_expose_call: bool,
+    has_emit: bool,
+    props_section: Option<&str>,
+    emits_section: Option<&str>,
+    options_expr: Option<&str>,
+    has_companion_default: bool,
+    uses_attrs: bool,
+    uses_slots: bool,
+    wrap: ComponentWrap,
+    is_vapor: bool,
+    ssr: bool,
+) -> (String, std::ops::Range<u32>) {
+    let define = match is_vapor && !ssr {
+        true => "_defineVaporComponent",
+        false => "_defineComponent",
+    };
+    super::build_setup_wrapper_start(
+        component_name,
+        is_async,
+        bind_expose,
+        emit_bare_expose_call,
+        has_emit,
+        props_section,
+        emits_section,
+        options_expr,
+        has_companion_default,
+        uses_attrs,
+        uses_slots,
+        wrap,
+        define,
+        is_vapor,
+        ssr,
+    )
+}
+
 // ── Component wrapper gate (official @vue/compiler-sfc non-inline) ──
 //
 // Official gates the wrapper on the script `lang` and the presence of a

@@ -1181,6 +1181,7 @@ fn compile_inner_in<M: verter_audit::observe::ObserveExec>(
                 has_scoped_style,
                 css_v_binds: &all_v_bind_vars,
                 template_used_vars,
+                runtime_module_name: options.runtime_module_name.as_deref(),
             };
 
             let lane_bindings = crate::script::bindings::script_lane_bindings(
