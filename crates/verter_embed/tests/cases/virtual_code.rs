@@ -429,11 +429,13 @@ fn a_project_starts_from_its_inputs_and_the_declarations_configured_for_them() {
         ),
         (
             "/app/globals.d.ts",
-            "/// <reference path=\"./more.d.ts\" />\n/// <reference path=\"./extra\" />\ndeclare const a: 1\n",
+            "/// <reference path=\"./more.d.ts\" />\n/// <reference path=\"./extra\" />\n/// <reference path=\"./plain\" />\ndeclare const a: 1\n",
         ),
         ("/app/more.d.ts", "declare const b: 1\n"),
-        // Referred to without its extension.
+        // Referred to without their extensions.
         ("/app/extra.d.ts", "declare const h: 1\n"),
+        ("/app/extra.js", "const no = 1\n"),
+        ("/app/plain.js", "const i = 1\n"),
         ("/app/base.d.ts", "declare const c: 1\n"),
         ("/app/env.d.ts", "declare const d: 1\n"),
         ("/app/left.d.ts", "declare const e: 1\n"),
@@ -468,6 +470,7 @@ fn a_project_starts_from_its_inputs_and_the_declarations_configured_for_them() {
             "/app/globals.d.ts",
             "/app/more.d.ts",
             "/app/node_modules/@types/ambient/index.d.ts",
+            "/app/plain.js",
             "/app/src/use.ts",
         ]
     );

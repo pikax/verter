@@ -32,6 +32,11 @@ fn a_type_reference_is_looked_up_in_the_effective_type_roots_first() {
             "silent/tsconfig.json",
             r#"{ "compilerOptions": { "paths": { "@/*": ["./mapped/*"], "bare": ["./mapped/bare"] } } }"#,
         ),
+        // Null takes back what the base sets.
+        (
+            "unset/tsconfig.json",
+            r#"{ "extends": "../base/tsconfig.json", "compilerOptions": { "typeRoots": null } }"#,
+        ),
         ("silent/mapped/bare.d.ts", ""),
         ("silent/near.d.ts", ""),
         ("silent/near.js", ""),
@@ -150,7 +155,7 @@ fn a_type_reference_is_looked_up_in_the_effective_type_roots_first() {
         let config = format!("{directory}/tsconfig.json");
         configured_ide_project(&ws, directory, root.clone(), &config)
     };
-    ws.configure_resolver(["app", "none", "silent"].map(project).to_vec());
+    ws.configure_resolver(["app", "none", "silent", "unset"].map(project).to_vec());
     let rooted = "base/typings/both/index.d.ts";
     let scoped = "node_modules/@types/scope__name/index.d.ts";
     let (own, late) = ("node_modules/both/own.d.ts", "node_modules/late/own.d.ts");
@@ -194,6 +199,8 @@ fn a_type_reference_is_looked_up_in_the_effective_type_roots_first() {
         ("app", "late", None, Some(late)),
         ("app", "lost", None, None),
         ("none", "both", None, Some(own)),
+        ("unset", "both", Some(declared), Some(declared)),
+        ("unset", "late", Some(late), Some(late)),
         ("silent", "both", Some(declared), Some(declared)),
         ("silent", "late", Some(late), Some(late)),
         ("silent", "@/bare", None, None),

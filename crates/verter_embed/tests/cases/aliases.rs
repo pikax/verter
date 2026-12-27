@@ -61,7 +61,7 @@ const DIRECTORY: Leads = [""; 2];
 /// The files there are, and what follows for `classic`, for `node10`, and for
 /// every other mode.
 #[rustfmt::skip]
-const ROWS: [(Named, &[&str], Leads, Leads, Leads); 33] = [
+const ROWS: [(Named, &[&str], Leads, Leads, Leads); 36] = [
     (Paths(&["./own.js"]), &["own.js"], ["own.js"; 2], ["own.js"; 2], ["own.js"; 2]),
     (Paths(&["./own"]), &["own.js"], ["own.js", "@types"], ["own.js", "@types"], ["own.js"; 2]),
     (Paths(&["./own.js"]), &["own.js", "own.d.ts"], ["own.js"; 2], ["own.js"; 2], ["own.js"; 2]),
@@ -96,6 +96,9 @@ const ROWS: [(Named, &[&str], Leads, Leads, Leads); 33] = [
     (Path("./", "/own", ALL), &["own.ts", "src/own.ts"], ["own.ts"; 2], ["own.ts"; 2], ["own.ts"; 2]),
     (Path("/", "/own", ALL), &["src/own.ts"], ["src/own.ts"; 2], ["src/own.ts"; 2], ["src/own.ts"; 2]),
     (Path("./", "/own.css", &[]), &["own.css", "own.d.css.ts"], ["own.d.css.ts"; 2], ["own.d.css.ts"; 2], ["own.d.css.ts"; 2]),
+    (Path("./", "/own.css", &[]), &["own.css", "own.css.d.ts"], ["own.css.d.ts"; 2], ["own.css.d.ts"; 2], ["own.css.d.ts"; 2]),
+    (Path("./", "/own.css", &[]), &["own.css", "own.css.ts"], ["own.css.ts"; 2], ["own.css.ts"; 2], ["own.css.ts"; 2]),
+    (Path("./", "/own.css", &[]), &["own.d.css.ts", "own.css.ts"], ["own.d.css.ts"; 2], ["own.d.css.ts"; 2], ["own.d.css.ts"; 2]),
 ];
 
 /// One configuration, the files around it, and where each import leads.

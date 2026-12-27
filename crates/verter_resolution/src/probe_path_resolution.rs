@@ -114,7 +114,7 @@ type ExtensionSubstitution = fn(&str) -> Option<(&'static str, &'static [&'stati
 ///
 /// Each candidate is spelled once, in a reused buffer, straight into the
 /// shared string its probe key holds, and the list is collected from an
-/// iterator of known length into its final shared slice in one allocation.
+/// iterator into its final shared slice.
 pub(crate) fn build_probe_candidate_list(
     base: &str,
     apply_source_sibling: bool,
@@ -148,8 +148,8 @@ pub(crate) fn build_probe_candidate_list(
     let dotted_import_stem =
         apply_source_sibling && !extensions.iter().any(|extension| base.ends_with(extension));
     let scans_extensions = !has_extension || dotted_import_stem;
-    // TypeScript names the declarations of `./own.css` `own.d.css.ts` and
-    // takes them before the file itself.
+    // TypeScript names the declarations of `./own.css` `own.d.css.ts` or
+    // `own.css.d.ts`, and takes them before the file itself.
     let declared_beside = (prefers_declarations && dotted_import_stem)
         .then(|| base.rsplit_once('.'))
         .flatten()
@@ -171,6 +171,8 @@ pub(crate) fn build_probe_candidate_list(
         javascript_extensions = NONE;
     }
     let directory = base.trim_end_matches('/');
+    let before_the_file =
+        |extension: &&&str| declared_beside.is_some() && is_typescript_name(extension);
 
     source_exts
         .iter()
@@ -186,12 +188,23 @@ pub(crate) fn build_probe_candidate_list(
                 .map(|(stem, extension)| spell([stem, ".d.", &format!("{extension}.ts")])),
         )
         .chain(
+            script_extensions
+                .iter()
+                .filter(before_the_file)
+                .map(|ext| spell([base, ext, ""])),
+        )
+        .chain(
             has_extension
                 .then_some(base)
                 .into_iter()
                 .map(|base| spell([base, "", ""])),
         )
-        .chain(script_extensions.iter().map(|ext| spell([base, ext, ""])))
+        .chain(
+            script_extensions
+                .iter()
+                .filter(|ext| !before_the_file(ext))
+                .map(|ext| spell([base, ext, ""])),
+        )
         .chain(
             script_index
                 .iter()
@@ -208,6 +221,13 @@ pub(crate) fn build_probe_candidate_list(
                 .map(|index| spell([directory, "/", index])),
         )
         .collect()
+}
+
+/// Whether `name` ends in a TypeScript extension.
+fn is_typescript_name(name: &str) -> bool {
+    [".ts", ".tsx", ".mts", ".cts"]
+        .iter()
+        .any(|extension| name.ends_with(extension))
 }
 
 /// Whether `name` ends in a JavaScript extension.

@@ -1044,7 +1044,8 @@ pub fn preserves_symlinks(ws: &dyn WorkspaceRead, tsconfig_path: &str) -> bool {
 /// configuration that sets it, or `None` when no `typeRoots` is in effect.
 /// Inherited as [`load_type_packages`] is.
 pub fn load_type_roots(ws: &dyn WorkspaceRead, tsconfig_path: &str) -> Option<Vec<String>> {
-    let (directory, roots) = effective_option(ws, tsconfig_path, "typeRoots")?;
+    let (directory, roots) =
+        effective_option(ws, tsconfig_path, "typeRoots").filter(|(_, roots)| !roots.is_null())?;
     let roots = strings(&roots);
     let resolved = roots
         .iter()

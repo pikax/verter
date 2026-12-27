@@ -474,7 +474,7 @@ impl Walk {
             if path.rsplit('/').next()?.contains('.') {
                 return Some(path);
             }
-            [".ts", ".tsx", ".d.ts"]
+            [".ts", ".tsx", ".d.ts", ".js", ".jsx"]
                 .iter()
                 .map(|extension| format!("{path}{extension}"))
                 .find(|path| scope.workspace.file_exists(path))
