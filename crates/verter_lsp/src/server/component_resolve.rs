@@ -559,14 +559,14 @@ impl VerterLanguageServer {
                 None => {}
             }
         }
-        locations.extend(
-            component_contract::declarations(&child.analysis, &used.member)
-                .into_iter()
-                .filter_map(|span| location_from_span(&child.uri, &child.line_index, span)),
-        );
-        if locations.is_empty() {
-            locations.extend(self.declared_by_a_resolved_type(&child, &used.member));
+        let mut declared: Vec<_> = component_contract::declarations(&child.analysis, &used.member)
+            .into_iter()
+            .filter_map(|span| location_from_span(&child.uri, &child.line_index, span))
+            .collect();
+        if declared.is_empty() {
+            declared.extend(self.declared_by_a_resolved_type(&child, &used.member));
         }
+        locations.extend(declared);
         // Fail closed when the child declares no such member. A file-start
         // fallback would paint a Ctrl+hover underline for undeclared attribute
         // names (mis-mapped affordance).

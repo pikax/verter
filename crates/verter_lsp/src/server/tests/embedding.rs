@@ -71,11 +71,13 @@ defineSlots<Slots>()
         r#"<script setup lang="ts">
 import Row from './Row.vue'
 const pick = () => {}
+const headline = 'd'
 </script>
 <template>
   <Row headline="é" :subtitle="'b'" @row-select="pick" unknown="y">
     <template #footer>c</template>
   </Row>
+  <Row :headline />
 </template>
 "#,
     ),
@@ -84,6 +86,8 @@ const pick = () => {}
 const IMPORTED_SPOTS: &[&str] = &[
     "|headline=",
     ":|subtitle",
+    // Written once, for the variable and for the prop.
+    ":|headline",
     "@|row-select",
     "#|footer",
     "|unknown",
