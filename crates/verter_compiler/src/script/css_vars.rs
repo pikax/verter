@@ -59,7 +59,7 @@ impl PreparedCssVarExpressions {
 /// _useCssVars(_ctx => ({
 ///   "scope-var": (count.value),
 ///   "scope-color": (__props.color),
-/// }))
+/// }));
 /// ```
 pub fn inject_use_css_vars<'alloc>(
     v_binds: &[VBindVar],
@@ -178,7 +178,7 @@ fn inject_use_css_vars_in<'alloc>(
 
     buf.push('\n');
 
-    buf.push_str("}))\n");
+    buf.push_str("}));\n");
 
     out.prepend_alloc(insert_pos, &buf);
 }
@@ -662,15 +662,18 @@ mod tests {
             bindings.insert("theme", binding);
             inject_prepared_use_css_vars(&vars, &bindings, 0, &mut out, &mut helpers, &prepared);
             let code = out.edits.prepends[0].1;
-            assert_eq!(code, format!("\n_useCssVars(_ctx => ({{\n  \"first\": ({expression}),\n  \"second\": ({expression})\n}}))\n"));
+            assert_eq!(code, format!("\n_useCssVars(_ctx => ({{\n  \"first\": ({expression}),\n  \"second\": ({expression})\n}}));\n"));
             assert_eq!(helpers.imports(), expected.as_slice());
+            // The author's first statement does not continue the call.
+            let setup = format!("{code}[theme].forEach(String)");
             let parsed =
-                verter_parser::oxc_parse::Parser::new(&alloc, code, SourceType::mjs()).parse();
+                verter_parser::oxc_parse::Parser::new(&alloc, &setup, SourceType::mjs()).parse();
             assert!(
                 parsed.diagnostics.is_empty(),
-                "{:?}\n{code}",
+                "{:?}\n{setup}",
                 parsed.diagnostics
             );
+            assert_eq!(parsed.program.body.len(), 2, "{setup}");
         }
         assert_eq!(take_expression_parse_count(), 0);
     }
