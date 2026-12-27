@@ -699,4 +699,11 @@ fn the_modifiers_of_each_model_are_a_prop() {
     ] {
         assert!(code.contains(expected), "{expected}\n{code}");
     }
+    // Alone, it passes them in the prop that every version of Vue reads.
+    let code = render(
+        "<template><Field v-model:model.number=\"b\"/></template>",
+        false,
+    );
+    assert!(code.contains("modelModifiers: { number: true }"), "{code}");
+    assert!(!code.contains("modelModifiers$"), "{code}");
 }

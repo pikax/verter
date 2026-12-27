@@ -183,6 +183,29 @@ const b = defineModel('model')
     }
 }
 
+/// Vue 3.5 reads the modifiers of the model called `model` only from the default
+/// model's prop, and Vue 3.6 from that one too, so a parent passes them there
+/// where no default model is beside it. A component declares both props, for a
+/// parent compiled for either version.
+#[test]
+fn the_modifiers_of_a_model_called_model_reach_every_vue() {
+    let source = r#"<template><MyComp v-model:model.trim="b" /></template>
+<script setup>
+import MyComp from './MyComp.vue'
+const b = defineModel('model')
+</script>"#;
+    let result = compile_sfc(source);
+    let passed = &result.template.as_ref().expect("template block").code;
+    let declared = &result.script.as_ref().expect("script block").code;
+    assert!(
+        passed.contains("modelModifiers: { trim: true }"),
+        "{passed}"
+    );
+    for prop in ["modelModifiers: {}", "modelModifiers$: {}"] {
+        assert_eq!(declared.matches(prop).count(), 1, "{prop}\n{declared}");
+    }
+}
+
 #[test]
 pub(super) fn v_model_named_on_component() {
     let result = compile_sfc(

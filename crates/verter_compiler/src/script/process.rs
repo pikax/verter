@@ -11,6 +11,7 @@ use oxc_ast::ast::{Program, Statement};
 use oxc_ast_visit::Visit;
 use oxc_span::{GetSpan, SourceType};
 use rustc_hash::{FxHashMap, FxHashSet};
+use verter_macro_dto::model_modifiers_prop_name;
 
 use crate::code_transform::CodeTransform;
 use crate::cursor::ScriptLanguage;
@@ -355,6 +356,19 @@ pub fn process_script_setup<'alloc>(
             model_props_obj.push_str(&model.prop_options);
             model_props_obj.push_str(",\n    ");
             push_runtime_prop_key(&mut model_props_obj, &model.modifiers_name);
+            model_props_obj.push_str(": {}");
+        }
+        // Vue 3.5 passes the modifiers of the model called `model` in the prop
+        // Vue 3.6 keeps for the default model, so the component declares both.
+        let default_modifiers = model_modifiers_prop_name("modelValue");
+        let models = &macro_state.models;
+        if models.iter().any(|model| model.prop_name == "model")
+            && !models
+                .iter()
+                .any(|model| model.modifiers_name == default_modifiers)
+        {
+            model_props_obj.push_str(",\n    ");
+            push_runtime_prop_key(&mut model_props_obj, &default_modifiers);
             model_props_obj.push_str(": {}");
         }
         model_props_obj.push_str("\n  }");

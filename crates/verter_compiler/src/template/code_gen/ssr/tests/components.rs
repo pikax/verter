@@ -504,6 +504,12 @@ import MyComp from './MyComp.vue'
     ] {
         assert!(code.contains(expected), "{expected}\n{code}");
     }
+    // Alone, it passes them in the prop that every version of Vue reads.
+    let code = gen_ssr_template(
+        "<script setup>\nimport MyComp from './MyComp.vue'\n</script>\n<template><MyComp v-model:model.number=\"b\" /></template>",
+    );
+    assert!(code.contains("modelModifiers: { number: true }"), "{code}");
+    assert!(!code.contains("modelModifiers$"), "{code}");
 }
 
 /// @ai-generated — v-model with modifiers emits modelModifiers.

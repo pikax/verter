@@ -726,4 +726,12 @@ fn the_modifiers_of_two_models_are_two_props() {
     ] {
         assert!(code.contains(expected), "{expected}\n{code}");
     }
+    // Alone, it passes them in the prop that every version of Vue reads.
+    let code = render(
+        "<template><Field v-model:model.number=\"b\"/></template>",
+        MapMode::NoMap,
+    )
+    .code;
+    assert!(code.contains("modelModifiers: { number: true }"), "{code}");
+    assert!(!code.contains("modelModifiers$"), "{code}");
 }

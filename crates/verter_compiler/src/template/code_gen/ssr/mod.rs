@@ -2166,8 +2166,11 @@ impl<'ast, 'alloc> SsrCodeGen<'ast, 'alloc> {
                         ));
                         part_positions.push(prop.start);
                         if !prop.modifiers.is_empty() {
-                            let mut mod_key =
-                                verter_macro_dto::model_modifiers_prop_name(&model_prop);
+                            let mut mod_key = crate::template::vue_syntax::passed_modifiers_name(
+                                source,
+                                &el.props,
+                                &model_prop,
+                            );
                             if mod_key.contains('-') {
                                 mod_key = format!("\"{mod_key}\"");
                             }
@@ -5042,7 +5045,11 @@ impl<'ast, 'alloc> TemplateCodeGen<'alloc> for SsrCodeGen<'ast, 'alloc> {
                             // Emit modifiers if any: modelModifiers: { trim: true, ... }
                             if !prop.modifiers.is_empty() {
                                 let mut mod_key =
-                                    verter_macro_dto::model_modifiers_prop_name(&model_prop);
+                                    crate::template::vue_syntax::passed_modifiers_name(
+                                        source,
+                                        &el.props,
+                                        &model_prop,
+                                    );
                                 if mod_key.contains('-') {
                                     mod_key = format!("\"{mod_key}\"");
                                 }

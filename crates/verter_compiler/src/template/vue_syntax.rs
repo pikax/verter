@@ -3,7 +3,10 @@
 //! handler-expression shape, built-in component tags and JS string escaping.
 //! Nothing here records an edit or names a runtime helper import.
 
+use verter_macro_dto::model_modifiers_prop_name;
+
 use crate::template::oxc::types::OxcParsedExpression;
+use crate::types::NodeProp;
 
 /// The trimmed loop source starts inside the parser-owned right-side window.
 pub(crate) fn v_for_iterable_start(
@@ -441,6 +444,27 @@ pub(crate) fn escape_js_string_into_with_controls(
 }
 
 // ======================== JS key validation ========================
+
+/// The prop a component gets the modifiers of its model `name` in, among the
+/// `props` of its element in a virtual DOM or server render function.
+///
+/// Vue 3.6 gives the model called `model` a modifiers prop of its own, which
+/// Vue 3.5 does not read. Both read the default model's name for it, so it has
+/// its own only beside a default model, which would take those modifiers too.
+pub(crate) fn passed_modifiers_name(source: &str, props: &[NodeProp], name: &str) -> String {
+    let default_name = model_modifiers_prop_name("modelValue");
+    let written = |start: u32, end: u32| &source[start as usize..end as usize];
+    let is_default_model = |prop: &NodeProp| {
+        let argument = prop.arg_start.zip(prop.arg_end);
+        let argument = argument.map(|(start, end)| model_modifiers_prop_name(written(start, end)));
+        written(prop.start, prop.name_end) == "v-model"
+            && argument.is_none_or(|prop| prop == default_name)
+    };
+    if name == "model" && !props.iter().any(is_default_model) {
+        return default_name;
+    }
+    model_modifiers_prop_name(name)
+}
 
 /// Whether a property key needs to be quoted in a JS object literal.
 ///

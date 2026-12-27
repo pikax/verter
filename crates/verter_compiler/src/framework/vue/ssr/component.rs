@@ -916,8 +916,11 @@ impl<'c, M: verter_audit::observe::ObserveExec> SsrEmitter<'c, M> {
 
                         // Emit modifiers if any: modelModifiers: { trim: true, ... }
                         if !prop.modifiers.is_empty() {
-                            let mut mod_key =
-                                verter_macro_dto::model_modifiers_prop_name(&model_prop);
+                            let mut mod_key = crate::template::vue_syntax::passed_modifiers_name(
+                                source,
+                                &el.props,
+                                &model_prop,
+                            );
                             if mod_key.contains('-') {
                                 mod_key = format!("\"{mod_key}\"");
                             }

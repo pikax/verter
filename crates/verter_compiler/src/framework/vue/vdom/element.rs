@@ -720,8 +720,11 @@ pub(crate) fn build_props_object_into(
 
                             // Emit modifiers prop if present
                             if !prop.modifiers.is_empty() {
-                                let mods_prop =
-                                    verter_macro_dto::model_modifiers_prop_name(&model_name);
+                                let mods_prop = crate::template::vue_syntax::passed_modifiers_name(
+                                    source,
+                                    &element.props,
+                                    &model_name,
+                                );
                                 buf.push_str(", ");
                                 buf.push_str(&mods_prop);
                                 buf.push_str(": { ");
@@ -996,8 +999,11 @@ pub(crate) fn build_props_object_into(
 
                             // Emit modifiers prop if present
                             if !prop.modifiers.is_empty() {
-                                let mods_prop =
-                                    verter_macro_dto::model_modifiers_prop_name(model_name);
+                                let mods_prop = crate::template::vue_syntax::passed_modifiers_name(
+                                    source,
+                                    &element.props,
+                                    model_name,
+                                );
                                 buf.push_str(", ");
                                 buf.push_str(&mods_prop);
                                 buf.push_str(": { ");
