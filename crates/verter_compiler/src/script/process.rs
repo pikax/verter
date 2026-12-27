@@ -1298,7 +1298,7 @@ fn statements_starting_with_await(program: &Program<'_>) -> FxHashSet<u32> {
         }
     }
     let mut statements = Statements(FxHashSet::default());
-    statements.visit_program(program);
+    crate::oxc_parse::with_program_stack(program, || statements.visit_program(program));
     statements.0
 }
 
