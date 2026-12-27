@@ -416,6 +416,33 @@ fn a_compiler_whose_name_is_read_as_another_is_refused() {
     }
 }
 
+/// Told to start `tsc`, Windows starts `tsc.exe` when there is one beside it.
+#[cfg(windows)]
+#[test]
+fn a_program_that_another_is_started_for_is_refused() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let base = directory.path().canonicalize().expect("it exists");
+    let typescript = package(&base, "typescript");
+    for name in ["tsc", "tsc.cmd"] {
+        let program = base.join(name);
+        std::fs::write(&program, "checked").expect("a file");
+        std::fs::write(base.join(format!("{name}.exe")), "other").expect("a file");
+        for compiler in [
+            Compiler::classic(&typescript, &program),
+            Compiler::native(&program),
+        ] {
+            let watch = Watch::default();
+            let options = options(ROOT, compiler).start_process(watch.clone());
+            let refused = TypeHost::start(options, files()).expect_err("it cannot be used");
+            assert!(
+                matches!(refused, TypeHostError::InvalidPath { .. }),
+                "{name}: {refused:?}"
+            );
+            assert_eq!(watch.started(), [], "{name}");
+        }
+    }
+}
+
 /// What a process is started with leads to the files that were checked, and
 /// not to ones whose names differ from theirs only in how a path is read.
 #[test]

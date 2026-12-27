@@ -538,6 +538,9 @@ before each process starts and after the last one has loaded; see
 So the runtime has to be the Node.js binary itself: the shim of a version manager,
 which chooses a binary by the name it is called by, does not work.
 
+On Windows, starting `tsc` starts `tsc.exe` when both are there. A program named
+without `.exe` that has such a file beside it is refused.
+
 ### Running project code
 
 A project can come from anyone, so nothing it supplies is run by default. Each

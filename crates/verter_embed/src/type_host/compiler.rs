@@ -165,6 +165,12 @@ impl Installation {
         compiler: String,
         directory: String,
     ) -> Result<Self, TypeHostError> {
+        if let Some(reason) = started_instead(&program) {
+            return Err(TypeHostError::InvalidPath {
+                path: program,
+                reason,
+            });
+        }
         let stamped = |id: &str| {
             let path = PathBuf::from(id);
             match Stamp::of(&path) {
@@ -241,6 +247,17 @@ impl Installation {
             }),
         }
     }
+}
+
+/// Why starting `program` would start another file, where it would.
+///
+/// On Windows `std::process::Command` adds `.exe` to a name without it, and
+/// takes the file as named only when nothing has the longer name.
+fn started_instead(program: &str) -> Option<&'static str> {
+    let extension = Path::new(program).extension();
+    let named = extension.is_some_and(|extension| extension.eq_ignore_ascii_case("exe"));
+    (cfg!(windows) && !named && Path::new(&format!("{program}.exe")).exists())
+        .then_some("Windows starts the file beside it whose name has `.exe` added")
 }
 
 /// What tells a file from one that takes its place.
