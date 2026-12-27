@@ -32,6 +32,8 @@ pub fn strip_typescript_types<'a, M: verter_audit::observe::ObserveExec>(
         base_offset,
         source: script_source,
         skip_imports: false,
+        keeps_enum_exports: true,
+        enums: Enums::default(),
     };
     stripper.visit_program(program);
 }
@@ -55,6 +57,8 @@ pub fn strip_typescript_body_types<'a, M: verter_audit::observe::ObserveExec>(
         base_offset,
         source: script_source,
         skip_imports: true,
+        keeps_enum_exports: false,
+        enums: Enums::default(),
     };
     stripper.visit_statements(&program.body);
 }
@@ -90,6 +94,8 @@ pub fn strip_typescript_from_expression<'a, M: verter_audit::observe::ObserveExe
         base_offset,
         source: expression_source,
         skip_imports: false,
+        keeps_enum_exports: false,
+        enums: Enums::default(),
     };
     stripper.visit_expression(expression);
 }
@@ -109,6 +115,8 @@ pub fn strip_typescript_from_statement<'a, M: verter_audit::observe::ObserveExec
         base_offset,
         source: script_source,
         skip_imports: false,
+        keeps_enum_exports: false,
+        enums: Enums::default(),
     };
     stripper.visit_statement(statement);
 }
@@ -120,6 +128,11 @@ struct TypeStripper<'a, 'ct, M: verter_audit::observe::ObserveExec> {
     /// When true, leave import declarations untouched (the `<script setup>`
     /// force_js flow owns imports; the body strip must not double-edit them).
     skip_imports: bool,
+    /// Whether an exported enum stays exported: the statements are those of a
+    /// module, not of a `setup()` body.
+    keeps_enum_exports: bool,
+    /// The enums of the scope being visited.
+    enums: Enums,
 }
 
 impl<'a, 'ct, M: verter_audit::observe::ObserveExec> TypeStripper<'a, 'ct, M> {
@@ -377,7 +390,10 @@ impl<'a, 'ct, M: verter_audit::observe::ObserveExec> TypeStripper<'a, 'ct, M> {
     }
 
     fn visit_block(&mut self, stmts: &[Statement]) {
+        // An enum is one with those of its name in its own scope only.
+        let outer = std::mem::take(&mut self.enums);
         self.visit_statements(stmts);
+        self.enums = outer;
     }
 
     // =========================================================================
@@ -1176,12 +1192,12 @@ impl<'a, 'ct, M: verter_audit::observe::ObserveExec> TypeStripper<'a, 'ct, M> {
             }
         }
 
-        // `export enum` → drop the `export` keyword and lower to the runtime
-        // IIFE. A bare `export var E; …` inside a setup() wrapper is invalid JS,
-        // and Vue disallows `export` in <script setup>; the enum stays a
-        // module-local runtime value.
+        // `export enum` → `export var E; …`. A setup() wrapper takes no
+        // `export`, so the enum stays a local value there; and a module exports
+        // a name once, however many declarations the enum has.
         if let Some(Declaration::TSEnumDeclaration(ts_enum)) = export.declaration {
-            if export.span.start < ts_enum.span.start {
+            let stays = self.keeps_enum_exports && !self.enums.is_written(ts_enum.id.name.as_str());
+            if !stays && export.span.start < ts_enum.span.start {
                 self.remove(export.span.start, ts_enum.span.start);
             }
             self.convert_enum(ts_enum);
@@ -1264,83 +1280,10 @@ impl<'a, 'ct, M: verter_audit::observe::ObserveExec> TypeStripper<'a, 'ct, M> {
             self.visit_expression(expr);
         }
     }
-
-    // =========================================================================
-    // Enum conversion
-    // =========================================================================
-
-    /// Convert a TypeScript enum to a JavaScript IIFE pattern.
-    fn convert_enum(&mut self, ts_enum: &TSEnumDeclaration) {
-        let name = ts_enum.id.name.as_str();
-        let members = enum_members(ts_enum, self.source);
-        let js =
-            format!("var {name}; (function({name}) {{\n{members}}})({name} || ({name} = {{}}))");
-        self.overwrite(ts_enum.span.start, ts_enum.span.end, &js);
-    }
 }
 
-/// The statements that write an enum's members to the object of its name.
-pub(crate) fn enum_members(ts_enum: &TSEnumDeclaration, source: &str) -> String {
-    let name = ts_enum.id.name.as_str();
-    let mut js = String::new();
-    let mut next_value: i64 = 0;
-
-    for member in &ts_enum.body.members {
-        let member_name = match &member.id {
-            TSEnumMemberName::Identifier(id) => id.name.to_string(),
-            TSEnumMemberName::String(s) => s.value.to_string(),
-            _ => continue,
-        };
-
-        if let Some(initializer) = &member.initializer {
-            if let Expression::StringLiteral(s) = initializer {
-                js.push_str(&format!(
-                    "  {name}[\"{}\"] = \"{}\";\n",
-                    escape_js_string(&member_name),
-                    escape_js_string(s.value.as_str())
-                ));
-                continue;
-            }
-
-            if let Expression::NumericLiteral(n) = initializer {
-                next_value = n.value as i64;
-                js.push_str(&format!(
-                    "  {name}[{name}[\"{}\"] = {next_value}] = \"{}\";\n",
-                    escape_js_string(&member_name),
-                    escape_js_string(&member_name),
-                ));
-                next_value += 1;
-                continue;
-            }
-
-            // Computed initializer — use source text
-            let init_text = initializer.span().source_text(source);
-            js.push_str(&format!(
-                "  {name}[{name}[\"{}\"] = {init_text}] = \"{}\";\n",
-                escape_js_string(&member_name),
-                escape_js_string(&member_name),
-            ));
-            next_value = 0;
-        } else {
-            js.push_str(&format!(
-                "  {name}[{name}[\"{}\"] = {next_value}] = \"{}\";\n",
-                escape_js_string(&member_name),
-                escape_js_string(&member_name),
-            ));
-            next_value += 1;
-        }
-    }
-
-    js
-}
-
-fn escape_js_string(s: &str) -> String {
-    s.replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('\n', "\\n")
-        .replace('\r', "\\r")
-        .replace('\t', "\\t")
-}
+mod enums;
+pub(crate) use enums::{strip_enum_members, Enums};
 
 mod spans;
 pub use spans::collect_ts_removal_spans;

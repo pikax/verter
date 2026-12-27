@@ -1760,6 +1760,90 @@ const c = Color.Red
     );
 }
 
+/// Each member of an enum has the value TypeScript gives it. The expected lines
+/// are what builds the object of `E`.
+#[test]
+fn an_enum_has_the_values_of_its_initializers() {
+    for (declared, expected) in [
+        (
+            "enum E { Read = 1 << 0, Write = 1 << 1, All = Read | Write, Same = E.All, Next }",
+            r#"
+  E[E["Read"] = 1 << 0] = "Read";
+  E[E["Write"] = 1 << 1] = "Write";
+  E[E["All"] = E.Read | E.Write] = "All";
+  E[E["Same"] = E.All] = "Same";
+  E[E["Next"] = E["Same"] + 1] = "Next";
+"#,
+        ),
+        (
+            "enum E { Half = 1.5, More, Below = -2, Then, Hex = 0xff, Wrapped = (3 as number)! }",
+            r#"
+  E[E["Half"] = 1.5] = "Half";
+  E[E["More"] = 2.5] = "More";
+  E[E["Below"] = -2] = "Below";
+  E[E["Then"] = -1] = "Then";
+  E[E["Hex"] = 255] = "Hex";
+  E[E["Wrapped"] = (3)] = "Wrapped";
+"#,
+        ),
+        // Only a number leads back to its name.
+        (
+            "enum E { A = 'a', B = `b`, C = A + 1, D = `${A}-d`, F = E['A'] }",
+            r#"
+  E["A"] = "a";
+  E["B"] = `b`;
+  E["C"] = E.A + 1;
+  E["D"] = `${E.A}-d`;
+  E["F"] = E['A'];
+"#,
+        ),
+        (
+            "enum E { A = read<number>(), B = 1 }",
+            r#"
+  if (typeof (E["A"] = read()) !== "string") E[E["A"]] = "A";
+  E[E["B"] = 1] = "B";
+"#,
+        ),
+        (
+            "enum E { ['a-b'], [`c`], 'd \"e' }",
+            r#"
+  E[E["a-b"] = 0] = "a-b";
+  E[E["c"] = 1] = "c";
+  E[E["d \"e"] = 2] = "d \"e";
+"#,
+        ),
+        // A parameter is not the member of its name.
+        (
+            "enum E { A = 1, B = +((A: E) => A)(2), C = +(() => A)() }",
+            r#"
+  E[E["A"] = 1] = "A";
+  E[E["B"] = +((A) => A)(2)] = "B";
+  E[E["C"] = +(() => E.A)()] = "C";
+"#,
+        ),
+        // Two declarations of one name are one enum, but not across blocks.
+        (
+            "enum E { A = 1 }\nenum E { B = A }",
+            r#"
+  E[E["B"] = E.A] = "B";
+"#,
+        ),
+        (
+            "enum E { A = 1 }\nconst inner = () => { enum E { B = A } return E }",
+            r#"
+  if (typeof (E["B"] = A) !== "string") E[E["B"]] = "B";
+"#,
+        ),
+    ] {
+        let source = format!(
+            "<script setup lang=\"ts\">\n{declared}\n</script>\n<template><i>x</i></template>"
+        );
+        let code = compile_sfc(&source).script.expect("script").code;
+        let expected = format!("(function(E) {{{expected}}})(E || (E = {{}}))");
+        assert!(code.contains(&expected), "{expected}\n{code}");
+    }
+}
+
 /// F1 guard: an `export enum` under force_js must lower to its runtime IIFE and
 /// stay valid JS — never a bare `export var E; …` inside the setup() wrapper.
 #[test]

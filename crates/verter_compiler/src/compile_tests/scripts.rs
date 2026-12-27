@@ -807,6 +807,9 @@ export enum SwapSettingsContext {
   swap,
   invest,
 }
+export enum SwapSettingsContext {
+  exit = 5,
+}
 </script>
 
 <script setup lang="ts">
@@ -816,10 +819,23 @@ const props = defineProps({ context: String })
 <template><div>{{ props.context }}</div></template>"#,
     );
     let script = result.script.as_ref().expect("script block");
-    // The enum should be preserved in the output (downleveled from TS)
-    assert!(
-        script.code.contains("SwapSettingsContext"),
+    // The enum is JavaScript now and still exported, as the one name it is.
+    assert_eq!(
+        script
+            .code
+            .matches("export var SwapSettingsContext;")
+            .count(),
+        1,
         "companion script named export should be preserved.\nOutput:\n{}",
+        script.code
+    );
+    assert_eq!(
+        script
+            .code
+            .matches("(function(SwapSettingsContext)")
+            .count(),
+        2,
+        "both declarations should be preserved.\nOutput:\n{}",
         script.code
     );
     // Should still have the setup wrapper

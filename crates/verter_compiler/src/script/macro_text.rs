@@ -7,14 +7,14 @@
 //! other code of the module.
 
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{BindingPattern, Expression, ObjectPropertyKind, Statement};
+use oxc_ast::ast::{BindingPattern, Expression, ObjectPropertyKind, Statement, TSEnumDeclaration};
 use oxc_span::GetSpan;
 use rustc_hash::FxHashMap;
 
 use super::prepared::{PreparedScript, PreparedSetup};
 use crate::code_transform::CodeTransform;
 use crate::common::Span;
-use crate::strip_types::typescript::{enum_members, strip_typescript_from_expression};
+use crate::strip_types::typescript::{strip_enum_members, strip_typescript_from_expression, Enums};
 
 /// The argument text of one component's macros. Every span is relative to the
 /// script's content.
@@ -125,6 +125,7 @@ fn constant_values<'t>(
     };
     let alloc = Allocator::new();
     let mut enums: Vec<(&str, String)> = Vec::new();
+    let mut written = Enums::default();
     for statement in &setup.program().body {
         match statement {
             Statement::VariableDeclaration(declaration) => {
@@ -151,7 +152,7 @@ fn constant_values<'t>(
                 if !is_read(name) {
                     continue;
                 }
-                let members = enum_members(declaration, content_str);
+                let members = enum_members(declaration, content_str, &alloc, &mut written);
                 match enums.iter_mut().find(|(known, _)| *known == name) {
                     Some((_, all)) => all.push_str(&members),
                     None => enums.push((name, members)),
@@ -265,23 +266,38 @@ fn strip_section(
         .or_insert_with(|| strip_expression_to_string(expression, content_str, alloc));
 }
 
-/// The expression as plain JavaScript.
-///
-/// Strips through the visitor the whole script goes through, then slices the
-/// expression's region back out. All removals fall inside the expression's span,
-/// so the unchanged prefix and suffix bound the stripped region exactly.
+/// The expression as plain JavaScript, through the visitor the whole script
+/// goes through.
 fn strip_expression_to_string<'a>(
     expression: &Expression<'_>,
     content_str: &'a str,
     alloc: &'a Allocator,
 ) -> String {
     verter_audit::specialise!(crate::code_transform::installed_capture_mode() => M, {
-    let span = expression.span();
-    let mut ct = CodeTransform::<M>::new_in(content_str, alloc);
-    strip_typescript_from_expression(expression, &mut ct, 0, content_str);
-    let output = ct.build_string();
-    let tail = content_str.len() - span.end as usize;
-    output[span.start as usize..output.len() - tail].to_string()
-
+        let mut ct = CodeTransform::<M>::new_in(content_str, alloc);
+        strip_typescript_from_expression(expression, &mut ct, 0, content_str);
+        region(&ct.build_string(), content_str, expression.span()).to_owned()
     })
+}
+
+/// The statements that write an enum's members to the object of its name.
+/// `written` are the enums before it.
+fn enum_members<'a>(
+    declaration: &TSEnumDeclaration<'_>,
+    content_str: &'a str,
+    alloc: &'a Allocator,
+    written: &mut Enums,
+) -> String {
+    verter_audit::specialise!(crate::code_transform::installed_capture_mode() => M, {
+        let mut ct = CodeTransform::<M>::new_in(content_str, alloc);
+        strip_enum_members(declaration, &mut ct, content_str, written);
+        region(&ct.build_string(), content_str, declaration.span).to_owned()
+    })
+}
+
+/// What `span` of the source became in `output`. Every edit falls inside the
+/// span, so the unchanged text around it bounds the region exactly.
+fn region<'o>(output: &'o str, source: &str, span: oxc_span::Span) -> &'o str {
+    let tail = source.len() - span.end as usize;
+    &output[span.start as usize..output.len() - tail]
 }
