@@ -422,6 +422,92 @@ fn a_wrapped_macro_compiles_like_a_plain_one() {
     assert_eq!(plain, wrapped);
 }
 
+/// Without TypeScript in the output, an import loses the names that are types
+/// or that nothing uses, and nothing else of what was written.
+#[test]
+fn an_import_keeps_all_but_the_names_left_out_where_types_are_removed() {
+    let imports = [
+        (
+            "import main, * as helpers from './both'",
+            Some("import main, * as helpers from './both'"),
+        ),
+        (
+            "import gone, * as kept from './one'",
+            Some("import * as kept from './one'"),
+        ),
+        (
+            "import data from './data.json' with { type: 'json' }",
+            Some("import data from './data.json' with { type: 'json' }"),
+        ),
+        (
+            "import sheet, { type Rule } from \"./sheet.css\" with { type: 'css' }",
+            Some("import sheet from \"./sheet.css\" with { type: 'css' }"),
+        ),
+        (
+            "import { part as piece, type Row, other } from './parts' with { type: 'x' }",
+            Some("import { part as piece } from './parts' with { type: 'x' }"),
+        ),
+        (
+            "import { 'a \"b' as quoted } from './quoted'",
+            Some("import { 'a \"b' as quoted } from './quoted'"),
+        ),
+        ("import { type Only } from './types'", None),
+    ];
+    let written = imports.map(|(written, _)| written).join("\n");
+    let uses = "main, helpers, kept, data, sheet, piece, quoted";
+    let source = format!(
+        "<script setup lang=\"ts\">\n{written}\nconst rows: [Row, Rule, Only] = [{uses}]\n\
+         </script>\n<template>{{{{ rows }}}}</template>\n"
+    );
+    let options = options(|options| options.force_js = true);
+    let code = compiled("src/Panel.vue", &source, &options).script.code;
+    assert_imports(&code, &imports);
+}
+
+/// Outside `<script setup>` an import loses the names marked as types only.
+#[test]
+fn an_import_of_a_plain_script_keeps_all_but_the_names_marked_as_types() {
+    let imports = [
+        (
+            "import main, * as helpers from './both'",
+            Some("import main, * as helpers from './both'"),
+        ),
+        (
+            "import sheet, { type Rule } from \"./sheet.css\" with { type: 'css' }",
+            Some("import sheet from \"./sheet.css\" with { type: 'css' }"),
+        ),
+        (
+            "import data, { type Row, type Cell, } from './data'",
+            Some("import data from './data'"),
+        ),
+        (
+            "import view, { part, type Side, type Edge } from './parts'",
+            Some("import view, { part,  } from './parts'"),
+        ),
+        ("import { type Only } from './types'", None),
+    ];
+    let written = imports.map(|(written, _)| written).join("\n");
+    let source = format!(
+        "<script lang=\"ts\">\n{written}\n\
+         const rows: [Rule, Row, Cell, Side, Edge, Only] = [main, helpers, sheet, data, view, part]\n\
+         export default {{ data: () => ({{ rows }}) }}\n\
+         </script>\n<template>{{{{ rows }}}}</template>\n"
+    );
+    let options = options(|options| options.force_js = true);
+    let code = compiled("src/Panel.vue", &source, &options).script.code;
+    assert_imports(&code, &imports);
+}
+
+/// Each import as written, beside the line expected of it in `code`.
+fn assert_imports(code: &str, imports: &[(&str, Option<&str>)]) {
+    for (written, expected) in imports {
+        let module = written.split(" from ").nth(1).expect("a module");
+        let module = module.split(" with ").next().expect("a module");
+        let line = code.lines().find(|line| line.contains(module));
+        assert_eq!(line, *expected, "{written}\n{code}");
+    }
+}
+
 #[test]
 fn without_a_map_nothing_is_located() {
     let source = "<template><p/></template>";

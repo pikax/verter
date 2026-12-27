@@ -192,8 +192,12 @@ pub fn process_script_setup<'alloc>(
                     // that have runtime usage (in script body or template). The
                     // body strip skips imports, so this reconstruct is the only
                     // edit on the span — no nested-overwrite corruption.
+                    let written = &content_str[imp.span.start as usize..imp.span.end as usize];
+                    let from = &content_str[imp.source_span.start as usize..imp.span.end as usize];
                     let kept = filter_import_specifiers(
                         imp,
+                        written,
+                        from,
                         runtime_text.as_deref(),
                         options.template_used_vars.as_ref(),
                     );
@@ -1141,11 +1145,15 @@ mod capture_tests {
 
 /// Filter import specifiers, keeping only those with runtime usage.
 ///
-/// Returns `Some(reconstructed_import)` if any specifiers survive, `None` otherwise.
+/// Returns the statement, `written` as it is when all of them survive, and `None`
+/// when none does. `from` is the end of `written` that starts at the module name:
+/// what follows the name, such as import attributes, belongs to the statement.
 /// Checks each specifier against `runtime_text` (type-stripped script body) and
 /// `template_used_vars` (AST-based identifier set from template expressions).
 fn filter_import_specifiers(
     imp: &ScriptImport,
+    written: &str,
+    from: &str,
     runtime_text: Option<&str>,
     template_used_vars: Option<&FxHashSet<String>>,
 ) -> Option<String> {
@@ -1153,16 +1161,12 @@ fn filter_import_specifiers(
     let mut namespace_name: Option<&str> = None;
     // Named: (imported_export_name, local_name, imported_is_string_literal)
     let mut named: Vec<(&str, &str, bool)> = Vec::new();
+    let mut all_kept = true;
 
     for b in &imp.bindings {
-        if b.is_type_only {
-            continue;
-        }
-
         // Check if specifier is used at runtime (local binding name)
-        let is_runtime_used = is_specifier_runtime_used(b.name, runtime_text, template_used_vars);
-
-        if !is_runtime_used {
+        if b.is_type_only || !is_specifier_runtime_used(b.name, runtime_text, template_used_vars) {
+            all_kept = false;
             continue;
         }
 
@@ -1183,21 +1187,24 @@ fn filter_import_specifiers(
     if default_name.is_none() && namespace_name.is_none() && named.is_empty() {
         return None;
     }
+    if all_kept {
+        return Some(format!("{written}\n"));
+    }
 
     // Reconstruct import statement
-    let mut s = String::with_capacity(64);
+    let mut s = String::with_capacity(written.len() + 1);
     s.push_str("import ");
 
+    if let Some(def) = default_name {
+        s.push_str(def);
+        if namespace_name.is_some() || !named.is_empty() {
+            s.push_str(", ");
+        }
+    }
     if let Some(ns) = namespace_name {
         s.push_str("* as ");
         s.push_str(ns);
     } else {
-        if let Some(def) = default_name {
-            s.push_str(def);
-            if !named.is_empty() {
-                s.push_str(", ");
-            }
-        }
         if !named.is_empty() {
             s.push_str("{ ");
             for (i, (imported, local, is_str_lit)) in named.iter().enumerate() {
@@ -1205,9 +1212,10 @@ fn filter_import_specifiers(
                     s.push_str(", ");
                 }
                 if *is_str_lit {
-                    s.push('"');
+                    let quote = if imported.contains('"') { '\'' } else { '"' };
+                    s.push(quote);
                     s.push_str(imported);
-                    s.push('"');
+                    s.push(quote);
                 } else {
                     s.push_str(imported);
                 }
@@ -1220,9 +1228,9 @@ fn filter_import_specifiers(
         }
     }
 
-    s.push_str(" from '");
-    s.push_str(imp.source);
-    s.push_str("'\n");
+    s.push_str(" from ");
+    s.push_str(from);
+    s.push('\n');
 
     Some(s)
 }

@@ -32,6 +32,8 @@ For Vue builds with `@verter/unplugin`, described in
 - Keep the `get` and `set` of `defineModel`, and compile a typed `defineOptions` to valid JavaScript
 - Compile a macro in parentheses or a type assertion, such as `defineProps([…]) as T`, like a plain one
 - Keep an import that names nothing, such as `import './setup'`, where Verter removes the types itself
+- Keep the default name beside a namespace, and import attributes such as `with { type: 'json' }`, there as well
+- Compile an import of a default name beside names marked as types, such as `import a, { type B } from './a'`, in a plain `<script>` where Verter removes the types itself
 - Report a second call of a single-use macro, and a script that does not parse, at its position
 - Import component styles once when the bundler owns them
 - Compile inline Less and Stylus outside Vite with the bundler's own loader, scoped blocks included under webpack and Rspack

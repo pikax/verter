@@ -1095,6 +1095,14 @@ impl<'a, 'ct, M: verter_audit::observe::ObserveExec> TypeStripper<'a, 'ct, M> {
             return;
         }
 
+        // Only the default name is left: its comma and the braces go too.
+        if let ImportDeclarationSpecifier::ImportDefaultSpecifier(default) = &specifiers[0] {
+            if type_indices.len() + 1 == specifiers.len() {
+                self.overwrite(default.span.end, import.source.span.start, " from ");
+                return;
+            }
+        }
+
         for &idx in type_indices.iter().rev() {
             let spec_span = specifiers[idx].span();
             if idx + 1 < specifiers.len() {
