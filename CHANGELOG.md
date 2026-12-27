@@ -30,6 +30,7 @@ For Vue builds with `@verter/unplugin`, described in
 
 - Keep destructured props reactive, with their defaults, aliases and rest object; uses Vue does not support are errors
 - Keep the `get` and `set` of `defineModel`, and compile a typed `defineOptions` to valid JavaScript
+- Keep an import that names nothing, such as `import './setup'`, where Verter removes the types itself
 - Report a second call of a single-use macro, and a script that does not parse, at its position
 - Import component styles once when the bundler owns them
 - Compile inline Less and Stylus outside Vite with the bundler's own loader, scoped blocks included under webpack and Rspack

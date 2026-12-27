@@ -294,6 +294,52 @@ fn a_name_written_for_two_things_is_no_edit_target_in_the_output() {
     assert_eq!(edits.refused.len(), 1);
 }
 
+/// Without TypeScript in the output, an import nothing uses is left out, but
+/// not one that is written for what its module does.
+#[test]
+fn an_import_without_names_is_kept_where_types_are_removed() {
+    let source = r#"<script setup lang="ts">
+import './first'
+import { used, unused } from './names'
+import './second.css'
+import type { Row } from './types'
+import data from './data'
+import './last' with { type: 'css' }
+const row: Row = used(data)
+</script>
+<template>{{ row }}</template>
+"#;
+    for force_js in [false, true] {
+        let options = options(|options| options.force_js = force_js);
+        let code = compiled("src/Panel.vue", source, &options).script.code;
+        let order: Vec<_> = ["./first", "./names", "./second.css", "./data", "./last"]
+            .iter()
+            .map(|module| {
+                code.find(module)
+                    .unwrap_or_else(|| panic!("{module}: {code}"))
+            })
+            .collect();
+        assert!(order.is_sorted(), "{code}");
+        assert!(
+            code.contains("import './last' with { type: 'css' }"),
+            "{code}"
+        );
+        assert_eq!(code.contains("./types"), !force_js, "{code}");
+        assert_eq!(code.contains("unused"), !force_js, "{code}");
+
+        let plain = "<script lang=\"ts\">\nimport './plain'\nexport default {}\n</script>\n";
+        let setup = "<script setup lang=\"ts\">\nimport './setup'\n</script>\n";
+        for (source, module) in [
+            (plain.to_owned(), "./plain"),
+            (format!("{plain}{setup}"), "./plain"),
+            (format!("{plain}{setup}"), "./setup"),
+        ] {
+            let code = compiled("src/Panel.vue", &source, &options).script.code;
+            assert_eq!(code.matches(module).count(), 1, "{module}: {code}");
+        }
+    }
+}
+
 #[test]
 fn without_a_map_nothing_is_located() {
     let source = "<template><p/></template>";

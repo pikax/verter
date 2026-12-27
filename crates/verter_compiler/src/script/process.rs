@@ -187,7 +187,7 @@ pub fn process_script_setup<'alloc>(
                     // import declarations), so this is a single overwrite with
                     // no same-range double from the body strip.
                     ctx.out.overwrite(abs_start, abs_end, "");
-                } else if !options.keep_ts_types {
+                } else if !options.keep_ts_types && !imp.bindings.is_empty() {
                     // force_js mode: reconstruct import keeping only specifiers
                     // that have runtime usage (in script body or template). The
                     // body strip skips imports, so this reconstruct is the only
@@ -202,7 +202,8 @@ pub fn process_script_setup<'alloc>(
                         ctx.out.prepend_alloc(hoist_pos, &reconstructed);
                     }
                 } else {
-                    // Keep TS types mode — hoist verbatim
+                    // Keep TS types mode, or an import that names nothing and
+                    // is there for what its module does — hoist verbatim
                     let import_text = &ctx.source[abs_start as usize..abs_end as usize];
                     ctx.out.overwrite(abs_start, abs_end, "");
                     ctx.out
