@@ -23,8 +23,16 @@ use verter_type_engine::engine_test_knobs::SeamHook;
 #[cfg(test)]
 #[derive(Debug, Default)]
 pub(crate) struct SourceLoadGate {
-    held: parking_lot::Mutex<Option<String>>,
-    released: parking_lot::Condvar,
+    held: parking_lot::Mutex<HeldSource>,
+    changed: parking_lot::Condvar,
+}
+
+/// The file whose source reads are held, and whether one has begun.
+#[cfg(test)]
+#[derive(Debug, Default)]
+struct HeldSource {
+    canonical: Option<String>,
+    reached: bool,
 }
 
 #[cfg(test)]
@@ -33,21 +41,41 @@ impl SourceLoadGate {
 
     /// Hold every later source read of `canonical` until [`Self::release`].
     pub(crate) fn hold(&self, canonical: &str) {
-        *self.held.lock() = Some(canonical.to_owned());
+        *self.held.lock() = HeldSource {
+            canonical: Some(canonical.to_owned()),
+            reached: false,
+        };
     }
 
     /// Let held reads go on.
     pub(crate) fn release(&self) {
-        *self.held.lock() = None;
-        self.released.notify_all();
+        self.held.lock().canonical = None;
+        self.changed.notify_all();
+    }
+
+    /// Wait until a read of the held file has begun. The scheduler admitted
+    /// and dispatched the file's load by then.
+    pub(crate) fn wait_until_reached(&self) {
+        let deadline = std::time::Instant::now() + Self::HOLD_LIMIT;
+        let mut held = self.held.lock();
+        while !held.reached {
+            assert!(
+                !self.changed.wait_until(&mut held, deadline).timed_out() || held.reached,
+                "no read of the held file began"
+            );
+        }
     }
 
     /// Wait while `canonical`'s reads are held.
     pub(crate) fn pass(&self, canonical: &str) {
         let deadline = std::time::Instant::now() + Self::HOLD_LIMIT;
         let mut held = self.held.lock();
-        while held.as_deref() == Some(canonical) {
-            if self.released.wait_until(&mut held, deadline).timed_out() {
+        if held.canonical.as_deref() == Some(canonical) {
+            held.reached = true;
+            self.changed.notify_all();
+        }
+        while held.canonical.as_deref() == Some(canonical) {
+            if self.changed.wait_until(&mut held, deadline).timed_out() {
                 break;
             }
         }

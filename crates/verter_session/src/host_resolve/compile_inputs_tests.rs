@@ -617,7 +617,15 @@ fn a_shutdown_during_blocker_loading_answers_a_typed_failure_and_retains_nothing
     let loading = poll_to_loading_blocker(&mut root, &waker);
     assert_eq!(count(&host.test_force.loads_begun) - loads, 1);
     drop(loading);
+    // Dispatching the load wakes the root once to follow its producer. The
+    // root registers again on the poll after that wake, as its driver would.
+    gate.wait_until_reached();
     while wakes.try_recv().is_ok() {}
+    let waiting = {
+        let _forbid = WaitProbe::forbid();
+        root.poll(&waker)
+    };
+    assert!(waiting.is_pending(), "the root still waits for its load");
 
     host.scheduler().reset();
     wakes
