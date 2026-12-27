@@ -22,6 +22,7 @@ impl RawTemplateData {
             has_dynamic_slot_outlet: _,
             member_reads,
             identifier_references,
+            names,
             template_refs,
             event_handlers,
             v_for_directives,
@@ -86,6 +87,7 @@ impl RawTemplateData {
                 *span = map(*span);
             }
         }
+        each(names, map);
         for RawTemplateRef {
             name: _,
             is_dynamic: _,

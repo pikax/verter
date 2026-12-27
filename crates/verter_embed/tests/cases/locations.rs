@@ -341,6 +341,38 @@ const view = () => <my-part max-size={count} label="three-four">{text.length-cou
     assert_names(source, &names);
 }
 
+/// A word in a comment, in text or in a longer string is part of something
+/// that is no name.
+#[test]
+fn a_word_that_is_no_name_is_no_edit_target() {
+    let source = r#"<script setup lang="ts">
+const row = { 'billing.total': 1, total: 2 } // the total of it
+const said = `see total ${row['billing.total']}`, short = `total`
+</script>
+<template>
+  <p :title="row['billing.total']" :lang="'no total' + short">{{ row["net.total"] }}{{ row.total }}</p>
+  <p :title="row['total']">{{ /* a total */ said }}</p>
+</template>
+"#;
+    let names = [
+        ("'|billing|.total': 1", false),
+        ("'billing.|total|': 1", false),
+        ("|total|: 2", true),
+        ("the |total| of", false),
+        ("see |total| $", false),
+        ("${row['billing.|total|']}", false),
+        ("${|row|[", true),
+        ("`|total|`", true),
+        ("|const| row", false),
+        ("=\"row['billing.|total|']", false),
+        ("'no |total|'", false),
+        ("[\"net.|total|\"]", false),
+        ("{{ row.|total| }}", true),
+        ("=\"row['|total|']", true),
+    ];
+    assert_names(source, &names);
+}
+
 /// Checks each text of `source` between bars, given with the text around it:
 /// whether it is reported as one whole name and offered for an edit.
 fn assert_names(source: &str, names: &[(&str, bool)]) {

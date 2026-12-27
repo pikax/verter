@@ -134,6 +134,11 @@ pub struct TemplateAnalysisSnapshot {
     /// and unresolved names. In-process only, like `expression_records`.
     #[serde(skip)]
     pub identifier_references: Vec<TemplateIdentifierReference>,
+
+    /// Every place of the markup and its expressions that holds one whole name
+    /// standing for one thing, in source order. In-process only.
+    #[serde(skip)]
+    pub names: Vec<Span>,
 }
 
 /// How a template expression uses an identifier.

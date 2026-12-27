@@ -30,12 +30,13 @@ use oxc_span::{GetSpan, SourceType};
 use oxc_syntax::scope::{ScopeFlags, ScopeId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use verter_parser::oxc_parse::{leased_program_walk, leased_span_walk, Parser, StackUnavailable};
+use verter_parser::utils::oxc::names::{is_name, NameVisitor, Names};
 
 use crate::ast::types::ElementNode;
 use crate::common::Span;
 use crate::template::oxc::types::{OxcParsedElement, OxcParsedExpression};
 use crate::template::vue_syntax::camelize;
-use crate::types::{BuiltinDirective, DirectiveKind};
+use crate::types::{BuiltinDirective, DirectiveKind, NodeProp};
 
 /// How an expression uses an identifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -178,6 +179,9 @@ impl TemplateScope {
 pub(crate) struct FoundIdentifiers {
     /// In source order.
     pub(crate) references: Vec<RawIdentifierReference>,
+    /// Every place that holds one whole name standing for one thing, of the
+    /// markup and of its expressions, in source order.
+    pub(crate) names: Vec<Span>,
     /// The spans that did not parse, in source order.
     pub(crate) unread: Vec<Span>,
     /// Some expression, parsed or not, was left out of the references.
@@ -188,6 +192,7 @@ pub(crate) struct FoundIdentifiers {
 pub(crate) struct IdentifierInventory<'s> {
     source: &'s str,
     references: Vec<RawIdentifierReference>,
+    names: Names,
     unread: Vec<Span>,
     /// An expression could not be walked, so names are missing.
     incomplete: bool,
@@ -198,6 +203,7 @@ impl<'s> IdentifierInventory<'s> {
         Self {
             source,
             references: Vec::new(),
+            names: Names::default(),
             unread: Vec::new(),
             incomplete: false,
         }
@@ -211,6 +217,7 @@ impl<'s> IdentifierInventory<'s> {
         self.unread.dedup();
         FoundIdentifiers {
             references: self.references,
+            names: self.names.sorted().single,
             incomplete: self.incomplete || !self.unread.is_empty(),
             unread: self.unread,
         }
@@ -249,10 +256,14 @@ impl<'s> IdentifierInventory<'s> {
             // The aliases are parsed as an expression: a name standing at an
             // alias span declares, everything else (a default, a computed
             // key) refers.
+            let mut names = NameVisitor::new(self.source, 0, result.left_offset);
             let mut visitor = ReferenceVisitor::new(0, result.left_offset);
             visitor.declared_at = v_for.parsed.locals.iter().map(|span| span.start).collect();
             let walked = result.left.as_ref().map_or(Ok(()), |left| {
-                leased_span_walk(self.source, left.span(), || visitor.visit_expression(left))
+                leased_span_walk(self.source, left.span(), || {
+                    visitor.visit_expression(left);
+                    names.visit_expression(left);
+                })
             });
             inner = TemplateScope::extend(
                 outer,
@@ -261,7 +272,7 @@ impl<'s> IdentifierInventory<'s> {
                 &visitor.shorthand_at,
                 self.source,
             );
-            self.record(walked, visitor, inner.as_deref());
+            self.record(walked, visitor, names, inner.as_deref());
         }
 
         for prop in &parsed.props {
@@ -293,12 +304,14 @@ impl<'s> IdentifierInventory<'s> {
                 // annotation still counts from the parsed `(` wrapper.
                 let wrapper = v_slot.parsed.offset();
                 let annotations = value_start.checked_sub(wrapper).unwrap_or(value_start);
+                let mut names = NameVisitor::new(self.source, 0, annotations);
                 let mut visitor = ReferenceVisitor::new(0, annotations);
                 visitor.root_declares = false;
                 let walked = leased_span_walk(self.source, params.span, || {
                     visitor.visit_formal_parameters(params);
+                    names.visit_formal_parameters(params);
                 });
-                (walked, visitor)
+                (walked, visitor, names)
             });
         let none = FxHashSet::default();
         let children = TemplateScope::extend(
@@ -306,11 +319,11 @@ impl<'s> IdentifierInventory<'s> {
             RawTemplateDeclarationKind::SlotParameter,
             &v_slot.parsed.locals,
             read.as_ref()
-                .map_or(&none, |(_, visitor)| &visitor.shorthand_at),
+                .map_or(&none, |(_, visitor, _)| &visitor.shorthand_at),
             self.source,
         );
-        if let Some((walked, visitor)) = read {
-            self.record(walked, visitor, children.as_deref());
+        if let Some((walked, visitor, names)) = read {
+            self.record(walked, visitor, names, children.as_deref());
         }
         children
     }
@@ -332,6 +345,7 @@ impl<'s> IdentifierInventory<'s> {
             if name.is_empty() {
                 continue;
             }
+            self.names.shared.push(span);
             self.references.push(RawIdentifierReference {
                 declaration: TemplateScope::declaration_of(scope, &name),
                 name,
@@ -351,6 +365,7 @@ impl<'s> IdentifierInventory<'s> {
         writes_root: bool,
     ) {
         if let Some(expression) = &parsed.expression {
+            let mut names = NameVisitor::new(self.source, parsed.offset, parsed.offset);
             let mut visitor = ReferenceVisitor::new(parsed.offset, parsed.offset);
             if writes_root {
                 visitor.mark(expression, RawIdentifierAccess::Write);
@@ -360,12 +375,17 @@ impl<'s> IdentifierInventory<'s> {
                 oxc_span::Span::new(parsed.offset + relative.start, parsed.offset + relative.end);
             let walked = leased_span_walk(self.source, span, || {
                 visitor.visit_expression(expression);
+                names.visit_expression(expression);
             });
-            self.record(walked, visitor, scope);
+            self.record(walked, visitor, names, scope);
         } else if let Some(program) = parsed.statements {
+            let mut names = NameVisitor::new(self.source, parsed.offset, parsed.offset);
             let mut visitor = ReferenceVisitor::new(parsed.offset, parsed.offset);
-            let walked = leased_program_walk(program, || visitor.visit_program(program));
-            self.record(walked, visitor, scope);
+            let walked = leased_program_walk(program, || {
+                visitor.visit_program(program);
+                names.visit_program(program);
+            });
+            self.record(walked, visitor, names, scope);
         }
     }
 
@@ -377,11 +397,13 @@ impl<'s> IdentifierInventory<'s> {
         annotation_offset: u32,
         scope: Option<&TemplateScope>,
     ) {
+        let mut names = NameVisitor::new(self.source, offset, annotation_offset);
         let mut visitor = ReferenceVisitor::new(offset, annotation_offset);
         let walked = leased_span_walk(self.source, expression.span(), || {
             visitor.visit_expression(expression);
+            names.visit_expression(expression);
         });
-        self.record(walked, visitor, scope);
+        self.record(walked, visitor, names, scope);
     }
 
     /// Read the expression written at `span`.
@@ -403,19 +425,22 @@ impl<'s> IdentifierInventory<'s> {
             self.unread.push(span);
             return;
         };
+        let mut names = NameVisitor::new(self.source, offset, offset);
         let mut visitor = ReferenceVisitor::new(offset, offset);
         match role {
             ExpressionRole::Read => {}
             ExpressionRole::Written => visitor.mark(&expression, RawIdentifierAccess::Write),
             ExpressionRole::NamesItsTarget => {
                 visitor.shorthand_at.insert(offset);
+                names.names.shared.push(span);
             }
         }
         let region = oxc_span::Span::new(offset, offset + text.len() as u32);
         let walked = leased_span_walk(self.source, region, || {
             visitor.visit_expression(&expression);
+            names.visit_expression(&expression);
         });
-        self.record(walked, visitor, scope);
+        self.record(walked, visitor, names, scope);
     }
 
     /// The names the binding patterns at `span` declare: one pattern, or a
@@ -441,12 +466,14 @@ impl<'s> IdentifierInventory<'s> {
     /// keys and types.
     pub(crate) fn references_of_patterns(&mut self, span: Span, scope: Option<&TemplateScope>) {
         self.with_patterns(span, |inventory, params, offset| {
+            let mut names = NameVisitor::new(inventory.source, offset, offset);
             let mut visitor = ReferenceVisitor::new(offset, offset);
             visitor.root_declares = false;
             let walked = leased_span_walk(inventory.source, oxc_region(span), || {
                 visitor.visit_formal_parameters(params);
+                names.visit_formal_parameters(params);
             });
-            inventory.record(walked, visitor, scope);
+            inventory.record(walked, visitor, names, scope);
         });
     }
 
@@ -469,12 +496,14 @@ impl<'s> IdentifierInventory<'s> {
     /// Read what the declarators at `span` refer to.
     pub(crate) fn references_of_declarators(&mut self, span: Span, scope: Option<&TemplateScope>) {
         self.with_declarators(span, |inventory, declaration, offset| {
+            let mut names = NameVisitor::new(inventory.source, offset, offset);
             let mut visitor = ReferenceVisitor::new(offset, offset);
             visitor.root_declares = false;
             let walked = leased_span_walk(inventory.source, oxc_region(span), || {
                 visitor.visit_variable_declaration(declaration);
+                names.visit_variable_declaration(declaration);
             });
-            inventory.record(walked, visitor, scope);
+            inventory.record(walked, visitor, names, scope);
         });
     }
 
@@ -491,6 +520,7 @@ impl<'s> IdentifierInventory<'s> {
         if name.is_empty() {
             return;
         }
+        self.written_name(span, shorthand);
         self.references.push(RawIdentifierReference {
             declaration: TemplateScope::declaration_of(scope, name),
             name: name.to_string(),
@@ -498,6 +528,74 @@ impl<'s> IdentifierInventory<'s> {
             access,
             shorthand,
         });
+    }
+
+    /// Note what the markup writes at `span` outside every expression: a tag,
+    /// an attribute, the value it is given as text. Only one whole name
+    /// counts. `shared` if it stands for two things.
+    pub(crate) fn written_name(&mut self, span: Span, shared: bool) {
+        let written = self.source.get(span.start as usize..span.end as usize);
+        if shared {
+            self.names.shared.push(span);
+        } else if written.is_some_and(is_name) {
+            self.names.single.push(span);
+        }
+    }
+
+    /// Note each part of the dotted name at `span`, as the tag `<form.Field>`.
+    pub(crate) fn written_path(&mut self, span: Span) {
+        let mut start = span.start;
+        for part in span.slice(self.source).split('.') {
+            let end = start + part.len() as u32;
+            self.written_name(Span::new(start, end), false);
+            start = end + 1;
+        }
+    }
+
+    /// Note the names an element's own tags spell.
+    pub(crate) fn names_of_tags(&mut self, element: &ElementNode) {
+        let open = &element.tag_open;
+        self.written_path(Span::new(open.start + 1, open.name_end));
+        if let Some(close) = &element.tag_close {
+            // After `</`.
+            self.written_path(Span::new(close.start + 2, close.name_end));
+        }
+        let condition = element
+            .v_condition
+            .as_ref()
+            .map(|condition| &condition.prop);
+        let props = element.props.iter().chain(condition);
+        // The `.` of `#item.name` is part of the slot's name.
+        let slot = element
+            .v_slot
+            .as_ref()
+            .filter(|slot| slot.modifiers.is_empty());
+        let single = [&element.v_for, &element.v_once, &element.v_ref]
+            .map(Option::as_ref)
+            .into_iter()
+            .chain([slot]);
+        for prop in props.chain(single.flatten()) {
+            self.names_of_attribute(prop);
+        }
+    }
+
+    fn names_of_attribute(&mut self, prop: &NodeProp) {
+        if prop.is_directive {
+            // The expressions are read where they are parsed.
+            if let (Some(start), Some(end), false) =
+                (prop.arg_start, prop.arg_end, prop.is_dynamic == Some(true))
+            {
+                self.written_name(Span::new(start, end), false);
+            }
+            for modifier in &prop.modifiers {
+                self.written_name(*modifier, false);
+            }
+            return;
+        }
+        self.written_name(Span::new(prop.start, prop.name_end), false);
+        if let (Some(start), Some(end)) = (prop.value_start, prop.value_end) {
+            self.written_name(Span::new(start, end), false);
+        }
     }
 
     /// Run `read` on the patterns at `span`, parsed as a parameter list, with
@@ -572,6 +670,7 @@ impl<'s> IdentifierInventory<'s> {
         &mut self,
         walked: Result<(), StackUnavailable>,
         visitor: ReferenceVisitor,
+        names: NameVisitor<'_>,
         scope: Option<&TemplateScope>,
     ) {
         // A walk refused its stack reads nothing: the inventory is incomplete.
@@ -580,6 +679,8 @@ impl<'s> IdentifierInventory<'s> {
             return;
         }
         visitor.resolve_into(scope, &mut self.references);
+        self.names.single.extend(names.names.single);
+        self.names.shared.extend(names.names.shared);
     }
 }
 

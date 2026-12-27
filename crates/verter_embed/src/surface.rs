@@ -31,8 +31,8 @@ use verter_type_expr::MemberVisibility;
 use crate::input::AnalyzeError;
 use crate::location::Location;
 use crate::model::{
-    Block, BlockKind, ComponentName, ComponentSurface, DefaultValue, Diagnostic, Event, Exposed,
-    Generic, Model, Prop, Severity, Slot, SlotProp,
+    Block, BlockKind, ByteRange, ComponentName, ComponentSurface, DefaultValue, Diagnostic, Event,
+    Exposed, Generic, Model, Prop, Severity, Slot, SlotProp,
 };
 use crate::session::{byte_range, internal, Session};
 use crate::template::{Outlet, Template};
@@ -259,17 +259,23 @@ fn model_name(call: &AnalyzedMacro) -> &str {
     call.model_name.as_deref().unwrap_or(DEFAULT_MODEL)
 }
 
-fn generics(session: &Session, blocks: &[Block]) -> Vec<Generic> {
+/// Where the component declares its type parameters, without angle brackets.
+pub(crate) fn generic_parameters<'b>(
+    session: &Session,
+    blocks: impl IntoIterator<Item = &'b Block>,
+) -> Option<ByteRange> {
     let (kind, attribute) = if session.svelte {
         (BlockKind::Script, "generics")
     } else {
         (BlockKind::ScriptSetup, "generic")
     };
-    let Some(range) = blocks
-        .iter()
-        .find(|block| block.kind == kind)
-        .and_then(|block| block.attribute(attribute)?.value_range)
-    else {
+    let mut blocks = blocks.into_iter();
+    let block = blocks.find(|block| block.kind == kind)?;
+    block.attribute(attribute)?.value_range
+}
+
+fn generics(session: &Session, blocks: &[Block]) -> Vec<Generic> {
+    let Some(range) = generic_parameters(session, blocks) else {
         return Vec::new();
     };
     let text = range.slice(&session.source);

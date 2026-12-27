@@ -124,7 +124,7 @@ impl OutputMap {
             return Some(source.at(ByteRange::new(start, start), false));
         }
         let range = ByteRange::new(start, start + text.len());
-        Some(source.at(range, source.names.holds_one(&source.text, range)))
+        Some(source.at(range, source.names.holds_one(range)))
     }
 }
 
@@ -140,7 +140,7 @@ impl MappedSource {
         Self {
             path: session.paths.external(name).unwrap_or(name).to_owned(),
             text: content.into(),
-            names: Names::default(),
+            names: Names::of_file(name, content),
         }
     }
 

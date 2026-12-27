@@ -296,7 +296,7 @@ fn a_name_written_for_two_things_is_no_edit_target_in_the_output() {
 
 #[test]
 fn part_of_a_name_is_no_edit_target_in_the_output() {
-    let source = "<script setup>\nconst count = 1\n</script>\n<template>{{ count }}</template>\n<style>\np { background-color: red }\n</style>\n";
+    let source = "<script setup>\nconst count = 1, all = ['the.count']\n</script>\n<template>{{ count + all }}</template>\n<style>\n/* a dark tone */\np { background-color: red; content: \"no blue\" }\n</style>\n";
     let compiled = compiled("Panel.vue", source, &options(|_| {}));
     let style = &compiled.styles[0].text;
     for (location, whole) in [
@@ -305,6 +305,9 @@ fn part_of_a_name_is_no_edit_target_in_the_output() {
         (locate(&compiled.script, "count = 1", "count = 1"), false),
         (locate(style, "background-color", "background-color"), true),
         (locate(style, "background-color", "color"), false),
+        (locate(&compiled.script, "'the.count'", "count"), false),
+        (locate(style, "a dark tone", "dark"), false),
+        (locate(style, "no blue", "blue"), false),
     ] {
         let found = original(location.clone());
         assert_eq!(found.exact, whole, "{}", found.range.slice(source));

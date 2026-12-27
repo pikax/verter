@@ -294,7 +294,7 @@ impl VirtualDocument {
                 .map(|session| Names::of_component(&session))
                 .unwrap_or_default()
         });
-        names.holds_one(&self.source, original)
+        names.holds_one(original)
     }
 
     /// The original range `generated` stands for, which is exact when both hold

@@ -35,6 +35,9 @@ pub struct RawTemplateData {
     /// Every identifier reference of every template expression in source
     /// order, template locals and globals included.
     pub identifier_references: Vec<RawIdentifierReference>,
+    /// Every place of the markup and its expressions that holds one whole name
+    /// standing for one thing, in source order.
+    pub names: Vec<Span>,
     pub template_refs: Vec<RawTemplateRef>,
     pub event_handlers: Vec<RawEventHandler>,
     pub v_for_directives: Vec<RawVForData>,
@@ -423,6 +426,7 @@ pub fn extract_raw_template_data(
 
     let identifiers = identifiers.finish();
     data.identifier_references = identifiers.references;
+    data.names = identifiers.names;
     data.has_expression_errors |= identifiers.incomplete;
     data.max_nesting_depth = max_depth;
     data
@@ -534,6 +538,7 @@ fn walk_node_for_extraction<'a>(
             }
 
             extract_binding_occurrences(oxc_data, ctx.bindings, ctx.source, data);
+            identifiers.names_of_tags(el);
             let children_scope = match oxc_data {
                 OxcNodeData::Element(parsed) => identifiers.element(el, parsed, scope),
                 _ => scope,

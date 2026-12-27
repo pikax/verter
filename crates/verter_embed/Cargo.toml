@@ -12,6 +12,7 @@ publish = false
 
 [dependencies]
 verter_compiler = { path = "../verter_compiler" }
+verter_css_syntax = { path = "../verter_css_syntax" }
 verter_execution = { path = "../verter_execution" }
 verter_language = { path = "../verter_language" }
 verter_macro_dto = { workspace = true }

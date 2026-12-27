@@ -39,6 +39,9 @@ pub const SVELTE_DEFAULT_CONTENT: &str = "default";
 pub struct SvelteTemplateInventory {
     /// The identifiers the markup's expressions refer to.
     pub references: Vec<RawIdentifierReference>,
+    /// Every place that holds one whole name standing for one thing, of the
+    /// markup and of its expressions.
+    pub names: Vec<Span>,
     /// The components the markup uses.
     pub usages: Vec<SvelteComponentUsage>,
     /// The `<slot>` elements of a legacy component.
@@ -193,6 +196,7 @@ impl SvelteTemplateInventory {
         } = reader;
         let identifiers = identifiers.finish();
         found.references = identifiers.references;
+        found.names = identifiers.names;
         found.unread = identifiers.unread;
         found.cut_short = parsed.nested_too_deep.is_some();
         found.incomplete =
@@ -257,11 +261,14 @@ impl Reader<'_> {
                             name, name_text, ..
                         },
                     ..
-                }) => names.push(DeclaredName {
-                    name: name_text.clone(),
-                    span: *name,
-                    shorthand: passed,
-                }),
+                }) => {
+                    self.identifiers.written_name(*name, passed);
+                    names.push(DeclaredName {
+                        name: name_text.clone(),
+                        span: *name,
+                        shorthand: passed,
+                    });
+                }
                 _ => {}
             }
         }
@@ -395,6 +402,7 @@ impl Reader<'_> {
         if element.kind == SvelteElementKind::Special(SvelteSpecialKind::Unknown) {
             self.unsupported(SvelteUnsupportedKind::Element, element.open_span);
         }
+        self.names_of_tags(element);
         let mut lets = Vec::new();
         let mut own_lets = Vec::new();
         for attribute in &element.attributes {
@@ -424,6 +432,7 @@ impl Reader<'_> {
                             _ => {
                                 let local = directive.local_span(attribute);
                                 own_lets.push(local);
+                                self.identifiers.written_name(local, true);
                                 lets.push(local);
                             }
                         }
@@ -442,6 +451,44 @@ impl Reader<'_> {
         let kind = RawTemplateDeclarationKind::SlotParameter;
         let children = self.declaring_from(lets, &own_lets, kind, scope);
         self.run_in(&element.children, children, is_component);
+    }
+
+    /// Note the names an element's own tags spell. What stands for two things
+    /// is noted where its expression is read.
+    fn names_of_tags(&mut self, element: &SvelteElement) {
+        // `svelte:head` is no name of anybody's own.
+        if !matches!(element.kind, SvelteElementKind::Special(_)) {
+            let name = element.name_span;
+            self.identifiers.written_path(name);
+            if let Some(close) = element.close_span {
+                // After `</`.
+                let start = close.start + 2;
+                let end = start + (name.end - name.start);
+                self.identifiers.written_path(Span::new(start, end));
+            }
+        }
+        for attribute in &element.attributes {
+            let value = match &attribute.kind {
+                SvelteAttributeKind::Plain {
+                    name_span, value, ..
+                } => {
+                    self.identifiers.written_name(*name_span, false);
+                    value.as_ref()
+                }
+                SvelteAttributeKind::Directive(directive) => {
+                    let local = directive.local_span(attribute);
+                    self.identifiers.written_path(local);
+                    for modifier in &directive.modifier_spans {
+                        self.identifiers.written_name(*modifier, false);
+                    }
+                    directive.value.as_ref()
+                }
+                SvelteAttributeKind::Spread(_) | SvelteAttributeKind::Attach { .. } => None,
+            };
+            if let Some(SvelteAttributeValue::Text(span)) = value {
+                self.identifiers.written_name(*span, false);
+            }
+        }
     }
 
     fn value(

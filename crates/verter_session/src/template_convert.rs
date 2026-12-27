@@ -690,6 +690,7 @@ pub(crate) fn convert_raw_to_analysis(
             .iter()
             .map(identifier_reference)
             .collect(),
+        names: raw.names.clone(),
         // prop/emit definitions and type_enhancements come from script analysis.
         ..Default::default()
     };

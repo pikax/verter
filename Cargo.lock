@@ -3757,6 +3757,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "verter_compiler",
+ "verter_css_syntax",
  "verter_execution",
  "verter_language",
  "verter_macro_dto",

@@ -7,12 +7,14 @@
 //!
 //! - [`bindings`] — Binding extraction from expressions (identifiers, functions, literals).
 //!   Re-exported at this level for convenience.
+//! - [`names`] — The names a script holds, each where it is written.
 //! - [`script`] — Framework-neutral script analysis: syntax-only routes, lazy
 //!   raw statement surfaces, and the generic import/decl binding inventory.
 //! - [`vue`] — Vue-specific analysis: directive parsing (`v-for`, `v-slot`),
 //!   script block parsing (Options API and `<script setup>`), and template helpers.
 
 pub mod bindings;
+pub mod names;
 pub mod script;
 pub mod vue;
 

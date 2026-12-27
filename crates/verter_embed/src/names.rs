@@ -1,202 +1,194 @@
 //! Which ranges of a source hold one whole name, so that replacing the range
 //! changes that name and nothing else.
+//!
+//! A range counts only where a parser found the name. What looks like one in
+//! a comment, in text or in a longer string is none.
 
 use std::collections::HashSet;
+use std::path::Path;
 
-use crate::blocks::blocks;
+use verter_css_syntax::{CssDialect, CssSource, Lexer, SyntaxToken, TokenFlags, TokenKind};
+use verter_parser::utils::oxc::names::{is_name, names_of_script, names_of_type_parameters};
+use verter_span::Span;
+
+use crate::blocks::{blocks, ParsedBlock};
 use crate::model::{BlockKind, ByteRange};
 use crate::session::{byte_range, Session};
+use crate::surface::generic_parameters;
 use crate::template::Template;
 
-/// What is needed to tell a whole name in one source.
+/// The places of one source that hold one whole name standing for one thing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Names {
-    /// The names that stand for two things at once.
-    shorthands: HashSet<ByteRange>,
-    /// The names the template's expressions use.
-    references: HashSet<ByteRange>,
-    /// The content of the scripts and the styles.
-    blocks: Vec<(ByteRange, Syntax)>,
-    /// How the text outside them is read.
-    around: Syntax,
-}
-
-/// What a name is made of, beside the characters of an identifier.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum Syntax {
-    /// Nothing, but a string may hold a name with `-` and `:`.
-    Script,
-    /// `-`, as in `background-color`.
-    #[default]
-    Style,
-    /// `-` and `:`, for the attributes among the expressions.
-    Jsx,
-    /// `-` and `:`. A directive is no part of the name it is given.
-    Markup {
-        /// Whether any word before a `:` is a directive, as in `bind:value`.
-        svelte: bool,
-    },
-}
+pub(crate) struct Names(HashSet<ByteRange>);
 
 impl Names {
     /// The names of the component itself.
     pub(crate) fn of_component(session: &Session) -> Self {
-        let script = session.host.scheduler_script_analysis(&session.paths.file);
-        let script = script.iter().flat_map(|script| &script.shorthand_names);
-        let template = Template::read(session);
-        let template = template.iter();
-        let around = Syntax::Markup {
-            svelte: session.svelte,
-        };
-        let blocks = blocks(session).into_iter().filter_map(|parsed| {
-            let syntax = match parsed.block.kind {
+        let source = &*session.source;
+        let blocks = blocks(session);
+        let mut names = HashSet::new();
+        for ParsedBlock { block, external } in &blocks {
+            if *external {
+                continue;
+            }
+            match block.kind {
                 BlockKind::Script | BlockKind::ScriptSetup | BlockKind::ScriptModule => {
-                    match parsed.block.lang() {
-                        Some("tsx" | "jsx") => Syntax::Jsx,
-                        _ => Syntax::Script,
+                    // What is read as JavaScript may hold tags.
+                    let jsx = !matches!(block.lang(), Some("ts" | "typescript"));
+                    names.extend(script_names(source, block.content_range, jsx));
+                }
+                BlockKind::Style => {
+                    let dialect = match block.lang() {
+                        None | Some("postcss" | "pcss") => Some(CssDialect::Css),
+                        Some(lang) => CssDialect::from_lang(lang),
+                    };
+                    if let Some(dialect) = dialect {
+                        names.extend(style_names(source, block.content_range, dialect));
                     }
                 }
-                BlockKind::Style => Syntax::Style,
-                _ => return None,
-            };
-            Some((parsed.block.content_range, syntax))
-        });
-        Self {
-            shorthands: script
-                .copied()
-                .chain(template.clone().flat_map(Template::shorthand_names))
-                .map(byte_range)
-                .collect(),
-            references: template
-                .flat_map(Template::references)
-                .map(|reference| byte_range(reference.span))
-                .collect(),
-            blocks: blocks.collect(),
-            around,
+                _ => {}
+            }
         }
+        let blocks = blocks.iter().map(|parsed| &parsed.block);
+        if let Some(generics) = generic_parameters(session, blocks) {
+            let generics = names_of_type_parameters(source, span(generics));
+            names.extend(generics.single.into_iter().map(byte_range));
+        }
+        let template = Template::read(session);
+        let template = template.iter().flat_map(Template::names);
+        names.extend(template.copied().map(byte_range));
+        Self(names)
     }
 
-    /// Whether `range` of `source` is one name, all of it, that stands for one
-    /// thing. What cannot be told is denied.
-    pub(crate) fn holds_one(&self, source: &str, range: ByteRange) -> bool {
-        let Some(name) = source.get(range.start..range.end) else {
-            return false;
+    /// The names of the script or style file at `path`.
+    pub(crate) fn of_file(path: &str, text: &str) -> Self {
+        let extension = Path::new(path).extension().and_then(|it| it.to_str());
+        let whole = ByteRange::new(0, text.len());
+        Self(match extension {
+            Some("ts" | "mts" | "cts") => script_names(text, whole, false).collect(),
+            Some("js" | "mjs" | "cjs" | "jsx" | "tsx") => script_names(text, whole, true).collect(),
+            Some("pcss" | "postcss") => style_names(text, whole, CssDialect::Css).collect(),
+            Some(extension) => CssDialect::from_lang(extension)
+                .map(|dialect| style_names(text, whole, dialect).collect())
+                .unwrap_or_default(),
+            None => HashSet::new(),
+        })
+    }
+
+    /// Whether `range` is one name, all of it, that stands for one thing. What
+    /// cannot be told is denied.
+    pub(crate) fn holds_one(&self, range: ByteRange) -> bool {
+        self.0.contains(&range)
+    }
+}
+
+fn span(range: ByteRange) -> Span {
+    let offset = |at| u32::try_from(at).expect("the source is smaller than 4 GiB");
+    Span::new(offset(range.start), offset(range.end))
+}
+
+fn script_names(source: &str, content: ByteRange, jsx: bool) -> impl Iterator<Item = ByteRange> {
+    let names = names_of_script(source, span(content), jsx);
+    names.single.into_iter().map(byte_range)
+}
+
+fn style_names(
+    source: &str,
+    content: ByteRange,
+    dialect: CssDialect,
+) -> impl Iterator<Item = ByteRange> {
+    let origin = span(content).start;
+    let style = CssSource::new(content.slice(source).into(), origin)
+        .expect("the source is smaller than 4 GiB");
+    let tokens: Vec<SyntaxToken> = Lexer::new(&style, dialect).collect();
+
+    let mut names = Vec::new();
+    // For each open brace whether it is that of an interpolation.
+    let mut braces = Vec::new();
+    // Whether the token before leaves the name that follows it unfinished, as
+    // in `&-active` and `#{$side}-width`.
+    let mut continues = false;
+    for (at, token) in tokens.iter().enumerate() {
+        let range = ByteRange::new(token.start as usize, token.end as usize);
+        let text = range.slice(source);
+        let next = tokens.get(at + 1).map(|token| token.kind());
+        let unfinished = continues || next.is_some_and(is_interpolation);
+        let inner = |before: usize, after: usize| {
+            (range.end - range.start >= before + after)
+                .then(|| ByteRange::new(range.start + before, range.end - after))
         };
-        if self.shorthands.contains(&range) {
-            return false;
-        }
-        let mut blocks = self.blocks.iter();
-        let block = blocks.find(|(block, _)| block.start <= range.start && range.end <= block.end);
-        let syntax = block.map_or(self.around, |(_, syntax)| *syntax);
-        let before = &source[..range.start];
-        let identifier = run_around(source, range, in_identifier) == range;
-        match syntax {
-            Syntax::Script | Syntax::Jsx => {
-                let run = run_around(source, range, in_attribute);
-                if is_quoted(source, run) {
-                    return run == range && is_name(name);
-                }
-                // `#` is part of a private name.
-                let public = name.strip_prefix('#').unwrap_or(name);
-                if before.ends_with('#') || !is_name(public) || starts_with_digit(public) {
-                    return false;
-                }
-                if syntax == Syntax::Script {
-                    return identifier && public.chars().all(in_identifier);
-                }
-                attribute_name(source, run, false) == range
-                    && (public.chars().all(in_identifier) || is_given_a_value(source, range))
-            }
-            Syntax::Style => {
-                !name.is_empty()
-                    && name.chars().all(in_style_name)
-                    && run_around(source, range, in_style_name) == range
-            }
-            Syntax::Markup { svelte } => {
-                if self.references.contains(&range) {
-                    return identifier;
-                }
-                let run = run_around(source, range, in_attribute);
-                if !is_name(name)
-                    || starts_with_digit(name)
-                    || attribute_name(source, run, svelte) != range
-                {
-                    return false;
-                }
-                // `max-size` is a name in one place and a subtraction in
-                // another, where the names the template uses are in it.
-                name.chars().all(in_identifier)
-                    || (is_quoted(source, range)
-                        || is_given_a_value(source, range)
-                        || (!svelte && before.ends_with(['<', '/', '@', '#', ':'])))
-                        && !self.uses_any_in(range)
-            }
+        let name = match token.kind() {
+            TokenKind::Ident | TokenKind::ScssVariable => Some(range),
+            TokenKind::Function => inner(0, 1),
+            TokenKind::AtKeyword | TokenKind::Hash | TokenKind::LessVariable => inner(1, 0),
+            TokenKind::String => inner(1, 1).filter(|content| is_name(content.slice(source))),
+            _ => None,
+        };
+        let doubtful = token.contains_escape() || token.flags & TokenFlags::UNTERMINATED != 0;
+        names.extend(name.filter(|_| !unfinished && !doubtful));
+
+        continues = match token.kind() {
+            TokenKind::Delim => matches!(text, "&" | "$"),
+            TokenKind::RightBrace => braces.pop() == Some(true),
+            _ => false,
+        };
+        match token.kind() {
+            TokenKind::LeftBrace => braces.push(false),
+            kind if is_interpolation(kind) => braces.push(true),
+            _ => {}
         }
     }
+    names.into_iter()
+}
 
-    /// Whether a name the template's expressions use is in `range`.
-    fn uses_any_in(&self, range: ByteRange) -> bool {
-        let mut references = self.references.iter();
-        references.any(|used| used.start < range.end && range.start < used.end)
+fn is_interpolation(kind: TokenKind) -> bool {
+    matches!(
+        kind,
+        TokenKind::ScssInterpolationStart
+            | TokenKind::LessInterpolationStart
+            | TokenKind::StylusInterpolationStart
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The names of a style sheet, in the order of the text.
+    fn names<'s>(source: &'s str, path: &str) -> Vec<&'s str> {
+        let mut names: Vec<_> = Names::of_file(path, source).0.into_iter().collect();
+        names.sort_by_key(|range| range.start);
+        names.iter().map(|range| range.slice(source)).collect()
     }
-}
 
-/// Whether `text` is made as a name is, with `-` and `:` only between others.
-fn is_name(text: &str) -> bool {
-    text.starts_with(in_identifier)
-        && text.ends_with(in_identifier)
-        && text.chars().all(in_attribute)
-}
+    #[test]
+    fn a_style_sheet_holds_the_names_its_parser_finds() {
+        let css =
+            "/* red */ .card#main { color: rgb(1px 2px); --max-w: \"a b\" 'one' } @media x {}";
+        let found = [
+            "card", "main", "color", "rgb", "--max-w", "one", "media", "x",
+        ];
+        assert_eq!(names(css, "a.css"), found);
+        assert_eq!(names(css, "a.txt"), [""; 0]);
 
-/// Whether `text` is a number where no string or attribute holds it.
-fn starts_with_digit(text: &str) -> bool {
-    text.starts_with(|c: char| c.is_ascii_digit())
-}
+        // A name an interpolation or the parent selector completes is not all
+        // of it.
+        let scss = "$side: left; // side\n.a { &-active { margin-#{$side}-width: $side } }";
+        assert_eq!(
+            names(scss, "a.scss"),
+            ["$side", "left", "a", "$side", "$side"]
+        );
+        let less = "@side: left; .box-@{side}-end { color: @side }";
+        assert_eq!(
+            names(less, "a.less"),
+            ["side", "left", "side", "color", "side"]
+        );
+    }
 
-/// Whether `range` is all that stands between two quotes.
-fn is_quoted(source: &str, range: ByteRange) -> bool {
-    let quote = source[..range.start].chars().next_back();
-    quote.is_some_and(|quote| {
-        matches!(quote, '\'' | '"' | '`') && source[range.end..].starts_with(quote)
-    })
-}
-
-/// Whether `range` is followed by the `=` of an attribute.
-fn is_given_a_value(source: &str, range: ByteRange) -> bool {
-    let value = source[range.end..].strip_prefix('=');
-    value.is_some_and(|value| !value.starts_with(['=', '>']))
-}
-
-fn in_attribute(c: char) -> bool {
-    in_identifier(c) || matches!(c, '-' | ':')
-}
-
-fn in_identifier(c: char) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, '_' | '$') || (!c.is_ascii() && !c.is_whitespace())
-}
-
-fn in_style_name(c: char) -> bool {
-    in_identifier(c) || c == '-'
-}
-
-/// `range` with every character that `belongs` directly before and after it.
-fn run_around(source: &str, range: ByteRange, belongs: impl Fn(char) -> bool) -> ByteRange {
-    let before = source[..range.start].trim_end_matches(&belongs);
-    let after = source[range.end..].trim_start_matches(&belongs);
-    ByteRange::new(before.len(), source.len() - after.len())
-}
-
-/// The name in `run`, without the directive it is given to: the `max-size` of
-/// `:max-size` and of `v-bind:max-size`.
-fn attribute_name(source: &str, run: ByteRange, svelte: bool) -> ByteRange {
-    let text = run.slice(source);
-    let name = text.trim_start_matches(':');
-    // `@update:title` is the name of one event.
-    let event = source[..run.start].ends_with('@');
-    let given = match name.split_once(':') {
-        Some((directive, name)) if !event && (svelte || directive.starts_with("v-")) => name,
-        _ => name,
-    };
-    let start = run.end - given.len();
-    ByteRange::new(start, start + given.trim_end_matches(':').len())
+    #[test]
+    fn a_script_file_holds_the_names_its_parser_finds() {
+        let script = "const a = 'x.y' // b";
+        assert_eq!(names(script, "a.ts"), ["a"]);
+        assert_eq!(names("const a = <b>c</b>", "a.jsx"), ["a", "b", "b"]);
+    }
 }

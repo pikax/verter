@@ -234,7 +234,9 @@ let start = compiled.script.code.find("total").unwrap();
 let place = compiled.script.locate(ByteRange::new(start, start + "total".len()));
 ```
 
-A place is `exact` only where the output is a copy of one whole name.
+A place is `exact` only where the output is a copy of one whole name. A word in a
+comment, in text or in a longer string, such as `total` in `'billing.total'`, is
+no name.
 
 ### What does not compile
 

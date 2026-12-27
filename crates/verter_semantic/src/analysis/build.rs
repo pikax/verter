@@ -819,7 +819,7 @@ fn build_script_analysis_inner(
         };
 
     let shorthand_names = if scope.contains(AnalysisScope::SCRIPT_USAGES) {
-        crate::analysis::shorthand_names::collect_shorthand_names(program)
+        verter_parser::utils::oxc::names::shared_names(program, content)
     } else {
         Vec::new()
     };
