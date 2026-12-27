@@ -15,6 +15,7 @@ use verter_embed::{
 use verter_session::CompileProfile;
 
 use super::super::aliases::{assert_leads, programs, IMPORTER};
+use super::super::combined;
 use super::super::companion::{companion, reserved_word_shorthands};
 use super::super::support::{options, original, spelled, Disk, Overlay};
 use super::{compiler, installed};
@@ -158,6 +159,31 @@ fn the_table_of_aliases_is_what_typescript_answers() {
             .iter()
             .map(|(specifier, _)| specifier.clone());
         assert_leads(program, &specifiers.zip(targets).collect::<Vec<_>>());
+    }
+}
+
+/// So do the tables of the programs that share files. TypeScript walks each
+/// program from its roots, and is told neither the tables nor what the library
+/// found.
+#[test]
+fn the_tables_of_programs_that_share_files_are_what_typescript_answers() {
+    let texts: serde_json::Map<_, _> = combined::typescript_files()
+        .into_iter()
+        .map(|(path, text)| (path, json!(text)))
+        .collect();
+    let programs = combined::programs();
+    let input = programs.iter().map(|program| {
+        json!({
+            "configuration": program.configuration,
+            "roots": program.roots(),
+            "files": texts,
+        })
+    });
+    let answer = run(&installed(), "walk_programs.cjs", &input.collect());
+    let answer: Vec<Vec<String>> = serde_json::from_value(answer).expect("lists of imports");
+    assert_eq!(answer.len(), programs.len());
+    for (program, found) in programs.iter().zip(&answer) {
+        program.assert_imports(found);
     }
 }
 

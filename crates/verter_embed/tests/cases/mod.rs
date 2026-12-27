@@ -1,4 +1,5 @@
 mod aliases;
+mod combined;
 mod companion;
 mod compile;
 mod component;
