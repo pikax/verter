@@ -4,13 +4,24 @@ use super::*;
 use verter_macro_dto::{PropsDefaultsAssociation, RuntimeConstructor};
 
 fn compiled(script: &str, semantics: &VueMacroSemanticInput, is_production: bool) -> String {
+    let rest = "<template><i>x</i></template>";
+    compiled_with(script, rest, semantics, is_production, false)
+}
+
+fn compiled_with(
+    script: &str,
+    rest: &str,
+    semantics: &VueMacroSemanticInput,
+    is_production: bool,
+    inline: bool,
+) -> String {
     let alloc = Allocator::new();
     let result = compile(
-        &format!("<script setup lang=\"ts\">\n{script}\n</script>\n<template><i>x</i></template>"),
+        &format!("<script setup lang=\"ts\">\n{script}\n</script>\n{rest}"),
         &CodegenOptions {
             filename: Some("App.vue".to_string()),
             is_production,
-            inline: Some(false),
+            inline: Some(inline),
             ..Default::default()
         },
         &VerterCompileOptions {
@@ -296,6 +307,22 @@ fn a_destructure_of_with_defaults_stays_an_ordinary_one() {
         code.contains("const { a } = __props") && code.contains("() => a;"),
         "{code}"
     );
+
+    // The template and the styles read the variables the script keeps.
+    let script =
+        "const { a: b, ...rest } = withDefaults(defineProps<{ a?: string }>(), { a: 'x' });";
+    let rest = "<template><i :id=\"rest.c\">{{ b }}{{ a }}</i></template>\n<style>i { color: v-bind(b) }</style>";
+    let inline = compiled_with(script, rest, &typed, false, true);
+    for expected in [
+        "const { a: b, ...rest } = __props",
+        "_toDisplayString( b ) + _toDisplayString( __props.a )",
+        "id: rest.c",
+    ] {
+        assert!(inline.contains(expected), "{expected}\n{inline}");
+    }
+    assert!(!inline.contains("__props.b"), "{inline}");
+    let separate = compiled_with(script, rest, &typed, false, false);
+    assert!(separate.contains("return { b, rest"), "{separate}");
 }
 
 /// The functions of Vue that the script calls keep working below names of the

@@ -354,6 +354,24 @@ fn const_with_defaults_whole_object() {
     assert_eq!(find(&b, "props"), Some(BindingType::SetupConst));
 }
 
+/// `withDefaults` turns the reactive destructure off: the pattern declares
+/// ordinary variables, whatever they are called. So does an array pattern.
+#[test]
+fn a_destructure_of_with_defaults_declares_setup_bindings() {
+    for script in [
+        "const { title: label, ...rest } = withDefaults(defineProps(['title']), {});",
+        "const { title: label = 'a', ...rest } = (withDefaults(defineProps(['title']), {}))!;",
+        "const [label, ...rest] = defineProps(['title']);",
+    ] {
+        let b = classify(script);
+        assert_eq!(find(&b, "label"), Some(BindingType::SetupConst), "{script}");
+        assert_eq!(find(&b, "rest"), Some(BindingType::SetupConst), "{script}");
+        assert_eq!(find(&b, "title"), Some(BindingType::Props), "{script}");
+    }
+    let b = classify("let { title: label } = withDefaults(defineProps(['title']), {});");
+    assert_eq!(find(&b, "label"), Some(BindingType::SetupLet));
+}
+
 /// @ai-generated
 #[test]
 fn const_define_emits() {

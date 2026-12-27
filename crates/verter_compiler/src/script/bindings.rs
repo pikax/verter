@@ -113,7 +113,11 @@ pub fn script_lane_bindings<'alloc>(
             .props_destructure()
             .and_then(|destructure| destructure.local_class(name))
             .unwrap_or(*bt);
-        if lane.bindings.insert(name, class).is_none() {
+        // A variable with the name of a prop takes its place.
+        if matches!(
+            lane.bindings.insert(name, class),
+            None | Some(BindingType::Props)
+        ) {
             lane.binding_order.push(name);
         }
     }

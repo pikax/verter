@@ -1905,22 +1905,22 @@ fn aliased_destructured_define_props_resolves_to_its_setup_ref() {
     );
 }
 
-/// @ai-generated — Destructured withDefaults should resolve to $props. prefix
+/// @ai-generated — Destructured withDefaults should resolve to $setup. prefix
 #[test]
-fn destructured_with_defaults_resolves_to_props_prefix() {
+fn destructured_with_defaults_resolves_to_setup_prefix() {
     let result = compile_sfc(
         r#"<template><div>{{ msg }}</div></template>
 <script setup lang="ts">const { msg } = withDefaults(defineProps<{ msg?: string }>(), { msg: 'hello' })</script>"#,
     );
     let tpl = result.template.as_ref().expect("template block");
     assert!(
-        tpl.code.contains("$props.msg"),
-        "destructured withDefaults prop should resolve to $props.msg, got:\n{}",
+        tpl.code.contains("$setup.msg"),
+        "destructured withDefaults variable should resolve to $setup.msg, got:\n{}",
         tpl.code
     );
     assert!(
         !tpl.code.contains("_ctx.msg"),
-        "destructured withDefaults prop should NOT use _ctx prefix, got:\n{}",
+        "destructured withDefaults variable should NOT use _ctx prefix, got:\n{}",
         tpl.code
     );
 }
@@ -1974,21 +1974,21 @@ fn destructured_with_defaults_multiple_props() {
     );
     let tpl = result.template.as_ref().expect("template block");
     assert!(
-        tpl.code.contains("$props.a"),
-        "destructured withDefaults prop 'a' should resolve to $props.a, got:\n{}",
+        tpl.code.contains("$setup.a"),
+        "destructured withDefaults variable 'a' should resolve to $setup.a, got:\n{}",
         tpl.code
     );
     assert!(
-        tpl.code.contains("$props.b"),
-        "destructured withDefaults prop 'b' should resolve to $props.b, got:\n{}",
+        tpl.code.contains("$setup.b"),
+        "destructured withDefaults variable 'b' should resolve to $setup.b, got:\n{}",
         tpl.code
     );
 }
 
 /// @ai-generated — Destructured withDefaults with unresolvable imported type
-/// should still resolve destructured props to $props. prefix (the oku-primitives bug)
+/// should still resolve the variables to $setup. prefix (the oku-primitives bug)
 #[test]
-fn destructured_with_defaults_unresolvable_type_resolves_to_props_prefix() {
+fn destructured_with_defaults_unresolvable_type_resolves_to_setup_prefix() {
     let result = compile_sfc(
         r#"<template><div>{{ label }}</div></template>
 <script setup lang="ts">
@@ -1998,13 +1998,13 @@ const { label } = withDefaults(defineProps<LabelProps>(), { label: 'hello' })
     );
     let tpl = result.template.as_ref().expect("template block");
     assert!(
-        tpl.code.contains("$props.label"),
-        "destructured prop with unresolvable type should resolve to $props.label, got:\n{}",
+        tpl.code.contains("$setup.label"),
+        "destructured variable with unresolvable type should resolve to $setup.label, got:\n{}",
         tpl.code
     );
     assert!(
         !tpl.code.contains("_ctx.label"),
-        "destructured prop with unresolvable type should NOT use _ctx prefix, got:\n{}",
+        "destructured variable with unresolvable type should NOT use _ctx prefix, got:\n{}",
         tpl.code
     );
 }
@@ -2865,13 +2865,13 @@ fn tsx_macros_v5_process_parity_matrix() {
 
     destructured_define_props_resolves_to_props_prefix();
     aliased_destructured_define_props_resolves_to_its_setup_ref();
-    destructured_with_defaults_resolves_to_props_prefix();
+    destructured_with_defaults_resolves_to_setup_prefix();
     destructured_props_mixed_with_setup_bindings();
     destructured_prop_in_v_bind();
     destructured_prop_in_event_handler();
     destructured_props_not_in_setup_return();
     destructured_with_defaults_multiple_props();
-    destructured_with_defaults_unresolvable_type_resolves_to_props_prefix();
+    destructured_with_defaults_unresolvable_type_resolves_to_setup_prefix();
 }
 
 /// Adapted parity matrix for:
