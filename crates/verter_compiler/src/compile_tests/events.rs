@@ -1821,6 +1821,23 @@ fn an_enum_has_the_values_of_its_initializers() {
   E[E["C"] = +(() => E.A)()] = "C";
 "#,
         ),
+        // A shorthand property keeps its key, also of the object it is written to.
+        (
+            "enum E { A = 1, B = read({ A, b: { A } }), C = read(() => ({ A })), D = ((A: E) => read({ A }))(2) }",
+            r#"
+  E[E["A"] = 1] = "A";
+  if (typeof (E["B"] = read({ A: E.A, b: { A: E.A } })) !== "string") E[E["B"]] = "B";
+  if (typeof (E["C"] = read(() => ({ A: E.A }))) !== "string") E[E["C"]] = "C";
+  if (typeof (E["D"] = ((A) => read({ A }))(2)) !== "string") E[E["D"]] = "D";
+"#,
+        ),
+        (
+            "enum E { A = 1, B = read(() => { ({ A, b: [A], c: { A = 2 } } = read()) }) }",
+            r#"
+  E[E["A"] = 1] = "A";
+  if (typeof (E["B"] = read(() => { ({ A: E.A, b: [E.A], c: { A: E.A = 2 } } = read()) })) !== "string") E[E["B"]] = "B";
+"#,
+        ),
         // Two declarations of one name are one enum, but not across blocks.
         (
             "enum E { A = 1 }\nenum E { B = A }",

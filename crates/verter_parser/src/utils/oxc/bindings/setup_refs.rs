@@ -69,14 +69,13 @@ pub fn collect_setup_binding_refs<'a>(
         // The program frame is EMPTY on purpose — top-level declarations are the
         // setup bindings under test and must not suppress their own references.
         scopes: vec![FxHashSet::default()],
-        values_only: false,
     };
     // A walk refused its stack collects nothing; the operation around it is
     // refused with the refusal.
     let _ = crate::oxc_parse::leased_program_walk(program, || collector.visit_program(program));
     match collector.sink {
         RefSink::Names { refs, .. } => refs,
-        RefSink::Spans { .. } => unreachable!("Names sink installed above"),
+        _ => unreachable!("Names sink installed above"),
     }
 }
 
@@ -106,7 +105,6 @@ pub fn collect_expression_free_refs<'a>(
             refs: FxHashSet::default(),
         },
         scopes: vec![FxHashSet::default()],
-        values_only: false,
     };
     // A walk refused its stack collects nothing; the operation around it is
     // refused with the refusal.
@@ -115,7 +113,7 @@ pub fn collect_expression_free_refs<'a>(
     });
     match collector.sink {
         RefSink::Names { refs, .. } => refs,
-        RefSink::Spans { .. } => unreachable!("Names sink installed above"),
+        _ => unreachable!("Names sink installed above"),
     }
 }
 
@@ -148,12 +146,11 @@ pub fn collect_type_free_ref_names<'a>(
             refs: FxHashSet::default(),
         },
         scopes: vec![FxHashSet::default()],
-        values_only: false,
     };
     crate::oxc_parse::with_span_stack(source, ts_type.span(), || collector.visit_ts_type(ts_type));
     match collector.sink {
         RefSink::Names { refs, .. } => refs,
-        RefSink::Spans { .. } => unreachable!("Names sink installed above"),
+        _ => unreachable!("Names sink installed above"),
     }
 }
 
@@ -190,7 +187,6 @@ pub fn collect_expression_free_ref_spans<'a>(
             spans: std::mem::take(out),
         },
         scopes: vec![FxHashSet::default()],
-        values_only: false,
     };
     // A walk refused its stack collects nothing; the operation around it is
     // refused with the refusal.
@@ -199,29 +195,35 @@ pub fn collect_expression_free_ref_spans<'a>(
     });
     match collector.sink {
         RefSink::Spans { spans, .. } => *out = spans,
-        RefSink::Names { .. } => unreachable!("Spans sink installed above"),
+        _ => unreachable!("Spans sink installed above"),
     }
 }
 
-/// Collect the reference SPANS of every free identifier the running program
-/// reads in `expr` into `out`: [`collect_expression_free_ref_spans`] without
-/// what only a type names.
+/// A free identifier the running program refers to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FreeValueRef {
+    pub span: Span,
+    /// The name is the key of its property too (`{ name }`): what replaces it
+    /// has to write the key again.
+    pub shorthand: bool,
+}
+
+/// Collect every free identifier the running program refers to in `expr` into
+/// `out`: [`collect_expression_free_ref_spans`] without what only a type names.
 ///
 /// For a caller that rewrites a name or refuses one. A `typeof name` is gone
 /// from the JavaScript, so counting it is not the safe direction there.
-pub fn collect_expression_value_ref_spans<'a>(
+pub fn collect_expression_value_refs<'a>(
     expr: &'a Expression<'a>,
     source: &str,
-    out: &mut FxHashSet<Span>,
+    out: &mut FxHashSet<FreeValueRef>,
 ) {
-    let ignored = FxHashSet::default();
     let mut collector = SetupRefCollector {
-        sink: RefSink::Spans {
-            ignored: &ignored,
-            spans: std::mem::take(out),
+        sink: RefSink::Values {
+            refs: std::mem::take(out),
+            shorthand: None,
         },
         scopes: vec![FxHashSet::default()],
-        values_only: true,
     };
     // A walk refused its stack collects nothing; the operation around it is
     // refused with the refusal.
@@ -229,8 +231,8 @@ pub fn collect_expression_value_ref_spans<'a>(
         collector.visit_expression(expr)
     });
     match collector.sink {
-        RefSink::Spans { spans, .. } => *out = spans,
-        RefSink::Names { .. } => unreachable!("Spans sink installed above"),
+        RefSink::Values { refs, .. } => *out = refs,
+        _ => unreachable!("Values sink installed above"),
     }
 }
 
@@ -298,6 +300,13 @@ enum RefSink<'a, 'b> {
         ignored: &'b FxHashSet<&'b [u8]>,
         spans: FxHashSet<Span>,
     },
+    /// Record what the running program refers to, and leave out what only a
+    /// type names.
+    Values {
+        refs: FxHashSet<FreeValueRef>,
+        /// The name of the shorthand property being visited.
+        shorthand: Option<oxc_span::Span>,
+    },
 }
 
 /// Collects free references, tracking lexical scope frames for shadow
@@ -308,8 +317,6 @@ struct SetupRefCollector<'a, 'b> {
     /// Active lexical scope frames (bottom = program). Each frame holds the names
     /// declared directly in that scope.
     scopes: Vec<FxHashSet<&'a str>>,
-    /// Leave out what only a type names.
-    values_only: bool,
 }
 
 impl<'a, 'b> SetupRefCollector<'a, 'b> {
@@ -342,6 +349,23 @@ impl<'a, 'b> SetupRefCollector<'a, 'b> {
                     spans.insert(verter_span::Span::new(span.start, span.end));
                 }
             }
+            RefSink::Values { refs, shorthand } => {
+                refs.insert(FreeValueRef {
+                    span: verter_span::Span::new(span.start, span.end),
+                    shorthand: *shorthand == Some(span),
+                });
+            }
+        }
+    }
+
+    fn values_only(&self) -> bool {
+        matches!(self.sink, RefSink::Values { .. })
+    }
+
+    /// The name at `name` is a property on its own.
+    fn enter_shorthand(&mut self, name: oxc_span::Span) {
+        if let RefSink::Values { shorthand, .. } = &mut self.sink {
+            *shorthand = Some(name);
         }
     }
 
@@ -464,22 +488,37 @@ impl<'a, 'b> Visit<'a> for SetupRefCollector<'a, 'b> {
         walk::walk_identifier_reference(self, it);
     }
 
+    fn visit_object_property(&mut self, it: &ObjectProperty<'a>) {
+        if it.shorthand {
+            self.enter_shorthand(it.value.span());
+        }
+        walk::walk_object_property(self, it);
+    }
+
+    fn visit_assignment_target_property_identifier(
+        &mut self,
+        it: &AssignmentTargetPropertyIdentifier<'a>,
+    ) {
+        self.enter_shorthand(it.binding.span);
+        walk::walk_assignment_target_property_identifier(self, it);
+    }
+
     // ── Types, which the running program does not have ───────────────────
 
     fn visit_ts_type(&mut self, it: &TSType<'a>) {
-        if !self.values_only {
+        if !self.values_only() {
             walk::walk_ts_type(self, it);
         }
     }
 
     fn visit_ts_class_implements(&mut self, it: &TSClassImplements<'a>) {
-        if !self.values_only {
+        if !self.values_only() {
             walk::walk_ts_class_implements(self, it);
         }
     }
 
     fn visit_ts_interface_heritage(&mut self, it: &TSInterfaceHeritage<'a>) {
-        if !self.values_only {
+        if !self.values_only() {
             walk::walk_ts_interface_heritage(self, it);
         }
     }
@@ -712,11 +751,11 @@ mod tests {
             let expression = Parser::new(&alloc, source, SourceType::ts())
                 .parse_expression()
                 .expect("an expression");
-            let mut spans = FxHashSet::default();
-            collect_expression_value_ref_spans(&expression, source, &mut spans);
-            let mut read: Vec<_> = spans
+            let mut found = FxHashSet::default();
+            collect_expression_value_refs(&expression, source, &mut found);
+            let mut read: Vec<_> = found
                 .iter()
-                .map(|span| &source[span.start as usize..span.end as usize])
+                .map(|found| &source[found.span.start as usize..found.span.end as usize])
                 .collect();
             read.sort_unstable();
             assert_eq!(read, expected, "{source}");

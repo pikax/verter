@@ -12,7 +12,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::TypeStripper;
 use crate::code_transform::CodeTransform;
-use crate::utils::oxc::bindings::collect_expression_value_ref_spans;
+use crate::utils::oxc::bindings::collect_expression_value_refs;
 
 /// The members of the enums of one scope that are written so far, by the name
 /// of their enum. Declarations of one name are one enum.
@@ -129,12 +129,17 @@ impl<'a, M: verter_audit::observe::ObserveExec> TypeStripper<'a, '_, M> {
     ) {
         self.visit_expression(initializer);
         let mut reads = FxHashSet::default();
-        collect_expression_value_ref_spans(initializer, self.source, &mut reads);
+        collect_expression_value_refs(initializer, self.source, &mut reads);
         for read in reads {
-            let member = self.source_text(read.start, read.end);
+            let member = self.source_text(read.span.start, read.span.end);
             if members.contains_key(member) {
-                let property = format!("{name}.{member}");
-                self.overwrite(read.start, read.end, &property);
+                let key = if read.shorthand {
+                    format!("{member}: ")
+                } else {
+                    String::new()
+                };
+                let property = format!("{key}{name}.{member}");
+                self.overwrite(read.span.start, read.span.end, &property);
             }
         }
     }
