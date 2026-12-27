@@ -5043,6 +5043,23 @@ fn a_constant_a_macro_argument_reads_is_in_its_reach() {
     }
 }
 
+/// A type is gone when the program runs, so a macro's argument may name a local
+/// of `setup()` in one.
+#[test]
+fn a_type_in_a_macro_argument_may_name_a_local() {
+    let none = VueMacroSemanticInput::Unavailable;
+    for read in [
+        "defineOptions({ size: {} as typeof local });",
+        "defineOptions({ own(of: typeof local) { return of } });",
+        "defineOptions({ own: class Own implements local {} });",
+        "const model = defineModel({ default: (): typeof local => null });",
+    ] {
+        let script = format!("const local = initialize();\n{read}");
+        let (code, missing) = names_out_of_reach(&script, &none, true);
+        assert!(!missing.contains(&"local".to_owned()), "{code}");
+    }
+}
+
 /// The names generated code uses, and those of a plain `<script>`, stay
 /// theirs when a macro argument reads a constant spelled the same.
 #[test]

@@ -68,8 +68,8 @@ pub use helpers::{
 // liveness path can regress onto a partial hand-rolled walker.
 pub use setup_refs::{
     collect_expression_free_ref_spans, collect_expression_free_refs,
-    collect_pattern_default_free_ref_names, collect_setup_binding_refs,
-    collect_type_free_ref_names,
+    collect_expression_value_ref_spans, collect_pattern_default_free_ref_names,
+    collect_setup_binding_refs, collect_type_free_ref_names,
 };
 
 // Re-export span-based helpers (avoiding self-referential struct issues). NOTE:

@@ -69,6 +69,7 @@ pub fn collect_setup_binding_refs<'a>(
         // The program frame is EMPTY on purpose — top-level declarations are the
         // setup bindings under test and must not suppress their own references.
         scopes: vec![FxHashSet::default()],
+        values_only: false,
     };
     // A walk refused its stack collects nothing; the operation around it is
     // refused with the refusal.
@@ -105,6 +106,7 @@ pub fn collect_expression_free_refs<'a>(
             refs: FxHashSet::default(),
         },
         scopes: vec![FxHashSet::default()],
+        values_only: false,
     };
     // A walk refused its stack collects nothing; the operation around it is
     // refused with the refusal.
@@ -146,6 +148,7 @@ pub fn collect_type_free_ref_names<'a>(
             refs: FxHashSet::default(),
         },
         scopes: vec![FxHashSet::default()],
+        values_only: false,
     };
     crate::oxc_parse::with_span_stack(source, ts_type.span(), || collector.visit_ts_type(ts_type));
     match collector.sink {
@@ -187,6 +190,38 @@ pub fn collect_expression_free_ref_spans<'a>(
             spans: std::mem::take(out),
         },
         scopes: vec![FxHashSet::default()],
+        values_only: false,
+    };
+    // A walk refused its stack collects nothing; the operation around it is
+    // refused with the refusal.
+    let _ = crate::oxc_parse::leased_span_walk(source, expr.span(), || {
+        collector.visit_expression(expr)
+    });
+    match collector.sink {
+        RefSink::Spans { spans, .. } => *out = spans,
+        RefSink::Names { .. } => unreachable!("Spans sink installed above"),
+    }
+}
+
+/// Collect the reference SPANS of every free identifier the running program
+/// reads in `expr` into `out`: [`collect_expression_free_ref_spans`] without
+/// what only a type names.
+///
+/// For a caller that rewrites a name or refuses one. A `typeof name` is gone
+/// from the JavaScript, so counting it is not the safe direction there.
+pub fn collect_expression_value_ref_spans<'a>(
+    expr: &'a Expression<'a>,
+    source: &str,
+    out: &mut FxHashSet<Span>,
+) {
+    let ignored = FxHashSet::default();
+    let mut collector = SetupRefCollector {
+        sink: RefSink::Spans {
+            ignored: &ignored,
+            spans: std::mem::take(out),
+        },
+        scopes: vec![FxHashSet::default()],
+        values_only: true,
     };
     // A walk refused its stack collects nothing; the operation around it is
     // refused with the refusal.
@@ -273,6 +308,8 @@ struct SetupRefCollector<'a, 'b> {
     /// Active lexical scope frames (bottom = program). Each frame holds the names
     /// declared directly in that scope.
     scopes: Vec<FxHashSet<&'a str>>,
+    /// Leave out what only a type names.
+    values_only: bool,
 }
 
 impl<'a, 'b> SetupRefCollector<'a, 'b> {
@@ -425,6 +462,26 @@ impl<'a, 'b> Visit<'a> for SetupRefCollector<'a, 'b> {
         // `foo[key] = y`). All of those are uses that keep the declaration live.
         self.record(it.name.as_str(), it.span);
         walk::walk_identifier_reference(self, it);
+    }
+
+    // ── Types, which the running program does not have ───────────────────
+
+    fn visit_ts_type(&mut self, it: &TSType<'a>) {
+        if !self.values_only {
+            walk::walk_ts_type(self, it);
+        }
+    }
+
+    fn visit_ts_class_implements(&mut self, it: &TSClassImplements<'a>) {
+        if !self.values_only {
+            walk::walk_ts_class_implements(self, it);
+        }
+    }
+
+    fn visit_ts_interface_heritage(&mut self, it: &TSInterfaceHeritage<'a>) {
+        if !self.values_only {
+            walk::walk_ts_interface_heritage(self, it);
+        }
     }
 
     fn visit_ts_type_name(&mut self, it: &TSTypeName<'a>) {
@@ -637,6 +694,33 @@ mod tests {
             .into_iter()
             .map(|s| s.to_string())
             .collect()
+    }
+
+    /// The running program reads no name that only a type mentions.
+    #[test]
+    fn a_name_in_a_type_is_no_read_of_its_value() {
+        for (source, expected) in [
+            ("a as typeof b", vec!["a"]),
+            ("(p: typeof a = b): typeof c => p", vec!["b"]),
+            ("a<typeof b>(c satisfies d)", vec!["a", "c"]),
+            (
+                "class extends a<typeof b> implements c { d: typeof e = f }",
+                vec!["a", "f"],
+            ),
+        ] {
+            let alloc = Allocator::default();
+            let expression = Parser::new(&alloc, source, SourceType::ts())
+                .parse_expression()
+                .expect("an expression");
+            let mut spans = FxHashSet::default();
+            collect_expression_value_ref_spans(&expression, source, &mut spans);
+            let mut read: Vec<_> = spans
+                .iter()
+                .map(|span| &source[span.start as usize..span.end as usize])
+                .collect();
+            read.sort_unstable();
+            assert_eq!(read, expected, "{source}");
+        }
     }
 
     #[test]

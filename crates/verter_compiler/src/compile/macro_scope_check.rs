@@ -23,7 +23,7 @@ use crate::common::Span;
 use crate::diagnostics::{CompilerErrorCode, Diagnostic};
 use crate::script::prepared::{PreparedScript, PreparedSetup};
 use crate::template::binding::BindingType;
-use crate::utils::oxc::bindings::collect_expression_free_ref_spans;
+use crate::utils::oxc::bindings::collect_expression_value_ref_spans;
 use crate::utils::oxc::vue::{ScriptItem, ScriptMacro};
 
 /// The official `@vue/compiler-sfc` rejection message template for a
@@ -424,17 +424,13 @@ impl ScopeWalk<'_> {
     }
 
     /// Read every free identifier of a macro argument (complete Visit walker —
-    /// nested calls/member chains included, property keys excluded): where a
+    /// nested calls/member chains included, property keys and types excluded):
+    /// where a
     /// constant is read is recorded, and any other setup-scope name is the
     /// official error of `macro_name`. Without one, nothing is reported.
     fn references(&mut self, expr: &Expression, macro_name: Option<&str>) {
         let mut spans = FxHashSet::default();
-        collect_expression_free_ref_spans(
-            expr,
-            self.content_str,
-            &FxHashSet::default(),
-            &mut spans,
-        );
+        collect_expression_value_ref_spans(expr, self.content_str, &mut spans);
         for span in &spans {
             let span = Span::new(span.start, span.end);
             let name = &self.content_str[span.start as usize..span.end as usize];
