@@ -44,11 +44,15 @@ pub fn strip_typescript_types<'a, M: verter_audit::observe::ObserveExec>(
 /// generics, type declarations (interfaces/type aliases lowered/removed, enums
 /// → runtime IIFE), and exports — so a setup import is edited exactly once and
 /// never double-overwritten (which corrupts the transform).
+///
+/// `moved` are the statements `generate_script` took out of `setup()`, left
+/// alone for the same reason.
 pub fn strip_typescript_body_types<'a, M: verter_audit::observe::ObserveExec>(
     program: &Program,
     code_transform: &mut CodeTransform<'a, M>,
     base_offset: u32,
     script_source: &'a str,
+    moved: &[crate::common::Span],
 ) {
     let mut stripper = TypeStripper {
         code_transform,
@@ -56,7 +60,14 @@ pub fn strip_typescript_body_types<'a, M: verter_audit::observe::ObserveExec>(
         source: script_source,
         skip_imports: true,
     };
-    stripper.visit_program(program);
+    for statement in &program.body {
+        let span = statement.span();
+        let is_moved =
+            |moved: &crate::common::Span| (moved.start, moved.end) == (span.start, span.end);
+        if !moved.iter().any(is_moved) {
+            stripper.visit_statement(statement);
+        }
+    }
 }
 
 /// Strip TypeScript type syntax from a single parsed expression.

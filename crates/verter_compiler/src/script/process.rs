@@ -285,6 +285,31 @@ pub fn process_script_setup<'alloc>(
         destructure.rewrite(content_start, ctx);
     }
 
+    // A constant that a macro argument reads moves to the module with it.
+    let moved = prepared.macro_scope().moved();
+    for statement in &prepared_setup.program().body {
+        let span = statement.span();
+        if !moved
+            .iter()
+            .any(|moved| (moved.start, moved.end) == (span.start, span.end))
+        {
+            continue;
+        }
+        let text = if !options.keep_ts_types {
+            strip_statement_to_string(statement, content_str)
+        } else if matches!(statement, Statement::TSEnumDeclaration(_)) {
+            // Moved above, as every type declaration is.
+            continue;
+        } else {
+            content_str[span.start as usize..span.end as usize].to_owned()
+        };
+        // The `;` keeps the statements around it apart.
+        let (start, end) = (content_start + span.start, content_start + span.end);
+        ctx.out.overwrite(start, end, ";");
+        let end = if text.ends_with(';') { "\n" } else { ";\n" };
+        ctx.out.prepend_alloc(hoist_pos, &format!("{text}{end}"));
+    }
+
     // Register each script binding declaration's identifier (its classes are
     // already in `ctx.bindings`, see `script_lane_bindings`). A declaration's
     // own identifier is a required `verbatim-carry` source-map anchor: a
@@ -1380,6 +1405,20 @@ fn strip_expression_to_string<'a>(
     let span = expr.span();
     let mut ct = CodeTransform::<M>::new_in(content_str, alloc);
     crate::strip_types::typescript::strip_typescript_from_expression(expr, &mut ct, 0, content_str);
+    let output = ct.build_string();
+    let tail = content_str.len() - span.end as usize;
+    output[span.start as usize..output.len() - tail].to_string()
+
+    })
+}
+
+/// The same for one statement of the script.
+fn strip_statement_to_string(statement: &Statement, content_str: &str) -> String {
+    verter_audit::specialise!(crate::code_transform::installed_capture_mode() => M, {
+    let alloc = Allocator::new();
+    let span = statement.span();
+    let mut ct = CodeTransform::<M>::new_in(content_str, &alloc);
+    crate::strip_types::typescript::strip_typescript_from_statement(statement, &mut ct, 0, content_str);
     let output = ct.build_string();
     let tail = content_str.len() - span.end as usize;
     output[span.start as usize..output.len() - tail].to_string()

@@ -4872,3 +4872,191 @@ const other = make();
         "the update must write through the ref's value: {code}"
     );
 }
+
+/// `script` compiled, and the names in it that nothing declares where they are
+/// read.
+fn names_out_of_reach(
+    script: &str,
+    macros: &VueMacroSemanticInput,
+    force_js: bool,
+) -> (String, Vec<String>) {
+    let alloc = Allocator::new();
+    let result = compile(
+        &format!("<script setup lang=\"ts\">\n{script}\n</script>\n<template><i>x</i></template>"),
+        &CodegenOptions {
+            filename: Some("App.vue".to_string()),
+            ..Default::default()
+        },
+        &VerterCompileOptions {
+            force_js,
+            ..Default::default()
+        },
+        macros,
+        &alloc,
+    );
+    assert!(result.errors.is_empty(), "{script}: {:?}", result.errors);
+    let code = result.script.expect("script").code;
+    let source_type = if force_js {
+        oxc_span::SourceType::mjs()
+    } else {
+        oxc_span::SourceType::ts()
+    };
+    let parsed = verter_parser::oxc_parse::Parser::new(&alloc, &code, source_type).parse();
+    assert!(
+        parsed.diagnostics.is_empty(),
+        "{:?}\n{code}",
+        parsed.diagnostics
+    );
+    let semantic = oxc_semantic::SemanticBuilder::new()
+        .build(&parsed.program)
+        .semantic;
+    let unresolved = semantic.scoping().root_unresolved_references();
+    let names = unresolved.keys().map(|name| name.to_string()).collect();
+    (code, names)
+}
+
+/// A macro's argument leaves `setup()`, so a literal constant it reads has to
+/// be where the argument is.
+#[test]
+fn a_constant_a_macro_argument_reads_is_in_its_reach() {
+    use verter_macro_dto::{PropsDefaultsAssociation, RuntimeConstructor};
+    let none = VueMacroSemanticInput::Unavailable;
+    let step = || {
+        [crate::test_helpers::runtime_prop(
+            "step",
+            true,
+            [RuntimeConstructor::Number],
+        )]
+    };
+    let destructured = VueMacroSemanticInput::Runtime(crate::test_helpers::runtime_bundle([
+        crate::test_helpers::runtime_props_entry(0, 0, PropsDefaultsAssociation::None, step()),
+    ]));
+    let with_defaults = VueMacroSemanticInput::Runtime(crate::test_helpers::runtime_bundle([
+        crate::test_helpers::runtime_props_entry(
+            0,
+            1,
+            PropsDefaultsAssociation::WithDefaults {
+                payload_macro_index: 0,
+                defaults_macro_index: 1,
+            },
+            step(),
+        ),
+    ]));
+    let constant = "const KEY = 'a' as string, OTHER = 1;";
+    let numbers = "enum Size { Small, Large }";
+    for (declared, read, macros) in [
+        (
+            constant,
+            "const { step = KEY } = defineProps(['step']);",
+            &none,
+        ),
+        (
+            constant,
+            "const { step = () => [KEY] } = defineProps(['step']);",
+            &none,
+        ),
+        (
+            constant,
+            "const { step = KEY } = defineProps<{ step?: number }>();",
+            &destructured,
+        ),
+        (
+            constant,
+            "withDefaults(defineProps<{ step?: number }>(), { step: OTHER });",
+            &with_defaults,
+        ),
+        (constant, "defineProps([KEY]);", &none),
+        (
+            constant,
+            "defineProps({ a: { default: () => KEY } });",
+            &none,
+        ),
+        (constant, "defineEmits([KEY]);", &none),
+        (constant, "defineOptions({ name: KEY });", &none),
+        (
+            constant,
+            "const model = defineModel({ default: KEY });",
+            &none,
+        ),
+        (
+            constant,
+            "const model = defineModel({ ...{}, default: KEY });",
+            &none,
+        ),
+        (
+            numbers,
+            "const { step = Size.Large } = defineProps(['step']);",
+            &none,
+        ),
+        (numbers, "defineOptions({ size: Size.Small });", &none),
+    ] {
+        for force_js in [true, false] {
+            // Before and after the call, and read in `setup()` as well.
+            let (name, declaration) = match (declared == constant, force_js) {
+                (true, _) => ("KEY", "KEY = 'a'"),
+                (false, true) => ("Size", "var Size"),
+                (false, false) => ("Size", "enum Size"),
+            };
+            for script in [
+                format!("const UNREAD = 2;\n{declared}\n{read}\nconst own = () => {name};"),
+                format!("const UNREAD = 2\n{read}\nconst own = () => {name}\n{declared}\n[own].forEach(String);"),
+            ] {
+                let (code, missing) = names_out_of_reach(&script, macros, force_js);
+                for name in ["KEY", "OTHER", "Size"] {
+                    assert!(!missing.iter().any(|missing| missing == name), "{code}");
+                }
+                assert_eq!(code.matches(declaration).count(), 1, "{code}");
+                // What no macro reads stays where it is.
+                assert!(code.find("setup(") < code.find("UNREAD = 2"), "{code}");
+            }
+        }
+    }
+}
+
+/// A constant that cannot move as a whole statement, or could take a name of
+/// the plain `<script>`, stays in `setup()`: reading it is Vue's error.
+#[test]
+fn a_constant_that_cannot_leave_setup_is_an_error_where_it_is_read() {
+    let plain = "<script>\nconst SHARED = 1\n</script>\n";
+    for (before, script, valid) in [
+        (
+            "",
+            "const KEY = 'a', all = [KEY]\ndefineOptions({ name: KEY })",
+            false,
+        ),
+        (
+            plain,
+            "const KEY = 'a'\ndefineOptions({ name: KEY })",
+            false,
+        ),
+        (
+            plain,
+            "const KEY = 'a'\nconst { step = KEY } = defineProps(['step'])",
+            false,
+        ),
+        (
+            plain,
+            "const KEY = 'a'\ndefineOptions({ step: SHARED })",
+            true,
+        ),
+        (
+            "<script>\n</script>\n",
+            "const KEY = 'a'\ndefineOptions({ name: KEY })",
+            true,
+        ),
+    ] {
+        let source =
+            format!("{before}<script setup>\n{script}\n</script>\n<template><i>x</i></template>");
+        let result = compile_sfc(&source);
+        if valid {
+            assert!(result.errors.is_empty(), "{source}: {:?}", result.errors);
+            continue;
+        }
+        let [error] = result.errors.as_slice() else {
+            panic!("{source}: {:?}", result.errors);
+        };
+        assert!(error.message.contains(D1_OFFICIAL_MESSAGE), "{source}");
+        let at = error.span.expect("a position").start as usize;
+        assert_eq!(at, source.rfind("KEY").unwrap(), "{source}");
+    }
+}

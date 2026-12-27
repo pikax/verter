@@ -12,6 +12,9 @@
 //! object/array shapes, binding kinds) come from the single parse. Semantic
 //! normalization and type resolution arrive separately through macro DTOs.
 
+use std::cell::OnceCell;
+
+use crate::compile::macro_scope_check::{read_macro_scope, MacroScope};
 use crate::parser::types::{ParsedSfc, RootNodeScript};
 use crate::utils::oxc::vue::{parse_script, ScriptMode, ScriptParseResult};
 use oxc_allocator::Allocator;
@@ -29,6 +32,7 @@ pub struct PreparedScript<'alloc> {
     setup: Option<PreparedSetup<'alloc>>,
     companion: Option<PreparedCompanion<'alloc>>,
     css_vars: Option<super::css_vars::PreparedCssVarExpressions>,
+    macro_scope: OnceCell<MacroScope>,
 }
 
 /// The parsed `<script setup>` block.
@@ -77,6 +81,7 @@ impl<'alloc> PreparedScript<'alloc> {
             setup,
             companion,
             css_vars: None,
+            macro_scope: OnceCell::new(),
         }
     }
 
@@ -94,6 +99,12 @@ impl<'alloc> PreparedScript<'alloc> {
         &self,
     ) -> Option<&super::css_vars::PreparedCssVarExpressions> {
         self.css_vars.as_ref()
+    }
+
+    /// What the setup block's macro arguments read outside `setup()`, walked
+    /// on first use.
+    pub(crate) fn macro_scope(&self) -> &MacroScope {
+        self.macro_scope.get_or_init(|| read_macro_scope(self))
     }
 
     /// The parsed setup block, if `<script setup>` with content is present.
