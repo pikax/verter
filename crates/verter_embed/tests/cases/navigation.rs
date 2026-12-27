@@ -404,6 +404,70 @@ fn svelte_markup_leads_to_the_same_kinds_of_places() {
     );
 }
 
+/// Vue hands an attribute over as a property and nothing else. Svelte hands
+/// callbacks and snippets over as properties, by exactly the name that is
+/// written.
+#[test]
+fn what_is_passed_in_leads_only_to_what_receives_it() {
+    let child = r#"<script setup lang="ts">
+defineProps<{ onSave?: () => void }>()
+defineEmits<{ close: [] }>()
+defineSlots<{ header(): unknown }>()
+</script>
+<template><slot name="header" /></template>
+"#;
+    let source = r#"<script setup lang="ts">
+import Card from './Card.vue'
+</script>
+<template><Card :header="1" close="2" @save="3" @close="4"><template #header>x</template></Card></template>
+"#;
+    assert_leads(
+        "src/Form.vue",
+        source,
+        &Files::new([("src/Card.vue", child)]),
+        &[
+            (":|header", ""),
+            (" |close=", ""),
+            ("@|save", "Prop src/Card.vue:2 onSave"),
+            ("@|close", "Event src/Card.vue:3 close"),
+            ("#|header", "Slot src/Card.vue:4 header"),
+        ],
+    );
+
+    let child = r#"<script lang="ts">
+  let { firstName, onSave }: {
+    firstName: string
+    onSave: () => void
+  } = $props()
+</script>
+<slot name="sideBar" />
+"#;
+    let source = r#"<script lang="ts">
+  import Card from './Card.svelte'
+</script>
+<Card first-name="a" on:save={() => {}} onSave={() => {}} firstName="b">
+  <b slot="side-bar">x</b>
+  <i slot="sideBar">x</i>
+</Card>
+"#;
+    assert_leads(
+        "src/Page.svelte",
+        source,
+        &Files::new([("src/Card.svelte", child)]),
+        &[
+            ("|first-name", ""),
+            ("on:|save", ""),
+            ("|onSave=", "Prop src/Card.svelte:4 onSave"),
+            ("|firstName", "Prop src/Card.svelte:3 firstName"),
+            ("|side-bar", ""),
+            (
+                "|sideBar",
+                "Slot src/Card.svelte:7 <slot name=\"sideBar\" />~",
+            ),
+        ],
+    );
+}
+
 #[test]
 fn an_offset_that_starts_no_character_is_refused() {
     let source = "<template>é{{ a }}</template>";

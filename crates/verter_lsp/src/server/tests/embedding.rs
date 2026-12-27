@@ -31,7 +31,7 @@ const open = () => {}
 const vFocus = {}
 </script>
 <template>
-  <p>é</p><Card :title="heading" @close="open" unknown="y">
+  <p>é</p><Card :title="heading" @close="open" unknown="y" :header="heading" close="y">
     <template #header="{ label }">{{ label }}</template>
   </Card>
   <i v-for="entry in entries" :key="entry">é {{ entry }}</i>
@@ -135,6 +135,9 @@ const VUE_SPOTS: &[&str] = &[
     ":|title",
     "@|close",
     "|unknown",
+    // Attributes with the name of a slot and of an event.
+    ":|header",
+    "|close=\"y",
     "#|header",
     ":title=\"|heading",
     "close=\"|open",
@@ -247,7 +250,8 @@ async fn assert_same_targets(files: Fixture, path: &str, spots: &[&str], nowhere
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_vue_position_leads_to_the_same_places_as_in_the_library() {
-    assert_same_targets(VUE, "src/App.vue", VUE_SPOTS, &["|unknown", "v-|show"]).await;
+    let nowhere = ["|unknown", ":|header", "|close=\"y", "v-|show"];
+    assert_same_targets(VUE, "src/App.vue", VUE_SPOTS, &nowhere).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -634,26 +634,30 @@ impl Component {
     /// members are no macro's.
     fn declared_elsewhere(&self, member: &ContractMember) -> Option<NavigationTarget> {
         let surface = &self.surface;
+        let svelte = self.session.svelte;
         let prop = |name: &str| {
             let props = surface.props.iter();
             let props = props.map(|prop| (prop.name.as_str(), prop.declaration.as_ref()));
-            best(TargetKind::Prop, name, props)
+            best(TargetKind::Prop, name, props, svelte)
         };
         let event = |name: &str| {
             let events = surface.events.iter();
             let events = events.map(|event| (event.name.as_str(), event.declaration.as_ref()));
-            best(TargetKind::Event, name, events)
+            best(TargetKind::Event, name, events, svelte)
         };
         let slot = |name: &str| {
             let slots = surface.slots.iter();
             let slots = slots.map(|slot| (slot.name.as_str(), slot.declaration.as_ref()));
-            best(TargetKind::Slot, name, slots)
+            best(TargetKind::Slot, name, slots, svelte)
         };
         match member {
             // Svelte hands snippets and callbacks over as properties.
-            ContractMember::Prop { name, .. } => {
+            ContractMember::Prop { name, .. } if svelte => {
                 prop(name).or_else(|| event(name)).or_else(|| slot(name))
             }
+            ContractMember::Prop { name, .. } => prop(name),
+            ContractMember::Event { name } if svelte => event(name),
+            // A Vue listener is the property `onSave` for the event `save`.
             ContractMember::Event { name } => event(name).or_else(|| {
                 listener_prop_candidates(name)
                     .iter()
@@ -681,14 +685,17 @@ fn found(kind: TargetKind, location: Location) -> NavigationTarget {
     }
 }
 
-/// The one of `declared` whose name matches `name` best.
+/// The one of `declared` whose name matches `name` best: `exact`ly, or as Vue
+/// matches `row-id` and `rowId`.
 fn best<'a>(
     kind: TargetKind,
     name: &str,
     declared: impl Iterator<Item = (&'a str, Option<&'a Location>)>,
+    exact: bool,
 ) -> Option<NavigationTarget> {
     declared
         .filter_map(|(declared, location)| Some((name_match_rank(name, declared)?, location?)))
+        .filter(|(rank, _)| !exact || *rank == 0)
         .min_by_key(|(rank, _)| *rank)
         .map(|(_, location)| found(kind, location.clone()))
 }
