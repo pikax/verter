@@ -322,7 +322,9 @@ fn a_destructure_of_with_defaults_stays_an_ordinary_one() {
     }
     assert!(!inline.contains("__props.b"), "{inline}");
     let separate = compiled_with(script, rest, &typed, false, false);
-    assert!(separate.contains("return { b, rest"), "{separate}");
+    for expected in ["__returned__ = { b, rest }", "\": (b)\n"] {
+        assert!(separate.contains(expected), "{expected}\n{separate}");
+    }
 }
 
 /// The functions of Vue that the script calls keep working below names of the
