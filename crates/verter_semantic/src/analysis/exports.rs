@@ -15,6 +15,30 @@ fn safe_slice(content: &str, start: u32, end: u32) -> &str {
         .unwrap_or_default()
 }
 
+/// The `default` of the `export default …` that begins at `start`: the first
+/// word after `export` that no comment holds.
+fn default_keyword(content: &str, start: u32) -> oxc_span::Span {
+    let end = content.len() as u32;
+    let mut at = start + "export".len() as u32;
+    loop {
+        let rest = safe_slice(content, at, end);
+        let is_blank = |c: char| c.is_whitespace() || c == '\u{feff}';
+        let written = rest.trim_start_matches(is_blank);
+        let blank = rest.len() - written.len();
+        let comment = if written.starts_with("//") {
+            written.find(['\n', '\r', '\u{2028}', '\u{2029}'])
+        } else if written.starts_with("/*") {
+            written.find("*/").map(|close| close + "*/".len())
+        } else {
+            None
+        };
+        at += (blank + comment.unwrap_or(0)) as u32;
+        if comment.is_none() {
+            return oxc_span::Span::new(at, at + "default".len() as u32);
+        }
+    }
+}
+
 /// Extract per-export signatures from a file's content.
 /// Each export gets a name, a hash of its declaration text, and a type flag.
 pub fn extract_export_signatures(
@@ -126,10 +150,8 @@ pub(crate) fn extract_export_signatures_from_program(
                     }
                     _ => None,
                 };
-                // 'default' keyword starts at "export ".len() = 7 bytes after export start
-                let default_kw_span =
-                    oxc_span::Span::new(full_span.start + 7, full_span.start + 14);
-                let target_span = id_span.unwrap_or(default_kw_span);
+                let target_span =
+                    id_span.unwrap_or_else(|| default_keyword(content, full_span.start));
                 out.push(ExportSignature {
                     name: "default".to_string(),
                     declaration_hash: hash_16(text.as_bytes()),
@@ -660,15 +682,21 @@ export function helper() {}
     /// @ai-generated - Default export anonymous function → span covers 'default' keyword
     #[test]
     fn default_export_anonymous_span() {
-        let code = "export default function() {}";
-        let sigs = parse_exports(code);
-        assert_eq!(sigs.len(), 1);
-        let span = sigs[0].span;
-        let spanned = &code[span.start as usize..span.end as usize];
-        assert_eq!(
-            spanned, "default",
-            "anonymous default export span should cover 'default' keyword"
-        );
+        for code in [
+            "export default function() {}",
+            "export  default 42",
+            "export /* default */ // default\n\tdefault class {}",
+        ] {
+            let sigs = parse_exports(code);
+            assert_eq!(sigs.len(), 1);
+            let span = sigs[0].span;
+            let spanned = &code[span.start as usize..span.end as usize];
+            assert_eq!(spanned, "default", "{code}");
+            assert!(
+                span.start as usize >= code.rfind("default").unwrap(),
+                "{code}"
+            );
+        }
     }
 
     /// @ai-generated - Local re-export span covers specifier

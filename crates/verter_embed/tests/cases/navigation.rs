@@ -277,6 +277,36 @@ export default { components: { Card: Second, Second: First, 'cart-line': First, 
     );
 }
 
+/// `export default` before a value has no name in it, however it is written.
+#[test]
+fn a_default_export_without_a_name_has_nothing_to_edit() {
+    let source = "<script setup>
+import one from './one'
+import two from './two'
+import three from './three'
+import run from './run'
+</script>
+<template>{{ one }}{{ two }}{{ three }}{{ run }}</template>
+";
+    let files = Files::new([
+        ("src/one.ts", "export default 42\n"),
+        ("src/two.ts", "export  default 42\n"),
+        ("src/three.ts", "export /* default */\n  default 42\n"),
+        ("src/run.ts", "export  default function start() {}\n"),
+    ]);
+    assert_leads(
+        "src/Shop.vue",
+        source,
+        &files,
+        &[
+            ("{{ |one", "Binding src/one.ts:1 default~"),
+            ("{{ |two", "Binding src/two.ts:1 default~"),
+            ("{{ |three", "Binding src/three.ts:2 default~"),
+            ("{{ |run", "Binding src/run.ts:1 start"),
+        ],
+    );
+}
+
 #[test]
 fn a_directive_leads_to_what_it_runs() {
     assert_leads(

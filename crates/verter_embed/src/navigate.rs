@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use verter_parser::utils::oxc::names::is_name;
 use verter_session::NativeExportRead;
 use verter_session_query::analysis::component_contract::{
     contract_use_at, declarations, listener_prop_candidates, name_match_rank, ContractMember,
@@ -556,8 +557,9 @@ impl Component {
             .source
             .get(span.start as usize..span.end as usize)
             .unwrap_or_default();
-        // `export default …` names nothing.
-        let declared = if written == "default" { "" } else { written };
+        // `export default …` names nothing: this is the keyword.
+        let names = is_name(written) && written != "default";
+        let declared = if names { written } else { "" };
         self.session
             .location(&id, span, declared)
             .map(Meaning::Name)
