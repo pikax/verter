@@ -1010,6 +1010,18 @@ impl<'a, M: verter_audit::observe::ObserveExec> CodeTransform<'a, M> {
         self
     }
 
+    /// Same as [`overwrite`](Self::overwrite), for `content` that already is
+    /// allocated against this transform's own allocator. The pointer survives
+    /// into the resulting chunk, so that
+    /// [`generated_content_starts`](Self::generated_content_starts) finds it.
+    pub(crate) fn overwrite_alloc(&mut self, start: u32, end: u32, content: &'a str) -> &mut Self {
+        self.record_audit_op();
+        if start < end {
+            self.replace_range_impl(start, end, content, false);
+        }
+        self
+    }
+
     /// Overwrite a range with wholly synthetic replacement text that has no
     /// character-level correspondence to the span it replaces — so the
     /// resulting `Overwritten` chunk must emit NO source-map token, unlike

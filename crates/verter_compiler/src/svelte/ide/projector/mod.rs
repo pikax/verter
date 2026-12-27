@@ -31,8 +31,9 @@ use super::SvelteIdeDialect;
 use crate::svelte::bind_contract::{lookup_bind_contract, BindContract, BindDirection};
 use crate::svelte::parser::{
     ParsedSvelte, ScriptBodyGrammar, SvelteAttribute, SvelteAttributeKind, SvelteAttributeValue,
-    SvelteBlock, SvelteBlockKind, SvelteClauseKind, SvelteDirectiveKind, SvelteElement,
-    SvelteElementKind, SvelteNode, SvelteScript, SvelteSpecialKind, SvelteTag, SvelteTagKind,
+    SvelteBlock, SvelteBlockClause, SvelteBlockKind, SvelteClauseKind, SvelteDirectiveKind,
+    SvelteElement, SvelteElementKind, SvelteNode, SvelteScript, SvelteSpecialKind, SvelteTag,
+    SvelteTagKind,
 };
 use store::rewrite_store_sub;
 

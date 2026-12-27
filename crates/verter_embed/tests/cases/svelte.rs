@@ -598,4 +598,59 @@ fn a_synthesized_declaration_says_what_it_stands_for() {
     }
     assert_eq!(told("__verter_render"), Some(StandsFor::Helper));
     assert_eq!(told("let { depth }"), None);
+
+    // Written over the tags of a block, or of an element that is made anew.
+    let source = "<script lang=\"ts\">\n  let { rows, load, Row } = $props()\n</script>\n{#each rows}r{/each}\n{#await load}a{:then}b{:catch}c{/await}\n<svelte:component this={Row} />\n";
+    let blocks = document(source);
+    for (name, after, kind, written) in [
+        (
+            "__verter_item",
+            ".map((",
+            ConstructKind::TemplateExpression,
+            "rows",
+        ),
+        (
+            "__verter_p",
+            "{((",
+            ConstructKind::TemplateExpression,
+            "load",
+        ),
+        ("__VA", "type ", ConstructKind::TemplateExpression, "load"),
+        (
+            "__verter_v",
+            "const ",
+            ConstructKind::TemplateExpression,
+            "load",
+        ),
+        (
+            "__verter_e",
+            "const ",
+            ConstructKind::TemplateExpression,
+            "load",
+        ),
+        (
+            "__VerterDyn",
+            "const ",
+            ConstructKind::ComponentUse,
+            "svelte:component",
+        ),
+    ] {
+        let declared = format!("{after}{name}");
+        let start = blocks.text.find(&declared).expect(name) + after.len();
+        let told = blocks.stands_for(ByteRange::new(start, start + name.len()));
+        let Some(StandsFor::Construct {
+            kind: told, range, ..
+        }) = told
+        else {
+            panic!("{name}: {told:?}");
+        };
+        assert_eq!((told, range.slice(source)), (kind, written), "{name}");
+    }
+
+    // Without a template the function is written another way.
+    let bare = document("<script lang=\"ts\">\n  let depth = 1\n</script>");
+    let render = "__verter_render() { return (<></>); }";
+    let start = bare.text.find(render).expect("the function");
+    let declared = ByteRange::new(start, start + "__verter_render".len());
+    assert_eq!(bare.stands_for(declared), Some(StandsFor::Helper));
 }

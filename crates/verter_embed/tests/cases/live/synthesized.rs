@@ -505,10 +505,13 @@ export const shared = 1
         3 at 0: Component, the whole file
         4 at 177: Props { depth: number; pick?: Item }
         1 at 403: TemplateExpression twice = $count * 2
+        1 at 460: ComponentUse svelte:self
+        1 at 500: ComponentUse svelte:component
         1 at 535: ComponentUse Field
         1 at 548: TemplateExpression (copied) => copied
         1 at 639: TemplateExpression title
         1 at 645: TemplateExpression text = $count
+        2 at 862: TemplateExpression load
         ",
     ),
     (
@@ -729,6 +732,8 @@ import Child from './Child.vue'
         1 at 0: Component, the whole file
         1 at 99: TemplateExpression value
         1 at 117: TemplateExpression value
+        2 at 135: TemplateExpression load
+        2 at 177: TemplateExpression load
         ",
     ),
     (
@@ -742,6 +747,7 @@ import Child from './Child.vue'
 "#,
         "
         5 at 0: Component, the whole file
+        1 at 82: ComponentUse svelte:self
         1 at 123: TemplateExpression title
         ",
     ),
@@ -1134,6 +1140,7 @@ fn inventoried(half: fn(&[Example]) -> &[Example]) {
     let mut census = Census::default();
     let documents: Vec<_> = examples.iter().map(|(document, _)| document).collect();
     for ((document, source), names) in examples.iter().zip(declared(&documents)) {
+        assert!(!names.is_empty(), "{} declares nothing", document.path);
         for name in names {
             census.count(document, source, name);
         }

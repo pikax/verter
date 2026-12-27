@@ -149,17 +149,24 @@ impl<M: verter_audit::observe::ObserveExec> TemplateProjector<'_, '_, M> {
             // head, so a store-READ DEFAULT inside it (`as { x = $store }`) is
             // rewritten on the TEXT (`__verter_store_get(store)`) — the bound
             // names stay locals.
-            let params = match (item, index) {
-                (Some(it), Some(ix)) => {
-                    let it_text = self.rewrite_pattern_text_defaults(it);
-                    let ix_text = self.rewrite_pattern_text_defaults(ix);
-                    format!("{it_text}, {ix_text}")
+            let mut opener = self.synthesized.text();
+            opener.push_str(".map((");
+            match item {
+                Some(item) => {
+                    opener.push_str(&self.rewrite_pattern_text_defaults(item));
+                    if let Some(index) = index {
+                        opener.push_str(", ");
+                        opener.push_str(&self.rewrite_pattern_text_defaults(index));
+                    }
                 }
-                (Some(it), None) => self.rewrite_pattern_text_defaults(it),
-                (None, _) => "__verter_item".to_string(),
-            };
-            self.ct
-                .overwrite(head.end, close_idx + 1, &format!(".map(({params}) => (<>"));
+                None => opener.push_for(
+                    "__verter_item",
+                    construct(ConstructKind::TemplateExpression, head),
+                ),
+            }
+            opener.push_str(") => (<>");
+            let opener = self.synthesized.place(self.ct, &opener);
+            self.ct.overwrite_alloc(head.end, close_idx + 1, opener);
         }
         // The `as PATTERN, INDEX` bindings (incl. destructured `as {a,b}` /
         // `as [a,b]`) scope to the each BODY — push their `$`-names so a
@@ -222,14 +229,19 @@ impl<M: verter_audit::observe::ObserveExec> TemplateProjector<'_, '_, M> {
         // Synthetic holder: `{((__verter_await) => __verter_await.pending ? (<>P</>) : __verter_await.error ? (<>C</>) : (<>T</>))(__verter_state(PROMISE))}`
         // For a tractable, type-clean projection: resolve the promise value
         // type via `Awaited<typeof PROMISE>` and bind it.
-        let await_header = match self.dialect {
-            super::SvelteIdeDialect::TypeScript => {
-                "{((__verter_p) => { type __VA = Awaited<typeof __verter_p>; "
-            }
-            super::SvelteIdeDialect::JavaScript => "{((__verter_p) => { ",
-        };
+        let awaited = construct(ConstructKind::TemplateExpression, head);
+        let mut header = self.synthesized.text();
+        header.push_str("{((");
+        header.push_for("__verter_p", awaited);
+        header.push_str(") => { ");
+        if self.dialect == super::SvelteIdeDialect::TypeScript {
+            header.push_str("type ");
+            header.push_for("__VA", awaited);
+            header.push_str(" = Awaited<typeof __verter_p>; ");
+        }
+        let header = self.synthesized.place(self.ct, &header);
         self.ct
-            .overwrite(block.span.start, head.start, await_header);
+            .overwrite_alloc(block.span.start, head.start, header);
         // In the INLINE forms `{#await p then v}` / `{#await p catch e}` the block
         // has no separate `{:then}`/`{:catch}` clause — `block.children` IS the
         // then-/catch-body, and the binding lives on the block-level
@@ -322,20 +334,14 @@ impl<M: verter_audit::observe::ObserveExec> TemplateProjector<'_, '_, M> {
                     // Bind the value as a const of the awaited type. Overwrite the
                     // WHOLE `{:then v}` clause-tag span — an empty `{:then}` (no
                     // binding) still rewrites cleanly with a synthetic name (P1-1).
-                    let binding = clause
-                        .expr
-                        .map(|sp| self.rewrite_pattern_text_defaults(sp))
-                        .unwrap_or_else(|| "__verter_v".to_string());
-                    self.ct.overwrite(
-                        clause.tag_span.start,
-                        clause.tag_span.end,
-                        &match self.dialect {
-                            super::SvelteIdeDialect::TypeScript => format!(
-                                "</>); const {binding}: __VA = (null as any); return (<>",
-                            ),
-                            super::SvelteIdeDialect::JavaScript => format!(
-                                "</>); const {binding} = /** @type {{Awaited<typeof __verter_p>}} */ (/** @type {{any}} */ (null)); return (<>",
-                            ),
+                    self.open_clause(
+                        clause,
+                        ("__verter_v", awaited),
+                        match self.dialect {
+                            super::SvelteIdeDialect::TypeScript => ": __VA = (null as any)",
+                            super::SvelteIdeDialect::JavaScript => {
+                                " = /** @type {Awaited<typeof __verter_p>} */ (/** @type {any} */ (null))"
+                            }
                         },
                     );
                     // The `{:then PATTERN}` binding scopes to the THEN body — push
@@ -352,20 +358,14 @@ impl<M: verter_audit::observe::ObserveExec> TemplateProjector<'_, '_, M> {
                     // `const e: unknown`) so the catch body's `{e}` resolves.
                     // Overwrite the WHOLE `{:catch e}` clause-tag span — an empty
                     // `{:catch}` still rewrites cleanly (P1-1).
-                    let binding = clause
-                        .expr
-                        .map(|sp| self.rewrite_pattern_text_defaults(sp))
-                        .unwrap_or_else(|| "__verter_e".to_string());
-                    self.ct.overwrite(
-                        clause.tag_span.start,
-                        clause.tag_span.end,
-                        &match self.dialect {
-                            super::SvelteIdeDialect::TypeScript => format!(
-                                "</>); const {binding}: unknown = (null as any); return (<>",
-                            ),
-                            super::SvelteIdeDialect::JavaScript => format!(
-                                "</>); const {binding} = /** @type {{unknown}} */ (null); return (<>",
-                            ),
+                    self.open_clause(
+                        clause,
+                        ("__verter_e", awaited),
+                        match self.dialect {
+                            super::SvelteIdeDialect::TypeScript => ": unknown = (null as any)",
+                            super::SvelteIdeDialect::JavaScript => {
+                                " = /** @type {unknown} */ (null)"
+                            }
                         },
                     );
                     // The `{:catch PATTERN}` binding scopes to the CATCH body —
@@ -385,9 +385,8 @@ impl<M: verter_audit::observe::ObserveExec> TemplateProjector<'_, '_, M> {
             // `{:then value}` local `any`. A move keeps the head's exact source
             // identity for hover/navigation and composes with store rewrites
             // already recorded on that span.
-            let stands_for = construct(ConstructKind::TemplateExpression, head);
-            let prefix = self.synthesized.whole(self.ct, "</>); })(", stands_for);
-            let suffix = self.synthesized.whole(self.ct, ")}", stands_for);
+            let prefix = self.synthesized.whole(self.ct, "</>); })(", awaited);
+            let suffix = self.synthesized.whole(self.ct, ")}", awaited);
             self.ct.move_wrapped_allocated(
                 head.start,
                 head.end,
@@ -397,6 +396,24 @@ impl<M: verter_audit::observe::ObserveExec> TemplateProjector<'_, '_, M> {
             );
             self.ct.remove(s, block.span.end);
         }
+    }
+
+    /// Write over the whole tag of a `{:then}` or `{:catch}` clause: the end of
+    /// the body before it, the declaration of its binding with `value`, and the
+    /// start of its own body. Without a binding of the author's, `unnamed` is
+    /// the name and what it stands for.
+    fn open_clause(&mut self, clause: &SvelteBlockClause, unnamed: (&str, StandsFor), value: &str) {
+        let mut opener = self.synthesized.text();
+        opener.push_str("</>); const ");
+        match clause.expr {
+            Some(binding) => opener.push_str(&self.rewrite_pattern_text_defaults(binding)),
+            None => opener.push_for(unnamed.0, unnamed.1),
+        }
+        opener.push_str(value);
+        opener.push_str("; return (<>");
+        let opener = self.synthesized.place(self.ct, &opener);
+        self.ct
+            .overwrite_alloc(clause.tag_span.start, clause.tag_span.end, opener);
     }
 
     /// `{#key e}BODY{/key}` → `{(__verter_void(e), <>BODY</>)}` — the key

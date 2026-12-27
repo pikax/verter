@@ -343,14 +343,22 @@ impl VirtualDocument {
     ///
     /// `None` when the author wrote the text, so that
     /// [`to_original`](Self::to_original) answers where, or when it is not a
-    /// range of the text.
+    /// range of the text. A part of a segment that is not
+    /// [`exact`](Original::exact) is the author's too, unless the generator
+    /// recorded what it wrote there.
     pub fn stands_for(&self, generated: ByteRange) -> Option<StandsFor> {
         self.text.get(generated.start..generated.end)?;
-        if self.source_of(generated).is_ok() {
-            return None;
-        }
         let asked = mapping_span(generated)?;
-        Some(match self.constructs.of(asked) {
+        let recorded = self.constructs.of(asked);
+        if let Ok(source) = self.source_of(generated) {
+            // Rewritten text is the author's as well. What is recorded for all
+            // of it says nothing of the name in particular.
+            let around = self.whole_segments(asked).unwrap_or(asked);
+            if source.exact || recorded == self.constructs.of(around) {
+                return None;
+            }
+        }
+        Some(match recorded {
             backend::StandsFor::Construct(construct) => {
                 let repeated = self.restatements.authored(asked);
                 StandsFor::Construct {

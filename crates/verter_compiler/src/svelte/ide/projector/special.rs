@@ -135,13 +135,15 @@ impl<M: verter_audit::observe::ObserveExec> TemplateProjector<'_, '_, M> {
         // interplay at a template-leading element's boundary. The component
         // expression is PARENTHESIZED so a `this={a, b}` sequence expression
         // stays ONE argument to the helper (a bare `(a, b)` would split into two).
-        self.ct.overwrite(
-            el.open_span.start,
-            el.name_span.end,
-            &format!(
-                "{{(() => {{ const {LOCAL} = __verter_dynamic_component(({component})); return (<{LOCAL}"
-            ),
-        );
+        let mut opener = self.synthesized.text();
+        opener.push_str("{(() => { const ");
+        opener.push_for(LOCAL, element_use(el));
+        opener.push_str(&format!(
+            " = __verter_dynamic_component(({component})); return (<{LOCAL}"
+        ));
+        let opener = self.synthesized.place(self.ct, &opener);
+        self.ct
+            .overwrite_alloc(el.open_span.start, el.name_span.end, opener);
         // Project the remaining attributes (events, binds, directives, …) and
         // children — they render on the synthesized local exactly as on a
         // regular component tag.
