@@ -18,7 +18,8 @@ use oxc_semantic::{Scoping, Semantic, SemanticBuilder, SymbolId};
 use oxc_span::GetSpan;
 use verter_macro_dto::RuntimeConstructor;
 
-use super::macros::{js_string_literal, push_runtime_prop_key, SectionText};
+use super::macro_text::MacroText;
+use super::macros::{js_string_literal, push_runtime_prop_key};
 use super::ScriptContext;
 use crate::common::Span;
 use crate::compile::macro_scope_check::scope_message;
@@ -35,6 +36,7 @@ pub(crate) struct PropsDestructure<'alloc> {
     /// What goes when the declarator leaves nothing behind: the statement, or
     /// the declarator with one of its commas.
     removable: Span,
+    is_only_declarator: bool,
     props: Vec<DestructuredProp<'alloc>>,
     rest: Option<&'alloc str>,
     reads: Vec<PropRead>,
@@ -113,6 +115,7 @@ impl<'alloc> PropsDestructure<'alloc> {
             call: span_of(call.span),
             declarator: span_of(declarator.span),
             removable: removable_span(statement, index),
+            is_only_declarator: statement.declarations.len() == 1,
             props: Vec::new(),
             rest: None,
             reads: Vec::new(),
@@ -310,10 +313,10 @@ impl<'alloc> PropsDestructure<'alloc> {
         &self,
         key: &str,
         types: &[RuntimeConstructor],
-        text: SectionText<'_>,
+        text: &MacroText<'_>,
     ) -> Option<String> {
         let default = self.default_of(key)?;
-        let value = text.of(default);
+        let value = text.of(span_of(default.span()));
         // The runtime calls a function default unless the prop is a function.
         let as_is = is_literal(default) || types.contains(&RuntimeConstructor::Function);
         Some(if as_is {
@@ -325,13 +328,13 @@ impl<'alloc> PropsDestructure<'alloc> {
 
     /// The second argument of `mergeDefaults` for a runtime declaration, whose
     /// prop types are unknown here.
-    pub(super) fn runtime_defaults(&self, text: SectionText<'_>) -> Option<String> {
+    pub(super) fn runtime_defaults(&self, text: &MacroText<'_>) -> Option<String> {
         let mut entries = Vec::new();
         for prop in &self.props {
             let Some(default) = self.default_of(&prop.key) else {
                 continue;
             };
-            let value = text.of(default);
+            let value = text.of(span_of(default.span()));
             let mut entry = String::new();
             push_runtime_prop_key(&mut entry, &prop.key);
             entry.push_str(": ");
@@ -342,12 +345,12 @@ impl<'alloc> PropsDestructure<'alloc> {
                     | Expression::Identifier(_)
             ) {
                 // It may be the value itself or a factory: say it is the value.
-                entry.push_str(value);
+                entry.push_str(&value);
                 entry.push_str(", ");
                 push_runtime_prop_key(&mut entry, &format!("__skip_{}", prop.key));
                 entry.push_str(": true");
             } else if is_literal(default) {
-                entry.push_str(value);
+                entry.push_str(&value);
             } else {
                 entry.push_str(&format!("() => ({value})"));
             }
@@ -361,6 +364,14 @@ impl<'alloc> PropsDestructure<'alloc> {
             .iter()
             .rfind(|prop| prop.key == key)
             .and_then(|prop| prop.default)
+    }
+
+    /// The declaration as a whole, when nothing of its statement is left.
+    pub(super) fn removed_statement(&self) -> Option<Span> {
+        let keeps_locals = self.alias.is_some()
+            || self.rest.is_some()
+            || self.props.iter().any(DestructuredProp::is_renamed);
+        (self.is_only_declarator && !keeps_locals).then_some(self.removable)
     }
 
     /// Replace the declaration and redirect every read.
@@ -523,14 +534,15 @@ fn watcher_of<'w>(
 }
 
 fn is_literal(expression: &Expression<'_>) -> bool {
-    matches!(
-        expression.get_inner_expression(),
+    match expression.get_inner_expression() {
         Expression::BooleanLiteral(_)
-            | Expression::NullLiteral(_)
-            | Expression::NumericLiteral(_)
-            | Expression::BigIntLiteral(_)
-            | Expression::RegExpLiteral(_)
-            | Expression::StringLiteral(_)
-            | Expression::TemplateLiteral(_)
-    )
+        | Expression::NullLiteral(_)
+        | Expression::NumericLiteral(_)
+        | Expression::BigIntLiteral(_)
+        | Expression::RegExpLiteral(_)
+        | Expression::StringLiteral(_) => true,
+        // With an expression in it, it is computed for each component.
+        Expression::TemplateLiteral(template) => template.expressions.is_empty(),
+        _ => false,
+    }
 }

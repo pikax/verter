@@ -1110,8 +1110,9 @@ fn define_model_local_ref_default_is_compile_error() {
 // object's `get`/`set` transformer functions back INTO setup() (they wrap the
 // model ref via `useModel`), so ONLY the non-get/set option properties are
 // hoisted and scope-checked (`runtimeOptionNodes`). A setup-local referenced
-// inside `get`/`set` is therefore VALID; a spread element or a computed key in
-// the options object defeats static analysis and the whole object is skipped.
+// inside `get`/`set` is therefore VALID; options with a spread element or a
+// computed key are emitted in both places, so what they read at once must be in
+// reach of both.
 // (defineProps/defineEmits options ARE hoisted wholesale, so a setup-local
 // there stays correctly rejected — see the tests above.)
 
@@ -1166,10 +1167,9 @@ fn define_model_get_set_string_key_setup_local_stays_valid() {
 }
 
 #[test]
-fn define_model_options_spread_skips_scope_check() {
-    // A spread element defeats static analysis — official leaves
-    // `runtimeOptionNodes` empty and checks nothing (even a `get` referencing a
-    // setup-local; `...extra` is an import here, the only setup-local is `f`).
+fn define_model_options_spread_keeps_accessors_in_setup() {
+    // Options with a spread are read at run time, in the component and by
+    // `useModel`; only the latter runs `get`, so `f` is in its reach.
     let result = compile_sfc(
         "<script setup>\nimport { ref } from 'vue'\nimport { extra } from './x'\nconst f = ref(0)\nconst m = defineModel({ ...extra, get: () => f.value })\n</script>\n<template><div>x</div></template>",
     );
@@ -1178,23 +1178,24 @@ fn define_model_options_spread_skips_scope_check() {
             .errors
             .iter()
             .any(|d| d.severity == crate::compile::CompileDiagnosticSeverity::Error),
-        "defineModel options with a spread element must skip the scope check (official), got: {:?}",
+        "an accessor beside a spread runs in setup, got: {:?}",
         result.errors
     );
 }
 
 #[test]
-fn define_model_options_computed_key_skips_scope_check() {
-    // A computed key defeats static analysis — official skips the whole object.
+fn define_model_options_computed_key_may_name_an_accessor() {
+    // Nothing says which option an imported key names, so its function may be
+    // an accessor, which runs in setup.
     let result = compile_sfc(
-        "<script setup>\nimport { ref } from 'vue'\nconst k = ref('get')\nconst f = ref(0)\nconst m = defineModel({ [k.value]: () => f.value })\n</script>\n<template><div>x</div></template>",
+        "<script setup>\nimport { ref } from 'vue'\nimport { k } from './x'\nconst f = ref(0)\nconst m = defineModel({ [k]: () => f.value })\n</script>\n<template><div>x</div></template>",
     );
     assert!(
         !result
             .errors
             .iter()
             .any(|d| d.severity == crate::compile::CompileDiagnosticSeverity::Error),
-        "defineModel options with a computed key must skip the scope check (official), got: {:?}",
+        "a function below a computed key may run in setup, got: {:?}",
         result.errors
     );
 }

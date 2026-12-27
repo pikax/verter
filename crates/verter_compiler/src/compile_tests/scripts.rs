@@ -4984,6 +4984,31 @@ fn a_constant_a_macro_argument_reads_is_in_its_reach() {
             &none,
         ),
         (
+            constant,
+            "withDefaults(defineProps<{ step?: number }>(), { step() { return OTHER } });",
+            &with_defaults,
+        ),
+        (
+            constant,
+            "withDefaults(defineProps<{ step?: number }>(), { ...{}, step: OTHER });",
+            &with_defaults,
+        ),
+        (
+            constant,
+            "const model = defineModel({ get: (v) => v, default: KEY });",
+            &none,
+        ),
+        (
+            constant,
+            "const model = defineModel({ set: (v) => v, default() { return KEY } });",
+            &none,
+        ),
+        (
+            constant,
+            "const model = defineModel('a', { default: KEY } as object);",
+            &none,
+        ),
+        (
             numbers,
             "const { step = Size.Large } = defineProps(['step']);",
             &none,
@@ -5006,57 +5031,234 @@ fn a_constant_a_macro_argument_reads_is_in_its_reach() {
                     assert!(!missing.iter().any(|missing| missing == name), "{code}");
                 }
                 assert_eq!(code.matches(declaration).count(), 1, "{code}");
-                // What no macro reads stays where it is.
-                assert!(code.find("setup(") < code.find("UNREAD = 2"), "{code}");
+                // Only an enum may leave `setup()`, as every type declaration.
+                let stays = declared == constant || force_js;
+                assert_eq!(
+                    code.find("setup(") < code.find(declaration),
+                    stays,
+                    "{code}"
+                );
             }
         }
     }
 }
 
-/// A constant that cannot move as a whole statement, or could take a name of
-/// the plain `<script>`, stays in `setup()`: reading it is Vue's error.
+/// The names generated code uses, and those of a plain `<script>`, stay
+/// theirs when a macro argument reads a constant spelled the same.
 #[test]
-fn a_constant_that_cannot_leave_setup_is_an_error_where_it_is_read() {
-    let plain = "<script>\nconst SHARED = 1\n</script>\n";
-    for (before, script, valid) in [
+fn a_constant_does_not_catch_a_name_of_the_module() {
+    use oxc_span::GetSpan;
+
+    let alloc = Allocator::new();
+    for (before, declared, name) in [
+        ("", "const Object = 'Panel'", "Object"),
+        ("", "const render = 'Panel'", "render"),
+        ("", "const _toDisplayString = 'Panel'", "_toDisplayString"),
+        ("", "enum render { Panel }", "render"),
         (
             "",
-            "const KEY = 'a', all = [KEY]\ndefineOptions({ name: KEY })",
-            false,
+            "enum render { Panel }\nenum render { Other = 'other' }",
+            "render",
         ),
         (
-            plain,
-            "const KEY = 'a'\ndefineOptions({ name: KEY })",
-            false,
+            "<script lang=\"ts\">\nconst SHARED = 1\n</script>\n",
+            "const SHARED = 'Panel'",
+            "SHARED",
         ),
         (
-            plain,
-            "const KEY = 'a'\nconst { step = KEY } = defineProps(['step'])",
-            false,
+            "<script lang=\"ts\">\nconst SHARED = 1\n</script>\n",
+            "enum Size { Small }",
+            "Size",
+        ),
+        ("", "const Panel = 'Panel', {} = initialize()", "Panel"),
+        ("", "const Panel = 'Panel', all = [Panel]", "Panel"),
+    ] {
+        let source = format!(
+            "{before}<script setup lang=\"ts\">\n{declared}\ndefineOptions({{ {name}, own() {{ return {name} }} }})\n</script>\n<template><i>{{{{ 1 + SHARED }}}}</i></template>"
+        );
+        let result = compile(
+            &source,
+            &CodegenOptions {
+                filename: Some("App.vue".to_string()),
+                ..Default::default()
+            },
+            &VerterCompileOptions {
+                force_js: true,
+                ..Default::default()
+            },
+            &VueMacroSemanticInput::Unavailable,
+            &alloc,
+        );
+        assert!(result.errors.is_empty(), "{source}: {:?}", result.errors);
+        let code = [
+            result.script.map(|s| s.code),
+            result.template.map(|t| t.code),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("\n");
+        let parsed =
+            verter_parser::oxc_parse::Parser::new(&alloc, &code, oxc_span::SourceType::mjs())
+                .parse();
+        assert!(
+            parsed.diagnostics.is_empty(),
+            "{:?}\n{code}",
+            parsed.diagnostics
+        );
+        // A second declaration of a name is an error of this pass.
+        let built = oxc_semantic::SemanticBuilder::new()
+            .with_check_syntax_error(true)
+            .with_build_nodes(true)
+            .build(&parsed.program);
+        assert!(
+            built.diagnostics.is_empty(),
+            "{:?}\n{code}",
+            built.diagnostics
+        );
+        let semantic = built.semantic;
+        // What the options read is the constant, not the module's name.
+        let scoping = semantic.scoping();
+        let setup = code.find("setup(").expect("setup") as u32;
+        let above_setup = |read: &oxc_semantic::Reference| {
+            semantic.nodes().kind(read.node_id()).span().start < setup
+        };
+        let module_name = scoping.get_binding(scoping.root_scope_id(), name.into());
+        let caught = module_name
+            .is_some_and(|symbol| scoping.get_resolved_references(symbol).any(above_setup));
+        assert!(!caught, "{code}");
+        let mut unresolved = scoping.root_unresolved_references().iter();
+        let read_freely = unresolved.any(|(key, reads)| {
+            key.as_str() == name
+                && reads
+                    .iter()
+                    .any(|read| above_setup(scoping.get_reference(*read)))
+        });
+        assert!(!read_freely, "{code}");
+        // An enum's value is that of all its declarations.
+        let members = code[..setup as usize].matches("render[\"").count();
+        assert_eq!(members, declared.matches("enum render").count(), "{code}");
+        let global = code.matches("globalThis.Object.defineProperty(").count();
+        assert_eq!(global, usize::from(name == "Object"), "{code}");
+        let run = code.find("initialize()").is_none_or(|at| at as u32 > setup);
+        assert!(run, "{code}");
+    }
+}
+
+/// What has no value outside `setup()` is Vue's error, where it is read.
+#[test]
+fn a_setup_value_a_macro_argument_reads_is_an_error() {
+    for (script, at) in [
+        (
+            "const local = [1]\ndefineOptions({ name: local })",
+            "local })",
         ),
         (
-            plain,
-            "const KEY = 'a'\ndefineOptions({ step: SHARED })",
-            true,
+            "enum Size { Small = 1 }\nenum Size { Large = read() }\ndefineOptions({ name: Size })",
+            "Size })",
         ),
         (
-            "<script>\n</script>\n",
-            "const KEY = 'a'\ndefineOptions({ name: KEY })",
-            true,
+            "const local = { required: true }\ndefineModel({ ...local })",
+            "local })",
+        ),
+        (
+            "const local = { required: true }\ndefineModel(local)",
+            "local)",
+        ),
+        (
+            "const local = { required: true }\ndefineModel('a', local)",
+            "local)",
+        ),
+        (
+            "const local = read()\ndefineModel({ ...{}, default: () => local })",
+            "local })",
+        ),
+        (
+            "const local = read()\ndefineModel('a', { default: local } as object)",
+            "local } as",
+        ),
+        (
+            "const local = read()\ndefineModel({ ...{}, get: local })",
+            "local })",
+        ),
+        (
+            "const local = read()\ndefineModel({ [local]: () => 1 })",
+            "local]",
         ),
     ] {
-        let source =
-            format!("{before}<script setup>\n{script}\n</script>\n<template><i>x</i></template>");
+        let source = format!(
+            "<script setup lang=\"ts\">\n{script}\n</script>\n<template><i>x</i></template>"
+        );
         let result = compile_sfc(&source);
-        if valid {
-            assert!(result.errors.is_empty(), "{source}: {:?}", result.errors);
-            continue;
-        }
         let [error] = result.errors.as_slice() else {
             panic!("{source}: {:?}", result.errors);
         };
         assert!(error.message.contains(D1_OFFICIAL_MESSAGE), "{source}");
-        let at = error.span.expect("a position").start as usize;
-        assert_eq!(at, source.rfind("KEY").unwrap(), "{source}");
+        let span = error.span.expect("a position");
+        assert!(
+            source[span.start as usize..].starts_with(at),
+            "{source}: {span:?}"
+        );
     }
+    // An accessor runs in `setup()`, however its options are written.
+    for script in [
+        "const local = read()\ndefineModel({ ...{}, get: () => local, set(value) { local(value) } })",
+        "const local = read()\ndefineModel('a', { get: () => local } as object)",
+        "const GET = 'get', local = read()\ndefineModel({ [GET]: () => local })",
+    ] {
+        let (code, missing) = names_out_of_reach(script, &VueMacroSemanticInput::Unavailable, true);
+        assert!(!missing.iter().any(|name| name == "GET"), "{code}");
+    }
+}
+
+/// An import leaves its place in the script without joining the statements
+/// around it.
+#[test]
+fn a_statement_that_leaves_setup_keeps_its_neighbours_apart() {
+    for gone in [
+        "import { use } from './use';",
+        "import type { Use } from './use';",
+        "type Use = string;",
+        "enum Use { A }",
+        "declare const use: string;",
+    ] {
+        for force_js in [true, false] {
+            let script = format!("const n = 1\n{gone}\n[2].forEach(String)");
+            let (code, _) =
+                names_out_of_reach(&script, &VueMacroSemanticInput::Unavailable, force_js);
+            assert_eq!(
+                expression_statements(&code, "[2].forEach"),
+                1,
+                "{gone}\n{code}"
+            );
+        }
+    }
+}
+
+/// An `await` statement is rewritten to one that starts with a parenthesis,
+/// which must not call the statement before it.
+#[test]
+fn an_await_statement_keeps_apart_from_the_one_before_it() {
+    let script = "const n = 1\nawait load()\nif (n) {\n  use(n)\n  await load()\n}\n\
+                  const late = async () => {\n  use(n)\n  await load()\n}";
+    for force_js in [true, false] {
+        let (code, _) = names_out_of_reach(script, &VueMacroSemanticInput::Unavailable, force_js);
+        assert_eq!(expression_statements(&code, "(([__temp"), 2, "{code}");
+    }
+}
+
+/// How many expression statements of `code` start with `text`.
+fn expression_statements(code: &str, text: &str) -> usize {
+    let alloc = Allocator::new();
+    let parsed =
+        verter_parser::oxc_parse::Parser::new(&alloc, code, oxc_span::SourceType::ts()).parse();
+    let semantic = oxc_semantic::SemanticBuilder::new()
+        .with_build_nodes(true)
+        .build(&parsed.program)
+        .semantic;
+    let starts = |node: &oxc_semantic::AstNode<'_>| {
+        matches!(node.kind(), oxc_ast::AstKind::ExpressionStatement(statement)
+            if code[statement.span.start as usize..].starts_with(text))
+    };
+    semantic.nodes().iter().filter(|node| starts(node)).count()
 }

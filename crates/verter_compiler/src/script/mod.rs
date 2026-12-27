@@ -6,6 +6,7 @@
 
 pub mod bindings;
 pub mod css_vars;
+mod macro_text;
 pub mod macros;
 pub mod prepared;
 pub mod process;

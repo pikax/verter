@@ -144,7 +144,6 @@ pub(super) fn lower_script<'s, M: ObserveExec>(
                 &mut transform,
                 setup.content_start(),
                 setup.content_str(),
-                prepared.macro_scope().moved(),
             );
         }
         if let Some(companion) = prepared.companion() {

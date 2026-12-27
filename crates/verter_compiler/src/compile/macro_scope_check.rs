@@ -9,16 +9,14 @@
 //! prepared setup parse (no type resolution involved). Split out of
 //! `compile::mod` to keep the orchestrator a readable size.
 //!
-//! A constant whose value is a literal is the exception: it moves to the
-//! module with the argument that reads it, so the same walk says which
-//! statements script codegen has to move ([`MacroScope::moved`]).
-
-use std::collections::BTreeSet;
+//! A constant whose value is a literal is the exception: script codegen writes
+//! its value beside the argument that reads it, so the same walk says where
+//! constants are read ([`MacroScope::constant_reads`]).
 
 use oxc_ast::ast::{
-    BindingPattern, Expression, ObjectPropertyKind, PropertyKey, Statement, VariableDeclarationKind,
+    Argument, BindingPattern, Expression, ObjectProperty, ObjectPropertyKind, PropertyKey,
+    PropertyKind, Statement, VariableDeclarationKind,
 };
-use oxc_span::GetSpan;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::common::Span;
@@ -26,6 +24,7 @@ use crate::diagnostics::{CompilerErrorCode, Diagnostic};
 use crate::script::prepared::{PreparedScript, PreparedSetup};
 use crate::template::binding::BindingType;
 use crate::utils::oxc::bindings::collect_expression_free_ref_spans;
+use crate::utils::oxc::vue::{ScriptItem, ScriptMacro};
 
 /// The official `@vue/compiler-sfc` rejection message template for a
 /// setup-scoped macro-argument reference (3.6.0-rc.5; the macro name is
@@ -41,15 +40,14 @@ pub(crate) fn scope_message(macro_name: &str) -> String {
 #[derive(Default)]
 pub(crate) struct MacroScope {
     diagnostics: Vec<Diagnostic>,
-    moved: Vec<Span>,
+    constant_reads: Vec<Span>,
 }
 
 impl MacroScope {
-    /// The top-level statements that move to the module because a macro
-    /// argument reads a constant they declare, in source order. The spans are
-    /// relative to the script's content.
-    pub(crate) fn moved(&self) -> &[Span] {
-        &self.moved
+    /// Where macro arguments read a constant of `setup()`, in source order. The
+    /// spans are relative to the script's content.
+    pub(crate) fn constant_reads(&self) -> &[Span] {
+        &self.constant_reads
     }
 }
 
@@ -64,9 +62,10 @@ pub(super) fn collect_invalid_options_scope_diagnostics(
 struct ScopeWalk<'s> {
     content_str: &'s str,
     binding_types: FxHashMap<&'s str, BindingType>,
-    /// The statements declaring a constant that can move to the module.
-    movable: FxHashMap<&'s str, Vec<Span>>,
-    moved: BTreeSet<(u32, u32)>,
+    constants: FxHashSet<&'s str>,
+    /// The `defineModel` calls whose options object says which options it has.
+    static_models: FxHashSet<u32>,
+    constant_reads: Vec<Span>,
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -75,8 +74,8 @@ struct ScopeWalk<'s> {
 /// `checkInvalidScopeReference`): runtime macro arguments are hoisted outside
 /// `setup()`, so a reference to a locally declared (setup-scope) variable
 /// breaks at runtime — the official compiler rejects the SFC. Exemptions
-/// match official: literal constants, incl. all-literal enums, which move
-/// along, and imports (module scope).
+/// match official: literal constants, incl. all-literal enums, whose value is
+/// known outside `setup()`, and imports (module scope).
 pub(crate) fn read_macro_scope(prepared: &PreparedScript) -> MacroScope {
     let Some(setup) = prepared.setup() else {
         return MacroScope::default();
@@ -112,11 +111,18 @@ pub(crate) fn read_macro_scope(prepared: &PreparedScript) -> MacroScope {
         let name = &content_str[start..end];
         binding_types.insert(name, *bt);
     }
-    // A plain `<script>` may use the name for something else, so nothing moves
-    // next to one (official `hoistStatic`).
-    let alone = prepared
-        .companion()
-        .is_none_or(|companion| companion.content_str().trim().is_empty());
+    let static_models = parse_result
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            ScriptItem::Macro(ScriptMacro::DefineModel {
+                span,
+                options_object: Some(options),
+                ..
+            }) if options.static_eligibility.is_eligible() => Some(span.start),
+            _ => None,
+        })
+        .collect();
 
     let diagnostics: Vec<_> = setup
         .props_destructure()
@@ -134,12 +140,9 @@ pub(crate) fn read_macro_scope(prepared: &PreparedScript) -> MacroScope {
     let mut walk = ScopeWalk {
         content_str,
         binding_types,
-        movable: if alone {
-            movable_constants(setup)
-        } else {
-            FxHashMap::default()
-        },
-        moved: BTreeSet::new(),
+        constants: constants(setup),
+        static_models,
+        constant_reads: Vec::new(),
         diagnostics,
     };
     // Macro calls at top level — bare statements (defineProps/defineEmits/
@@ -204,62 +207,54 @@ pub(crate) fn read_macro_scope(prepared: &PreparedScript) -> MacroScope {
     for diagnostic in &mut walk.diagnostics {
         diagnostic.span = Span::new(start + diagnostic.span.start, start + diagnostic.span.end);
     }
+    walk.constant_reads.sort_unstable_by_key(|read| read.start);
     MacroScope {
         diagnostics: walk.diagnostics,
-        moved: walk
-            .moved
-            .into_iter()
-            .map(|(start, end)| Span::new(start, end))
-            .collect(),
+        constant_reads: walk.constant_reads,
     }
 }
 
-/// The constants whose every declaration can leave `setup()` as a whole: a
-/// `const` statement of literals only, or an enum of them.
-fn movable_constants<'s>(setup: &PreparedSetup<'s>) -> FxHashMap<&'s str, Vec<Span>> {
+/// The names whose every declaration is a `const` of a literal or an enum of
+/// literals.
+fn constants<'s>(setup: &PreparedSetup<'s>) -> FxHashSet<&'s str> {
     let bindings = &setup.parse_result().bindings;
     let is_literal = |id: oxc_span::Span| {
         bindings.iter().any(|(span, kind)| {
             *kind == BindingType::LiteralConst && (span.start, span.end) == (id.start, id.end)
         })
     };
-    let mut movable: FxHashMap<&str, Vec<Span>> = FxHashMap::default();
-    let mut stays = FxHashSet::default();
+    let mut constants = FxHashSet::default();
+    let mut others = FxHashSet::default();
+    let mut declared = |id: oxc_span::Span, constant: bool| {
+        let name = &setup.content_str()[id.start as usize..id.end as usize];
+        let names = if constant {
+            &mut constants
+        } else {
+            &mut others
+        };
+        names.insert(name);
+    };
     for statement in &setup.program().body {
-        let (ids, moves) = match statement {
+        match statement {
             Statement::VariableDeclaration(declaration) => {
-                let ids: Vec<_> = declaration
-                    .declarations
-                    .iter()
-                    .flat_map(|declarator| declarator.id.get_binding_identifiers())
-                    .map(|id| id.span)
-                    .collect();
                 let constant =
                     declaration.kind == VariableDeclarationKind::Const && !declaration.declare;
-                let moves = constant && ids.iter().copied().all(is_literal);
-                (ids, moves)
+                for declarator in &declaration.declarations {
+                    let whole = matches!(declarator.id, BindingPattern::BindingIdentifier(_));
+                    for id in declarator.id.get_binding_identifiers() {
+                        declared(id.span, constant && whole && is_literal(id.span));
+                    }
+                }
             }
             Statement::TSEnumDeclaration(declaration) => {
                 let id = declaration.id.span;
-                (vec![id], !declaration.declare && is_literal(id))
+                declared(id, !declaration.declare && is_literal(id));
             }
-            _ => continue,
-        };
-        for id in ids {
-            let name = &setup.content_str()[id.start as usize..id.end as usize];
-            if moves {
-                let span = statement.span();
-                movable
-                    .entry(name)
-                    .or_default()
-                    .push(Span::new(span.start, span.end));
-            } else {
-                stays.insert(name);
-            }
+            _ => {}
         }
     }
-    movable.retain(|name, _| !stays.contains(name));
-    movable
+    constants.retain(|name| !others.contains(name));
+    constants
 }
 
 /// Reject the second call of a macro that declares the whole of one component
@@ -387,78 +382,51 @@ impl ScopeWalk<'_> {
     /// wrap the model ref through `useModel`), so ONLY the remaining option
     /// properties (`default`, `type`, `required`, `validator`, …) are hoisted and
     /// collected into `runtimeOptionNodes` for the scope check. A setup-local
-    /// referenced inside `get` / `set` is therefore valid. If the options object has
-    /// a spread element or a computed key it cannot be statically analysed, and
-    /// official collects no runtime option nodes — the whole object is skipped. Its
-    /// constants still move: such options are part of the component as a whole.
+    /// referenced inside `get` / `set` is therefore valid.
+    ///
+    /// Options that cannot be read statically (a spread, a computed key, any
+    /// other expression) become part of the component as a whole. Official checks
+    /// nothing there; here what the module evaluates is checked, since it would
+    /// throw when the module loads. A function that may be an accessor is not run
+    /// there, so what it reads is left alone.
     fn define_model(&mut self, call: &oxc_ast::ast::CallExpression) {
-        // Resolve the options object, matching official argument handling:
-        //   defineModel(options)          → options = arg0
-        //   defineModel("name", options)  → options = arg1
-        // A leading string / no-substitution template literal is the model NAME
-        // (never scope-checked — a literal carries no free references).
-        let Some(arg0) = call.arguments.first().and_then(|a| a.as_expression()) else {
+        // The arguments as the parser reads them: the options follow a name, and
+        // only a string literal is one.
+        let named = matches!(call.arguments.first(), Some(Argument::StringLiteral(_)));
+        let options = call.arguments.get(usize::from(named));
+        let Some(options) = options.and_then(|argument| argument.as_expression()) else {
             return;
         };
-        let arg0 = unwrap_ts_node(arg0);
-        let has_name = match arg0 {
-            Expression::StringLiteral(_) => true,
-            Expression::TemplateLiteral(tpl) => tpl.expressions.is_empty(),
-            _ => false,
-        };
-        let options = if has_name {
-            // Official reads `node.arguments[1]` WITHOUT `unwrapTSNode`, so a
-            // TS-wrapped named options object (`({ … } as T)`) is intentionally NOT
-            // statically analysed (parity is preserved). OXC, however, materialises
-            // `(expr)` as an explicit `ParenthesizedExpression` node, whereas Babel
-            // (official's parser) folds parentheses into an `extra.parenthesized`
-            // flag with no wrapper node — so a merely-parenthesised options object
-            // (`({ … })`) still satisfies official's `options.type === "ObjectExpression"`
-            // test. Peel ONLY the paren node (never the TS wrappers) so the named
-            // form reaches the same ObjectExpression and the get/set-aware scope
-            // check applies instead of being silently skipped.
-            call.arguments
-                .get(1)
-                .and_then(|a| a.as_expression())
-                .map(strip_parens)
-        } else {
-            Some(arg0)
-        };
-        // Non-object options are not statically analysable — official leaves
-        // `runtimeOptionNodes` empty and checks nothing.
-        let Some(options) = options else {
+        let options = unwrap_ts_node(options);
+        let macro_name = Some("defineModel");
+        let Expression::ObjectExpression(object) = options else {
+            self.references(options, macro_name);
             return;
         };
-        let Expression::ObjectExpression(obj) = options else {
-            self.references(options, None);
-            return;
-        };
-        // A spread element or a computed key defeats static analysis — official
-        // skips the whole options object.
-        let has_spread_or_computed = obj.properties.iter().any(|p| match p {
-            ObjectPropertyKind::SpreadProperty(_) => true,
-            ObjectPropertyKind::ObjectProperty(prop) => prop.computed,
-        });
-        if has_spread_or_computed {
-            self.references(options, None);
-            return;
-        }
-        for prop in &obj.properties {
-            let ObjectPropertyKind::ObjectProperty(prop) = prop else {
-                continue;
+        let is_static = self.static_models.contains(&call.span.start);
+        for property in &object.properties {
+            let property = match property {
+                ObjectPropertyKind::SpreadProperty(spread) => {
+                    self.references(&spread.argument, macro_name);
+                    continue;
+                }
+                ObjectPropertyKind::ObjectProperty(property) => property,
             };
-            if property_key_is_get_or_set(&prop.key) {
-                // `get` / `set` transformers stay inside setup() — not hoisted.
-                continue;
+            if property.computed {
+                if let Some(key) = property.key.as_expression() {
+                    self.references(key, macro_name);
+                }
             }
-            self.references(&prop.value, Some("defineModel"));
+            let may_be_accessor = property.computed || property_key_is_get_or_set(&property.key);
+            let stays = may_be_accessor && (is_static || is_function(property));
+            self.references(&property.value, macro_name.filter(|_| !stays));
         }
     }
 
     /// Read every free identifier of a macro argument (complete Visit walker —
-    /// nested calls/member chains included, property keys excluded): a constant
-    /// moves with it, and any other setup-scope name is the official error of
-    /// `macro_name`. Without one, nothing is reported.
+    /// nested calls/member chains included, property keys excluded): where a
+    /// constant is read is recorded, and any other setup-scope name is the
+    /// official error of `macro_name`. Without one, nothing is reported.
     fn references(&mut self, expr: &Expression, macro_name: Option<&str>) {
         let mut spans = FxHashSet::default();
         collect_expression_free_ref_spans(
@@ -468,6 +436,7 @@ impl ScopeWalk<'_> {
             &mut spans,
         );
         for span in &spans {
+            let span = Span::new(span.start, span.end);
             let name = &self.content_str[span.start as usize..span.end as usize];
             let is_setup_local = self
                 .binding_types
@@ -476,15 +445,14 @@ impl ScopeWalk<'_> {
             if !is_setup_local {
                 continue;
             }
-            if let Some(statements) = self.movable.get(name) {
-                let spans = statements.iter().map(|span| (span.start, span.end));
-                self.moved.extend(spans);
+            if self.constants.contains(name) {
+                self.constant_reads.push(span);
             } else if let Some(macro_name) = macro_name {
                 self.diagnostics.push(Diagnostic::error_with_message(
                     "script",
                     CompilerErrorCode::XInvalidMacroScopeReference,
                     scope_message(macro_name),
-                    Span::new(span.start, span.end),
+                    span,
                 ));
             }
         }
@@ -511,21 +479,13 @@ fn unwrap_ts_node<'a>(expr: &'a Expression<'a>) -> &'a Expression<'a> {
     current
 }
 
-/// Peel `ParenthesizedExpression` wrappers ONLY (never the TS wrapper nodes).
-///
-/// OXC represents `(expr)` as an explicit `ParenthesizedExpression` node, while
-/// Babel — official's parser — records parentheses as an `extra.parenthesized`
-/// flag on the inner node and exposes no wrapper. Where official reads a raw
-/// argument WITHOUT `unwrapTSNode` (the `defineModel("name", options)` named
-/// options arg), a merely-parenthesised value must have its OXC paren node peeled
-/// to match Babel, but a TS-wrapped value must be left intact so it is treated
-/// as non-statically-analysable exactly as official treats it.
-fn strip_parens<'a>(expr: &'a Expression<'a>) -> &'a Expression<'a> {
-    let mut current = expr;
-    while let Expression::ParenthesizedExpression(inner) = current {
-        current = &inner.expression;
-    }
-    current
+/// Whether evaluating the object only makes this property's function.
+fn is_function(property: &ObjectProperty) -> bool {
+    property.kind == PropertyKind::Init
+        && matches!(
+            unwrap_ts_node(&property.value),
+            Expression::FunctionExpression(_) | Expression::ArrowFunctionExpression(_)
+        )
 }
 
 /// Whether an object-property key is `get` or `set` (identifier or string-literal

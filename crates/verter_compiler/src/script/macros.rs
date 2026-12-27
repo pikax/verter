@@ -8,14 +8,13 @@
 //! Also processes companion `<script>` blocks to extract `export default`
 //! options and type declarations for cross-block type resolution.
 
-use oxc_ast::ast::Expression;
-use oxc_span::GetSpan;
 use rustc_hash::FxHashMap;
 use verter_macro_dto::{
     MacroRuntimeBundle, MacroRuntimeOutcome, MacroRuntimeShape, ModelRuntimeShape,
     PropsRuntimeShape, RuntimeConstructor, RuntimeProp,
 };
 
+use super::macro_text::MacroText;
 use super::prepared::PreparedCompanion;
 use super::props_destructure::PropsDestructure;
 use crate::common::Span;
@@ -207,15 +206,14 @@ fn render_model_options(
 
 fn render_static_defaults(
     defaults: &MacroObjectArg<'_>,
-    content_str: &str,
-    stripped: Option<&StrippedSections>,
+    text: &MacroText<'_>,
 ) -> Option<StaticPropDefaults> {
     if !defaults.static_eligibility.is_eligible() {
         return None;
     }
     let mut rendered = StaticPropDefaults::default();
     for property in &defaults.properties {
-        let value = render_static_default(property, content_str, stripped)?;
+        let value = render_static_default(property, text)?;
         // Official Vue selects the first matching default property.
         rendered
             .by_name
@@ -252,27 +250,26 @@ impl<'m, 'a> ModelAccessors<'m, 'a> {
         })
     }
 
-    fn other_options(
-        &self,
-        content_str: &str,
-        stripped: Option<&StrippedSections>,
-    ) -> Option<String> {
-        let texts: Vec<_> = self
+    fn other_options(&self, text: &MacroText<'_>) -> Option<String> {
+        let spans: Vec<_> = self
             .others
             .iter()
-            .map(|property| {
+            .map(|property| property.property_span)
+            .collect();
+        let parts: Vec<_> = self
+            .others
+            .iter()
+            .filter_map(|property| {
                 let whole = property.property_span;
                 match property.value_span {
-                    Some(value) => format!(
-                        "{}{}",
-                        &content_str[whole.start as usize..value.start as usize],
-                        section_text(value.start, value.end, content_str, stripped)
-                    ),
-                    None => content_str[whole.start as usize..whole.end as usize].to_string(),
+                    Some(value) => text
+                        .raw(whole.start, value.start)
+                        .map(|key| format!("{key}{}", text.authored(value))),
+                    None => text.raw(whole.start, whole.end).map(str::to_owned),
                 }
             })
             .collect();
-        (!texts.is_empty()).then(|| format!("{{ {} }}", texts.join(", ")))
+        (!parts.is_empty()).then(|| text.binding(&spans, format!("{{ {} }}", parts.join(", "))))
     }
 }
 
@@ -280,7 +277,7 @@ impl<'m, 'a> ModelAccessors<'m, 'a> {
 fn destructured_prop_defaults(
     shape: &PropsRuntimeShape,
     destructure: &PropsDestructure<'_>,
-    text: SectionText<'_>,
+    text: &MacroText<'_>,
 ) -> StaticPropDefaults {
     let by_name = shape
         .props
@@ -297,21 +294,9 @@ fn destructured_prop_defaults(
     }
 }
 
-fn render_static_default(
-    property: &MacroProperty<'_>,
-    content_str: &str,
-    stripped: Option<&StrippedSections>,
-) -> Option<String> {
+fn render_static_default(property: &MacroProperty<'_>, text: &MacroText<'_>) -> Option<String> {
     if !property.is_method {
-        let value = match property.value_span {
-            Some(span) => section_text(span.start, span.end, content_str, stripped),
-            None => section_text(
-                property.name_span.start,
-                property.name_span.end,
-                content_str,
-                stripped,
-            ),
-        };
+        let value = text.of(property.value_span.unwrap_or(property.name_span));
         return Some(format!("default: {value}"));
     }
 
@@ -322,52 +307,19 @@ fn render_static_default(
     {
         return None;
     }
-    let prefix = content_str
-        .get(property.property_span.start as usize..property.name_span.start as usize)?;
-    let between = content_str.get(property.name_span.end as usize..value_span.start as usize)?;
-    let function = section_text(value_span.start, value_span.end, content_str, stripped);
+    let prefix = text.raw(property.property_span.start, property.name_span.start)?;
+    let between = text.raw(property.name_span.end, value_span.start)?;
+    let function = text.authored(value_span);
     // A quoted key is valid for every object-method kind (`async`, getter,
     // setter, generator) and avoids reinterpreting computed-key punctuation.
-    Some(format!("{prefix}\"default\"{between}{function}"))
-}
-
-/// Force-js-stripped text for a macro-argument expression, keyed by its
-/// content-local `(start, end)` span. Built once per setup parse (see
-/// [`super::process`]); `None` when TS types are kept.
-pub(super) type StrippedSections = FxHashMap<(u32, u32), String>;
-
-/// Return the section source for the macro-argument expression spanning
-/// `[start, end)` (content-local): the force-js-stripped text when the caller
-/// supplied a stripped-sections map containing it, otherwise the raw slice.
-///
-/// The synthesized props/emits sections copy macro arguments verbatim, and the
-/// macro call range is overwritten before the whole-program force-js pass runs,
-/// so a section is stripped here — at the point it is produced — keyed by the
-/// exact span the synthesis slices.
-fn section_text<'a>(
-    start: u32,
-    end: u32,
-    content_str: &'a str,
-    stripped: Option<&'a StrippedSections>,
-) -> &'a str {
-    stripped
-        .and_then(|m| m.get(&(start, end)))
-        .map(String::as_str)
-        .unwrap_or(&content_str[start as usize..end as usize])
-}
-
-/// [`section_text`] of one component's setup script, by expression.
-#[derive(Clone, Copy)]
-pub(super) struct SectionText<'t> {
-    content_str: &'t str,
-    stripped: Option<&'t StrippedSections>,
-}
-
-impl<'t> SectionText<'t> {
-    pub(super) fn of(self, expression: &Expression<'_>) -> &'t str {
-        let span = expression.span();
-        section_text(span.start, span.end, self.content_str, self.stripped)
-    }
+    let method = format!("{prefix}\"default\"{between}{function}");
+    // A method is no expression, so what it reads is bound around an object.
+    Some(if text.reads_constant(value_span) {
+        let object = text.binding(&[value_span], format!("{{ {method} }}"));
+        format!("...{object}")
+    } else {
+        method
+    })
 }
 
 // ======================== Helpers ========================
@@ -506,10 +458,9 @@ pub(super) fn process_macro_item<'a>(
     mac: &ScriptMacro<'a>,
     syntax_index: u32,
     content_start: u32,
-    content_str: &'a str,
     ctx: &mut ScriptContext<'a>,
     state: &mut MacroState,
-    stripped: Option<&StrippedSections>,
+    text: &MacroText<'_>,
     runtime_bundle: Option<&MacroRuntimeBundle>,
     is_production: bool,
     custom_element: bool,
@@ -549,15 +500,9 @@ pub(super) fn process_macro_item<'a>(
             let abs_start = content_start + span.start;
             let abs_end = content_start + span.end;
             let destructure = props_destructure.filter(|found| found.call == *span);
-            let text = SectionText {
-                content_str,
-                stripped,
-            };
 
             // The runtime declaration, whatever expression it is.
-            state.props_section = argument.map(|argument| {
-                section_text(argument.start, argument.end, content_str, stripped).to_string()
-            });
+            state.props_section = argument.map(|argument| text.of(argument));
             if let (Some(section), Some(defaults)) = (
                 &mut state.props_section,
                 destructure.and_then(|found| found.runtime_defaults(text)),
@@ -605,9 +550,7 @@ pub(super) fn process_macro_item<'a>(
             let abs_end = content_start + span.end;
 
             // The runtime declaration, whatever expression it is.
-            state.emits_section = argument.map(|argument| {
-                section_text(argument.start, argument.end, content_str, stripped).to_string()
-            });
+            state.emits_section = argument.map(|argument| text.of(argument));
 
             if type_params.is_some() {
                 state.emits_section = match runtime_shape(runtime_bundle, syntax_index) {
@@ -636,9 +579,7 @@ pub(super) fn process_macro_item<'a>(
         ScriptMacro::DefineOptions { argument, .. } => {
             // The argument is spread (TS) or `Object.assign`-ed (JS) as it
             // is, whatever expression it is.
-            state.options_expr = argument.map(|argument| {
-                section_text(argument.start, argument.end, content_str, stripped).to_string()
-            });
+            state.options_expr = argument.map(|argument| text.of(argument));
 
             // Remove the entire macro call
             remove_expression(mac, content_start, ctx);
@@ -661,10 +602,8 @@ pub(super) fn process_macro_item<'a>(
 
             let accessors = options_object.as_ref().and_then(ModelAccessors::of);
             let prop_options = match (&accessors, options_span) {
-                (Some(accessors), _) => accessors.other_options(content_str, stripped),
-                (None, Some(span)) => {
-                    Some(section_text(span.start, span.end, content_str, stripped).to_string())
-                }
+                (Some(accessors), _) => accessors.other_options(text),
+                (None, Some(span)) => Some(text.of(*span)),
                 (None, None) => None,
             };
             let options_src = prop_options.as_deref();
@@ -742,21 +681,17 @@ pub(super) fn process_macro_item<'a>(
                     defaults_arg_span,
                 ) {
                     (Some(MacroRuntimeShape::Props(shape)), Some(defaults_span)) => {
-                        if let Some(static_defaults) = defaults.as_ref().and_then(|defaults| {
-                            render_static_defaults(defaults, content_str, stripped)
-                        }) {
+                        if let Some(static_defaults) = defaults
+                            .as_ref()
+                            .and_then(|defaults| render_static_defaults(defaults, text))
+                        {
                             Some(render_runtime_props(
                                 shape,
                                 runtime_profile,
                                 Some(&static_defaults),
                             ))
                         } else {
-                            let defaults = section_text(
-                                defaults_span.start,
-                                defaults_span.end,
-                                content_str,
-                                stripped,
-                            );
+                            let defaults = text.of(*defaults_span);
                             Some(format!(
                                 "{}({}, {})",
                                 ctx.helpers.local("_mergeDefaults"),

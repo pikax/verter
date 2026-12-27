@@ -36,9 +36,18 @@ fn build_setup_wrapper_start(
         uses_slots,
         wrap,
         define,
+        "Object",
         is_vapor,
         ssr,
     )
+}
+
+fn build_setup_wrapper_end(
+    returned: Option<&str>,
+    scope_id: Option<&str>,
+    wrap: ComponentWrap,
+) -> (String, Vec<std::ops::Range<u32>>, std::ops::Range<u32>) {
+    super::build_setup_wrapper_end(returned, scope_id, wrap, "Object")
 }
 
 // ── Component wrapper gate (official @vue/compiler-sfc non-inline) ──

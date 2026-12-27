@@ -99,7 +99,6 @@ fn gen_script<'a>(
                 ct,
                 setup.content_start(),
                 setup.content_str(),
-                prepared.macro_scope().moved(),
             );
         }
         if let Some(companion) = prepared.companion() {

@@ -44,15 +44,11 @@ pub fn strip_typescript_types<'a, M: verter_audit::observe::ObserveExec>(
 /// generics, type declarations (interfaces/type aliases lowered/removed, enums
 /// → runtime IIFE), and exports — so a setup import is edited exactly once and
 /// never double-overwritten (which corrupts the transform).
-///
-/// `moved` are the statements `generate_script` took out of `setup()`, left
-/// alone for the same reason.
 pub fn strip_typescript_body_types<'a, M: verter_audit::observe::ObserveExec>(
     program: &Program,
     code_transform: &mut CodeTransform<'a, M>,
     base_offset: u32,
     script_source: &'a str,
-    moved: &[crate::common::Span],
 ) {
     let mut stripper = TypeStripper {
         code_transform,
@@ -60,14 +56,16 @@ pub fn strip_typescript_body_types<'a, M: verter_audit::observe::ObserveExec>(
         source: script_source,
         skip_imports: true,
     };
-    for statement in &program.body {
-        let span = statement.span();
-        let is_moved =
-            |moved: &crate::common::Span| (moved.start, moved.end) == (span.start, span.end);
-        if !moved.iter().any(is_moved) {
-            stripper.visit_statement(statement);
-        }
-    }
+    stripper.visit_statements(&program.body);
+}
+
+/// Whether the statement at `start` would continue one before it that has no
+/// `;` of its own.
+pub(crate) fn continues_previous(source: &str, start: u32) -> bool {
+    matches!(
+        source.as_bytes().get(start as usize),
+        Some(b'(' | b'[' | b'`' | b'+' | b'-' | b'/' | b'<')
+    )
 }
 
 /// Strip TypeScript type syntax from a single parsed expression.
@@ -183,8 +181,45 @@ impl<'a, 'ct, M: verter_audit::observe::ObserveExec> TypeStripper<'a, 'ct, M> {
     // =========================================================================
 
     fn visit_program(&mut self, program: &Program) {
-        for stmt in &program.body {
-            self.visit_statement(stmt);
+        self.visit_statements(&program.body);
+    }
+
+    /// Visit a list of statements. One that goes, or an enum, whose `var` ends
+    /// in a call, leaves no `;`: the next one gets it where it needs one.
+    fn visit_statements(&mut self, statements: &[Statement]) {
+        for (index, statement) in statements.iter().enumerate() {
+            self.visit_statement(statement);
+            let Some(next) = statements.get(index + 1) else {
+                continue;
+            };
+            let next = next.span().start;
+            if continues_previous(self.source, next) && self.leaves_no_terminator(statement) {
+                self.code_transform
+                    .prepend_left(next + self.base_offset, ";");
+            }
+        }
+    }
+
+    fn leaves_no_terminator(&self, statement: &Statement) -> bool {
+        match statement {
+            Statement::TSTypeAliasDeclaration(_)
+            | Statement::TSInterfaceDeclaration(_)
+            | Statement::TSExternalModuleDeclaration(_)
+            | Statement::TSNamespaceDeclaration(_)
+            | Statement::TSEnumDeclaration(_) => true,
+            Statement::VariableDeclaration(declaration) => declaration.declare,
+            Statement::FunctionDeclaration(function) => function.body.is_none(),
+            Statement::ClassDeclaration(class) => class.declare,
+            Statement::ImportDeclaration(_) => !self.skip_imports,
+            Statement::ExportDeclaration(_)
+            | Statement::ExportNamedDeclaration(_)
+            | Statement::ExportFromDeclaration(_)
+            | Statement::ExportAllDeclaration(_) => true,
+            Statement::ExportDefaultDeclaration(export) => matches!(
+                export.declaration,
+                ExportDefaultDeclarationKind::TSInterfaceDeclaration(_)
+            ),
+            _ => false,
         }
     }
 
@@ -342,9 +377,7 @@ impl<'a, 'ct, M: verter_audit::observe::ObserveExec> TypeStripper<'a, 'ct, M> {
     }
 
     fn visit_block(&mut self, stmts: &[Statement]) {
-        for stmt in stmts {
-            self.visit_statement(stmt);
-        }
+        self.visit_statements(stmts);
     }
 
     // =========================================================================
@@ -1239,60 +1272,66 @@ impl<'a, 'ct, M: verter_audit::observe::ObserveExec> TypeStripper<'a, 'ct, M> {
     /// Convert a TypeScript enum to a JavaScript IIFE pattern.
     fn convert_enum(&mut self, ts_enum: &TSEnumDeclaration) {
         let name = ts_enum.id.name.as_str();
-        let mut js = format!("var {name}; (function({name}) {{\n");
+        let members = enum_members(ts_enum, self.source);
+        let js =
+            format!("var {name}; (function({name}) {{\n{members}}})({name} || ({name} = {{}}))");
+        self.overwrite(ts_enum.span.start, ts_enum.span.end, &js);
+    }
+}
 
-        let mut next_value: i64 = 0;
+/// The statements that write an enum's members to the object of its name.
+pub(crate) fn enum_members(ts_enum: &TSEnumDeclaration, source: &str) -> String {
+    let name = ts_enum.id.name.as_str();
+    let mut js = String::new();
+    let mut next_value: i64 = 0;
 
-        for member in &ts_enum.body.members {
-            let member_name = match &member.id {
-                TSEnumMemberName::Identifier(id) => id.name.to_string(),
-                TSEnumMemberName::String(s) => s.value.to_string(),
-                _ => continue,
-            };
+    for member in &ts_enum.body.members {
+        let member_name = match &member.id {
+            TSEnumMemberName::Identifier(id) => id.name.to_string(),
+            TSEnumMemberName::String(s) => s.value.to_string(),
+            _ => continue,
+        };
 
-            if let Some(initializer) = &member.initializer {
-                if let Expression::StringLiteral(s) = initializer {
-                    js.push_str(&format!(
-                        "  {name}[\"{}\"] = \"{}\";\n",
-                        escape_js_string(&member_name),
-                        escape_js_string(s.value.as_str())
-                    ));
-                    continue;
-                }
-
-                if let Expression::NumericLiteral(n) = initializer {
-                    next_value = n.value as i64;
-                    js.push_str(&format!(
-                        "  {name}[{name}[\"{}\"] = {next_value}] = \"{}\";\n",
-                        escape_js_string(&member_name),
-                        escape_js_string(&member_name),
-                    ));
-                    next_value += 1;
-                    continue;
-                }
-
-                // Computed initializer — use source text
-                let init_text = self.source_text(initializer.span().start, initializer.span().end);
+        if let Some(initializer) = &member.initializer {
+            if let Expression::StringLiteral(s) = initializer {
                 js.push_str(&format!(
-                    "  {name}[{name}[\"{}\"] = {init_text}] = \"{}\";\n",
+                    "  {name}[\"{}\"] = \"{}\";\n",
                     escape_js_string(&member_name),
-                    escape_js_string(&member_name),
+                    escape_js_string(s.value.as_str())
                 ));
-                next_value = 0;
-            } else {
+                continue;
+            }
+
+            if let Expression::NumericLiteral(n) = initializer {
+                next_value = n.value as i64;
                 js.push_str(&format!(
                     "  {name}[{name}[\"{}\"] = {next_value}] = \"{}\";\n",
                     escape_js_string(&member_name),
                     escape_js_string(&member_name),
                 ));
                 next_value += 1;
+                continue;
             }
+
+            // Computed initializer — use source text
+            let init_text = initializer.span().source_text(source);
+            js.push_str(&format!(
+                "  {name}[{name}[\"{}\"] = {init_text}] = \"{}\";\n",
+                escape_js_string(&member_name),
+                escape_js_string(&member_name),
+            ));
+            next_value = 0;
+        } else {
+            js.push_str(&format!(
+                "  {name}[{name}[\"{}\"] = {next_value}] = \"{}\";\n",
+                escape_js_string(&member_name),
+                escape_js_string(&member_name),
+            ));
+            next_value += 1;
         }
-
-        js.push_str(&format!("}})({name} || ({name} = {{}}))"));
-
-        self.overwrite(ts_enum.span.start, ts_enum.span.end, &js);
     }
+
+    js
 }
 
 fn escape_js_string(s: &str) -> String {

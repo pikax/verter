@@ -1288,7 +1288,6 @@ fn compile_inner_in<M: verter_audit::observe::ObserveExec>(
                         &mut ct,
                         setup.content_start(),
                         setup.content_str(),
-                        prepared_script.macro_scope().moved(),
                     );
                 }
                 if let Some(companion) = prepared_script.companion() {

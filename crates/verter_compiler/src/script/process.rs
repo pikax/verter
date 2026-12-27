@@ -7,7 +7,8 @@
 //! Macro processing (`defineProps`, `defineEmits`, etc.) is in [`super::macros`].
 
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{Expression, ObjectPropertyKind, Program, Statement};
+use oxc_ast::ast::{Program, Statement};
+use oxc_ast_visit::Visit;
 use oxc_span::{GetSpan, SourceType};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -15,14 +16,16 @@ use crate::code_transform::CodeTransform;
 use crate::cursor::ScriptLanguage;
 use crate::parser::types::RootNodeScript;
 use crate::script::prepared::{PreparedCompanion, PreparedScript, PreparedSetup};
+use crate::strip_types::typescript::continues_previous;
 use crate::template::binding::BindingType;
 use crate::utils::oxc::vue::{AsyncKind, ImportSpecifierKind, ScriptImport, ScriptItem};
 
 use super::{push_default_export_statement, push_sfc_binding};
 
+use super::macro_text::MacroText;
 use super::macros::{
     js_string_literal, process_companion_script, process_macro_item, push_runtime_prop_key,
-    MacroState, StrippedSections,
+    MacroState,
 };
 use super::{ScriptCodeGenOptions, ScriptContext};
 
@@ -161,15 +164,12 @@ pub fn process_script_setup<'alloc>(
         None
     };
 
-    // In force_js mode, pre-strip every macro-argument expression the synthesized
-    // props/emits sections copy verbatim — `defineProps` / `defineEmits` object &
-    // array arguments and the `withDefaults` defaults — keyed by content-local
-    // span. The macro synthesis reads these so each section is TypeScript-free no
-    // matter its shape (`withDefaults`, multi-declarator, object, array); the
-    // macro call range is overwritten before the whole-program force-js pass, so
-    // that pass can never reach inside the emitted sections.
-    let stripped_sections = (!options.keep_ts_types)
-        .then(|| collect_stripped_macro_sections(prepared_setup, content_str));
+    let macro_text = MacroText::read(prepared, prepared_setup, options.keep_ts_types);
+    let await_statements = if parse_result.is_async {
+        statements_starting_with_await(prepared_setup.program())
+    } else {
+        FxHashSet::default()
+    };
 
     // Process items. The source-order top-level macro index is the stable DTO
     // join key; nested analyzer rows (notably withDefaults/defineProps) never
@@ -234,10 +234,9 @@ pub fn process_script_setup<'alloc>(
                     mac,
                     macro_syntax_index,
                     content_start,
-                    content_str,
                     ctx,
                     &mut macro_state,
-                    stripped_sections.as_ref(),
+                    &macro_text,
                     options.macro_runtime,
                     options.is_production,
                     options.custom_element,
@@ -265,11 +264,19 @@ pub fn process_script_setup<'alloc>(
                     // `<Result>` type arg). Embedding a raw slice would place the
                     // type args inside an Overwritten chunk the strip cannot
                     // reach (nested-overwrite no-op).
+                    //
+                    // A statement that began with `await` begins with `(` now and
+                    // would call the one before it, so a `;` keeps them apart.
                     let wrap = ctx.helpers.local("_withAsyncContext");
+                    let apart = if await_statements.contains(&async_item.span.start) {
+                        ";"
+                    } else {
+                        ""
+                    };
                     ctx.out.overwrite(
                         abs_start,
                         abs_arg_start,
-                        &format!("(([__temp,__restore] = {wrap}(() => "),
+                        &format!("{apart}(([__temp,__restore] = {wrap}(() => "),
                     );
                     ctx.out.prepend_alloc(
                         abs_arg_end,
@@ -285,30 +292,7 @@ pub fn process_script_setup<'alloc>(
         destructure.rewrite(content_start, ctx);
     }
 
-    // A constant that a macro argument reads moves to the module with it.
-    let moved = prepared.macro_scope().moved();
-    for statement in &prepared_setup.program().body {
-        let span = statement.span();
-        if !moved
-            .iter()
-            .any(|moved| (moved.start, moved.end) == (span.start, span.end))
-        {
-            continue;
-        }
-        let text = if !options.keep_ts_types {
-            strip_statement_to_string(statement, content_str)
-        } else if matches!(statement, Statement::TSEnumDeclaration(_)) {
-            // Moved above, as every type declaration is.
-            continue;
-        } else {
-            content_str[span.start as usize..span.end as usize].to_owned()
-        };
-        // The `;` keeps the statements around it apart.
-        let (start, end) = (content_start + span.start, content_start + span.end);
-        ctx.out.overwrite(start, end, ";");
-        let end = if text.ends_with(';') { "\n" } else { ";\n" };
-        ctx.out.prepend_alloc(hoist_pos, &format!("{text}{end}"));
-    }
+    keep_neighbours_apart(prepared_setup, content_start, ctx, options);
 
     // Register each script binding declaration's identifier (its classes are
     // already in `ctx.bindings`, see `script_lane_bindings`). A declaration's
@@ -462,6 +446,7 @@ pub fn process_script_setup<'alloc>(
         ComponentWrap::DefineComponent => ctx.helpers.local("_defineComponent"),
         ComponentWrap::Plain | ComponentWrap::ObjectAssign => Default::default(),
     };
+    let object = global_object(ctx);
     let (mut wrapper_start, mut wrapper_start_binding_range) = build_setup_wrapper_start(
         options.component_name,
         parse_result.is_async,
@@ -476,6 +461,7 @@ pub fn process_script_setup<'alloc>(
         uses_slots,
         wrap,
         &define,
+        object,
         options.is_vapor,
         options.ssr,
     );
@@ -525,6 +511,7 @@ pub fn process_script_setup<'alloc>(
                 None
             },
             wrap,
+            object,
         );
 
     // Handle close tag
@@ -642,6 +629,7 @@ fn emit_minimal_component(
     is_ts: bool,
     has_companion_default: bool,
 ) {
+    let object = global_object(ctx);
     let mut s = String::with_capacity(160);
     let mut binding_ranges = Vec::with_capacity(3);
     // Official gate: TS keeps `_defineComponent` (spreading `__default__`);
@@ -659,7 +647,9 @@ fn emit_minimal_component(
     } else if has_companion_default {
         s.push_str("const ");
         binding_ranges.push(push_sfc_binding(&mut s));
-        s.push_str(" = /*@__PURE__*/Object.assign(__default__, {\n");
+        s.push_str(" = /*@__PURE__*/");
+        s.push_str(object);
+        s.push_str(".assign(__default__, {\n");
     } else {
         s.push_str("const ");
         binding_ranges.push(push_sfc_binding(&mut s));
@@ -756,6 +746,7 @@ fn build_setup_wrapper_start(
     uses_slots: bool,
     wrap: ComponentWrap,
     define: &str,
+    object: &str,
     is_vapor: bool,
     ssr: bool,
 ) -> (String, std::ops::Range<u32>) {
@@ -790,7 +781,9 @@ fn build_setup_wrapper_start(
         ComponentWrap::ObjectAssign => {
             // Official merge targets, in order: `__default__` (companion),
             // the raw defineOptions expression, then the runtime object.
-            s.push_str(" = /*@__PURE__*/Object.assign(");
+            s.push_str(" = /*@__PURE__*/");
+            s.push_str(object);
+            s.push_str(".assign(");
             let mut first = true;
             if has_companion_default {
                 s.push_str("__default__");
@@ -912,6 +905,7 @@ fn build_setup_wrapper_end(
     returned: Option<&str>,
     scope_id: Option<&str>,
     wrap: ComponentWrap,
+    object: &str,
 ) -> (String, Vec<std::ops::Range<u32>>, std::ops::Range<u32>) {
     let mut s = String::with_capacity(128);
     let mut binding_ranges = Vec::with_capacity(2);
@@ -931,7 +925,9 @@ fn build_setup_wrapper_end(
         // bindings through one.
         s.push_str("\nconst __returned__ = ");
         s.push_str(ret);
-        s.push_str(";\nObject.defineProperty(__returned__, '__isScriptSetup', { enumerable: false, value: true });\nreturn __returned__;\n");
+        s.push_str(";\n");
+        s.push_str(object);
+        s.push_str(".defineProperty(__returned__, '__isScriptSetup', { enumerable: false, value: true });\nreturn __returned__;\n");
     }
     match wrap {
         ComponentWrap::Plain => s.push_str("\n}};\n"),
@@ -1276,154 +1272,77 @@ fn is_specifier_runtime_used(
     runtime_text.is_none() && template_used_vars.is_none()
 }
 
-/// Pre-strip every force-js-eligible macro-argument expression in the setup
-/// program to plain JavaScript, keyed by its content-local `(start, end)` span.
-///
-/// The synthesized props/emits sections copy these expressions verbatim, and the
-/// macro call range is overwritten before the whole-program force-js pass runs,
-/// so the section text is stripped here — at the point it is produced. Scanning
-/// the top-level statements (standalone calls and every `const x = …, y = …`
-/// declarator) keys the strip to the actual macro section, so it is robust to
-/// `withDefaults`, multi-declarator statements, and object/array shapes alike.
-/// A shallow scan over the existing parse — never a re-parse.
-fn collect_stripped_macro_sections(
-    prepared: &PreparedSetup<'_>,
-    content_str: &str,
-) -> StrippedSections {
-    let alloc = Allocator::new();
-    let mut sections = StrippedSections::default();
-    if let Some(destructure) = prepared.props_destructure() {
-        for default in destructure.defaults() {
-            strip_section(default, content_str, &alloc, &mut sections);
+/// Where a statement that starts with `await` follows another one.
+fn statements_starting_with_await(program: &Program<'_>) -> FxHashSet<u32> {
+    struct Statements(FxHashSet<u32>);
+    impl<'a> Visit<'a> for Statements {
+        fn visit_statements(&mut self, statements: &oxc_allocator::Vec<'a, Statement<'a>>) {
+            self.0
+                .extend(statements.iter().skip(1).filter_map(|statement| {
+                    matches!(statement, Statement::ExpressionStatement(_))
+                        .then_some(statement.span().start)
+                }));
+            oxc_ast_visit::walk::walk_statements(self, statements);
+        }
+        // Only an `await` of `setup()` itself is rewritten.
+        fn visit_function(
+            &mut self,
+            _: &oxc_ast::ast::Function<'a>,
+            _: oxc_syntax::scope::ScopeFlags,
+        ) {
+        }
+        fn visit_arrow_function_expression(
+            &mut self,
+            _: &oxc_ast::ast::ArrowFunctionExpression<'a>,
+        ) {
         }
     }
-    for stmt in &prepared.program().body {
-        match stmt {
-            Statement::ExpressionStatement(es) => {
-                collect_call_section(&es.expression, content_str, &alloc, &mut sections);
-            }
-            Statement::VariableDeclaration(decl) => {
-                for d in &decl.declarations {
-                    if let Some(init) = &d.init {
-                        collect_call_section(init, content_str, &alloc, &mut sections);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    sections
+    let mut statements = Statements(FxHashSet::default());
+    statements.visit_program(program);
+    statements.0
 }
 
-/// Strip the force-js-eligible argument expressions of a single top-level macro
-/// call into `sections`. `defineProps`, `defineEmits` and `defineOptions` copy
-/// their argument, whatever expression it is; `defineModel` its options, whole
-/// or by property; `withDefaults` copies its defaults — each object-literal
-/// value individually, or any other defaults expression whole.
-fn collect_call_section<'a>(
-    expr: &Expression<'a>,
-    content_str: &str,
-    alloc: &Allocator,
-    sections: &mut StrippedSections,
+/// Write a `;` where a statement has left `setup()` and the next one would
+/// continue the one before it.
+fn keep_neighbours_apart(
+    setup: &PreparedSetup<'_>,
+    content_start: u32,
+    ctx: &mut ScriptContext<'_>,
+    options: &ScriptCodeGenOptions<'_>,
 ) {
-    let Expression::CallExpression(call) = expr.get_inner_expression() else {
-        return;
+    let removed = setup
+        .props_destructure()
+        .and_then(|destructure| destructure.removed_statement());
+    let leaves = |statement: &Statement<'_>| match statement {
+        Statement::ImportDeclaration(_) => true,
+        Statement::VariableDeclaration(declaration) if !declaration.declare => {
+            removed.is_some_and(|removed| removed.start == declaration.span.start)
+        }
+        // Type declarations are hoisted here only when they are kept.
+        _ => {
+            options.keep_ts_types
+                && setup.parse_result().items.iter().any(|item| {
+                    matches!(item, ScriptItem::TypeDeclaration(declaration)
+                        if declaration.span.start == statement.span().start)
+                })
+        }
     };
-    let Expression::Identifier(callee) = &call.callee else {
-        return;
-    };
-    match callee.name.as_str() {
-        "defineOptions" | "defineProps" | "defineEmits" => {
-            if let Some(arg) = call.arguments.first().and_then(|a| a.as_expression()) {
-                strip_section(arg, content_str, alloc, sections);
-            }
+    for pair in setup.program().body.windows(2) {
+        let next = pair[1].span().start;
+        if continues_previous(setup.content_str(), next) && leaves(&pair[0]) {
+            ctx.out.prepend_alloc(content_start + next, ";");
         }
-        "defineModel" => {
-            for arg in call.arguments.iter().filter_map(|a| a.as_expression()) {
-                let arg = arg.get_inner_expression();
-                strip_section(arg, content_str, alloc, sections);
-                // `get` and `set` stay in setup, so the rest is moved out one
-                // property at a time.
-                if let Expression::ObjectExpression(object) = arg {
-                    for property in &object.properties {
-                        if let ObjectPropertyKind::ObjectProperty(property) = property {
-                            strip_section(&property.value, content_str, alloc, sections);
-                        }
-                    }
-                }
-            }
-        }
-        "withDefaults" => {
-            if let Some(arg) = call.arguments.get(1).and_then(|a| a.as_expression()) {
-                // Cache the FULL defaults expression stripped. The spread path
-                // (`{ ...Defaults, k: v }`) and the variable path both emit the
-                // whole second argument verbatim into `_mergeDefaults(base, …)`,
-                // and a spread object's own values (`make<number>(0)`) are
-                // TypeScript that would otherwise leak into the JS output.
-                strip_section(arg, content_str, alloc, sections);
-                // Also cache each object-literal property value individually —
-                // the resolved-type props path reads per-key defaults by their
-                // value span (object-literal, non-spread case).
-                if let Expression::ObjectExpression(obj) = arg {
-                    for prop in &obj.properties {
-                        if let ObjectPropertyKind::ObjectProperty(p) = prop {
-                            strip_section(&p.value, content_str, alloc, sections);
-                        }
-                    }
-                }
-            }
-        }
-        _ => {}
     }
 }
 
-/// Strip one expression and record its plain-JS text keyed by its span.
-fn strip_section(
-    expr: &Expression,
-    content_str: &str,
-    alloc: &Allocator,
-    sections: &mut StrippedSections,
-) {
-    let span = expr.span();
-    sections
-        .entry((span.start, span.end))
-        .or_insert_with(|| strip_expression_to_string(expr, content_str, alloc));
-}
-
-/// Type-strip a macro-argument expression and return the resulting JavaScript.
-///
-/// Strips through the shared expression visitor (the same one the whole-program
-/// force-js pass uses), then slices the expression's region back out. All
-/// removals fall inside the expression's span, so the unchanged prefix and
-/// suffix bound the stripped region exactly.
-fn strip_expression_to_string<'a>(
-    expr: &Expression,
-    content_str: &'a str,
-    alloc: &'a Allocator,
-) -> String {
-    verter_audit::specialise!(crate::code_transform::installed_capture_mode() => M, {
-    let span = expr.span();
-    let mut ct = CodeTransform::<M>::new_in(content_str, alloc);
-    crate::strip_types::typescript::strip_typescript_from_expression(expr, &mut ct, 0, content_str);
-    let output = ct.build_string();
-    let tail = content_str.len() - span.end as usize;
-    output[span.start as usize..output.len() - tail].to_string()
-
-    })
-}
-
-/// The same for one statement of the script.
-fn strip_statement_to_string(statement: &Statement, content_str: &str) -> String {
-    verter_audit::specialise!(crate::code_transform::installed_capture_mode() => M, {
-    let alloc = Allocator::new();
-    let span = statement.span();
-    let mut ct = CodeTransform::<M>::new_in(content_str, &alloc);
-    crate::strip_types::typescript::strip_typescript_from_statement(statement, &mut ct, 0, content_str);
-    let output = ct.build_string();
-    let tail = content_str.len() - span.end as usize;
-    output[span.start as usize..output.len() - tail].to_string()
-
-    })
+/// How generated code outside the author's scopes names the global `Object`:
+/// a declaration of the author's may have taken the plain name.
+fn global_object(ctx: &ScriptContext<'_>) -> &'static str {
+    if ctx.bindings.contains_key("Object") {
+        "globalThis.Object"
+    } else {
+        "Object"
+    }
 }
 
 #[cfg(test)]

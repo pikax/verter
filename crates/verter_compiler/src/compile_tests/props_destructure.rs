@@ -207,6 +207,58 @@ fn pattern_defaults_become_prop_defaults() {
     }
 }
 
+/// Text built from an expression is a new value for each component, as a list
+/// is.
+#[test]
+fn a_template_default_is_read_for_each_component() {
+    let script = "import { next } from './next';
+const { id = `id-${next()}`, plain = `x` } = defineProps";
+    let declared = runtime(&format!("{script}(['id', 'plain']);"));
+    let typed = VueMacroSemanticInput::Runtime(crate::test_helpers::runtime_bundle([
+        crate::test_helpers::runtime_props_entry(
+            0,
+            0,
+            PropsDefaultsAssociation::None,
+            ["id", "plain"].map(|name| {
+                crate::test_helpers::runtime_prop(name, true, [RuntimeConstructor::String])
+            }),
+        ),
+    ]));
+    let typed = compiled(
+        &format!("{script}<{{ id?: string; plain?: string }}>();"),
+        &typed,
+        false,
+    );
+    for (code, id, plain) in [
+        (declared, "id: () => (`id-${next()}`)", "plain: `x`"),
+        (typed, "default: () => (`id-${next()}`)", "default: `x`"),
+    ] {
+        assert!(code.contains(id) && code.contains(plain), "{code}");
+    }
+}
+
+/// The declaration goes, not the end of the statement before it.
+#[test]
+fn a_removed_declaration_keeps_its_neighbours_apart() {
+    for (script, expected) in [
+        (
+            "const n = 1\nconst { count } = defineProps(['count']);\n[count].forEach(String)",
+            "const n = 1\n\n;[__props.count].forEach(String)",
+        ),
+        (
+            "const n = 1\nconst { count } = defineProps(['count']);\n(() => count)()",
+            "const n = 1\n\n;(() => __props.count)()",
+        ),
+        (
+            "const n = 1\nconst { count } = defineProps(['count']);\nString(count)",
+            "const n = 1\n\nString(__props.count)",
+        ),
+    ] {
+        let code = runtime(script);
+        assert!(code.contains(expected), "{expected}\n{code}");
+    }
+}
+
 /// What Vue refuses has no output that keeps the author's meaning.
 #[test]
 fn unsupported_uses_are_errors_at_their_position() {
