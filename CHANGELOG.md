@@ -32,6 +32,7 @@ For Vue builds with `@verter/unplugin`, described in
 - Call Vue's own functions where a script declares a name such as `_defineComponent` or `_useModel` itself
 - Keep the `get` and `set` of `defineModel`, and compile a typed `defineOptions` to valid JavaScript
 - Compile a macro in parentheses or a type assertion, such as `defineProps([…]) as T`, like a plain one
+- Keep props and emits declared by any expression, such as `defineProps(sharedProps)` or `defineEmits([…] as const)`, and remove the types from every form of `defineOptions`
 - Keep an import that names nothing, such as `import './setup'`, where Verter removes the types itself
 - Keep the default name beside a namespace, and import attributes such as `with { type: 'json' }`, there as well
 - Compile an import of a default name beside names marked as types, such as `import a, { type B } from './a'`, in a plain `<script>` where Verter removes the types itself

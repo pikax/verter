@@ -542,8 +542,7 @@ pub(super) fn process_macro_item<'a>(
         ScriptMacro::DefineProps {
             span,
             declarator,
-            object_arg,
-            array_arg,
+            argument,
             type_params,
             ..
         } => {
@@ -555,17 +554,10 @@ pub(super) fn process_macro_item<'a>(
                 stripped,
             };
 
-            // Extract props section from runtime argument and prop names for
-            // bindings. Prop names come from the macro AST surfaced by the single
-            // parse — the object property keys and the array string-literal
-            // elements — not from a second text reparse.
-            if let Some(obj) = object_arg {
-                let obj_text = section_text(obj.span.start, obj.span.end, content_str, stripped);
-                state.props_section = Some(obj_text.to_string());
-            } else if let Some(arr) = array_arg {
-                let arr_text = section_text(arr.span.start, arr.span.end, content_str, stripped);
-                state.props_section = Some(arr_text.to_string());
-            }
+            // The runtime declaration, whatever expression it is.
+            state.props_section = argument.map(|argument| {
+                section_text(argument.start, argument.end, content_str, stripped).to_string()
+            });
             if let (Some(section), Some(defaults)) = (
                 &mut state.props_section,
                 destructure.and_then(|found| found.runtime_defaults(text)),
@@ -604,8 +596,7 @@ pub(super) fn process_macro_item<'a>(
         ScriptMacro::DefineEmits {
             span,
             declarator,
-            object_arg,
-            array_arg,
+            argument,
             type_params,
             ..
         } => {
@@ -613,14 +604,10 @@ pub(super) fn process_macro_item<'a>(
             let abs_start = content_start + span.start;
             let abs_end = content_start + span.end;
 
-            // Extract emits section from runtime argument
-            if let Some(obj) = object_arg {
-                let obj_text = section_text(obj.span.start, obj.span.end, content_str, stripped);
-                state.emits_section = Some(obj_text.to_string());
-            } else if let Some(arr) = array_arg {
-                let arr_text = section_text(arr.span.start, arr.span.end, content_str, stripped);
-                state.emits_section = Some(arr_text.to_string());
-            }
+            // The runtime declaration, whatever expression it is.
+            state.emits_section = argument.map(|argument| {
+                section_text(argument.start, argument.end, content_str, stripped).to_string()
+            });
 
             if type_params.is_some() {
                 state.emits_section = match runtime_shape(runtime_bundle, syntax_index) {
@@ -646,24 +633,12 @@ pub(super) fn process_macro_item<'a>(
             }
         }
 
-        ScriptMacro::DefineOptions {
-            span, object_arg, ..
-        } => {
-            // Capture the RAW argument expression verbatim (official slices
-            // `optionsRuntimeDecl` the same way). Object literals keep their
-            // braces; non-literal args (identifiers, calls) are preserved
-            // too — they are spread (TS) / Object.assign-ed (JS) as-is and
-            // never dropped. The call text is `defineOptions(<arg>)`, so the
-            // argument is between the first `(` and the last `)`.
-            let call_text = &content_str[span.start as usize..span.end as usize];
-            if let Some(object) = object_arg {
-                let text = section_text(object.span.start, object.span.end, content_str, stripped);
-                state.options_expr = Some(text.to_string());
-            } else if let Some(arg_text) = slice_call_argument(call_text, "defineOptions") {
-                if !arg_text.is_empty() {
-                    state.options_expr = Some(arg_text.to_string());
-                }
-            }
+        ScriptMacro::DefineOptions { argument, .. } => {
+            // The argument is spread (TS) or `Object.assign`-ed (JS) as it
+            // is, whatever expression it is.
+            state.options_expr = argument.map(|argument| {
+                section_text(argument.start, argument.end, content_str, stripped).to_string()
+            });
 
             // Remove the entire macro call
             remove_expression(mac, content_start, ctx);
@@ -805,20 +780,6 @@ pub(super) fn process_macro_item<'a>(
 }
 
 // ======================== Companion script processing ========================
-
-/// Slice the single argument expression out of a macro call's source text,
-/// e.g. `defineOptions({ inheritAttrs: false })` → `{ inheritAttrs: false }`.
-/// The argument is the text between the first `(` and the last `)` of the
-/// call, trimmed. Returns `None` when the call text has no parens (cannot
-/// happen for a parsed macro call, but stay total).
-pub(super) fn slice_call_argument<'a>(call_text: &'a str, _callee: &str) -> Option<&'a str> {
-    let open = call_text.find('(')?;
-    let close = call_text.rfind(')')?;
-    if close <= open + 1 {
-        return Some("");
-    }
-    Some(call_text[open + 1..close].trim())
-}
 
 /// Apply the companion `<script>` codegen when `<script setup>` is present.
 ///

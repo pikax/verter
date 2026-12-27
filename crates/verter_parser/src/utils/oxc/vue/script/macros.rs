@@ -211,6 +211,8 @@ pub enum ScriptMacro<'a> {
         expression: Span,
         declarator: Option<MacroDeclarator<'a>>,
         type_params: Option<MacroTypeParams>,
+        /// The whole first argument, whatever expression it is.
+        argument: Option<Span>,
         object_arg: Option<MacroObjectArg<'a>>,
         array_arg: Option<MacroArrayArg<'a>>,
     },
@@ -221,6 +223,8 @@ pub enum ScriptMacro<'a> {
         expression: Span,
         declarator: Option<MacroDeclarator<'a>>,
         type_params: Option<MacroTypeParams>,
+        /// The whole first argument, whatever expression it is.
+        argument: Option<Span>,
         object_arg: Option<MacroObjectArg<'a>>,
         array_arg: Option<MacroArrayArg<'a>>,
     },
@@ -239,6 +243,8 @@ pub enum ScriptMacro<'a> {
         span: Span,
         expression: Span,
         declarator: Option<MacroDeclarator<'a>>,
+        /// The whole first argument, whatever expression it is.
+        argument: Option<Span>,
         object_arg: Option<MacroObjectArg<'a>>,
         /// Whether `inheritAttrs: false` is present in the options object.
         has_inherit_attrs_false: bool,

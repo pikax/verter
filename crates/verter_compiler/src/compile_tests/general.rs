@@ -4226,24 +4226,67 @@ fn a_second_call_of_a_single_macro_is_an_error_at_its_position() {
     assert!(models.errors.is_empty(), "{:?}", models.errors);
 }
 
-/// The options leave the TypeScript script for a JavaScript module.
-#[test]
-fn define_options_lose_their_types() {
-    let result = compile_sfc(
-        "<script setup lang=\"ts\">\ndefineOptions({ name: 'Row' as string, inheritAttrs: false satisfies boolean })\n</script>\n<template><i>x</i></template>",
-    );
-    assert!(result.errors.is_empty(), "{:?}", result.errors);
+/// The JavaScript of a TypeScript component whose setup is `setup`, which has to
+/// read as JavaScript.
+fn javascript_of_setup(setup: &str) -> String {
+    let result = compile_sfc(&format!(
+        "<script setup lang=\"ts\">\nimport {{ shared, make }} from './shared'\n{setup}\n</script>\n<template><i>x</i></template>"
+    ));
+    assert!(result.errors.is_empty(), "{setup}: {:?}", result.errors);
     let code = result.script.expect("script").code;
     let alloc = Allocator::new();
     let parsed =
         verter_parser::oxc_parse::Parser::new(&alloc, &code, oxc_span::SourceType::mjs()).parse();
     assert!(
         parsed.diagnostics.is_empty(),
-        "{:?}\n{code}",
+        "{setup}: {:?}\n{code}",
         parsed.diagnostics
     );
-    assert!(
-        code.contains("name: 'Row'") && code.contains("inheritAttrs: false"),
-        "{code}"
-    );
+    code
+}
+
+/// The options leave the TypeScript script for a JavaScript module, whatever
+/// expression they are.
+#[test]
+fn define_options_lose_their_types() {
+    for (argument, expected) in [
+        (
+            "{ name: 'Row' as string, inheritAttrs: false satisfies boolean }",
+            "{ name: 'Row', inheritAttrs: false }",
+        ),
+        ("{ name: 'Row' } as Options", "{ name: 'Row' }"),
+        ("shared as Options", "shared"),
+        ("shared satisfies Options", "shared"),
+        ("shared!", "shared"),
+        ("(shared as Options)", "(shared)"),
+        ("make<Options>('Row' as string)", "make('Row')"),
+        ("shared as Options, /* the options */", "shared"),
+    ] {
+        let code = javascript_of_setup(&format!("defineOptions({argument})"));
+        let merged = format!("  ...{expected},\n");
+        assert!(code.contains(&merged), "{argument}: {code}");
+    }
+}
+
+/// Props and emits declared by any expression reach the component, without
+/// their types.
+#[test]
+fn props_and_emits_of_any_expression_reach_the_component() {
+    for (argument, expected) in [
+        ("shared", "shared"),
+        ("shared as Shared", "shared"),
+        ("make<Shared>()", "make()"),
+        ("['a'] as const", "['a']"),
+        ("{ a: null } satisfies Shared", "{ a: null }"),
+        ("(['a'])", "(['a'])"),
+    ] {
+        for (name, option) in [("defineProps", "props: "), ("defineEmits", "emits: ")] {
+            let code = javascript_of_setup(&format!("const used = {name}({argument})"));
+            let declared = format!("  {option}{expected},\n");
+            assert!(code.contains(&declared), "{name}({argument}): {code}");
+        }
+    }
+
+    let code = javascript_of_setup("const { a = 1 } = defineProps(shared as Shared)");
+    assert!(code.contains("_mergeDefaults(shared, {"), "{code}");
 }

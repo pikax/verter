@@ -693,6 +693,7 @@ fn parse_macro_call<'a>(
                 expression,
                 declarator,
                 type_params,
+                argument: first_argument_span(call),
                 object_arg,
                 array_arg,
             })
@@ -704,6 +705,7 @@ fn parse_macro_call<'a>(
                 expression,
                 declarator,
                 type_params,
+                argument: first_argument_span(call),
                 object_arg,
                 array_arg,
             })
@@ -725,6 +727,7 @@ fn parse_macro_call<'a>(
                 span,
                 expression,
                 declarator,
+                argument: first_argument_span(call),
                 object_arg,
                 has_inherit_attrs_false,
             })
@@ -963,7 +966,13 @@ fn extract_arg_spans<'a>(
     (object_arg, array_arg)
 }
 
-/// Extract an object argument from a call at a specific index
+/// The span of a call's first argument, with the parentheses and type wrappers
+/// around it.
+fn first_argument_span(call: &CallExpression<'_>) -> Option<Span> {
+    let span = call.arguments.first()?.as_expression()?.span();
+    Some(Span::new(span.start, span.end))
+}
+
 /// Check if a `defineOptions()` call has `inheritAttrs: false` in its first object argument.
 fn detect_inherit_attrs_false(call: &CallExpression<'_>) -> bool {
     let Some(first_arg) = call.arguments.first() else {
@@ -989,6 +998,7 @@ fn detect_inherit_attrs_false(call: &CallExpression<'_>) -> bool {
     false
 }
 
+/// Extract an object argument from a call at a specific index
 fn extract_object_arg_from_call<'a>(
     call: &CallExpression<'a>,
     index: usize,

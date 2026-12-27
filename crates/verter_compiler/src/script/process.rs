@@ -1291,11 +1291,10 @@ fn collect_stripped_macro_sections(
 }
 
 /// Strip the force-js-eligible argument expressions of a single top-level macro
-/// call into `sections`. `defineProps` / `defineEmits` copy their first runtime
-/// argument (object or array literal) verbatim; `defineOptions` its argument;
-/// `defineModel` its options, whole or by property; `withDefaults` copies its
-/// defaults — each object-literal value individually, or any other defaults
-/// expression whole.
+/// call into `sections`. `defineProps`, `defineEmits` and `defineOptions` copy
+/// their argument, whatever expression it is; `defineModel` its options, whole
+/// or by property; `withDefaults` copies its defaults — each object-literal
+/// value individually, or any other defaults expression whole.
 fn collect_call_section<'a>(
     expr: &Expression<'a>,
     content_str: &str,
@@ -1309,7 +1308,7 @@ fn collect_call_section<'a>(
         return;
     };
     match callee.name.as_str() {
-        "defineOptions" => {
+        "defineOptions" | "defineProps" | "defineEmits" => {
             if let Some(arg) = call.arguments.first().and_then(|a| a.as_expression()) {
                 strip_section(arg, content_str, alloc, sections);
             }
@@ -1326,16 +1325,6 @@ fn collect_call_section<'a>(
                             strip_section(&property.value, content_str, alloc, sections);
                         }
                     }
-                }
-            }
-        }
-        "defineProps" | "defineEmits" => {
-            if let Some(arg) = call.arguments.first().and_then(|a| a.as_expression()) {
-                if matches!(
-                    arg,
-                    Expression::ObjectExpression(_) | Expression::ArrayExpression(_)
-                ) {
-                    strip_section(arg, content_str, alloc, sections);
                 }
             }
         }
