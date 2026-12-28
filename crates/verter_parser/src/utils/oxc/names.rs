@@ -16,11 +16,11 @@
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     AccessorProperty, AssignmentTargetPropertyIdentifier, BindingIdentifier, BindingPattern,
-    BindingProperty, Class, ComputedMemberExpression, Declaration, ExportDeclaration,
+    BindingProperty, Class, ComputedMemberExpression, Declaration, Decorator, ExportDeclaration,
     ExportDefaultDeclaration, ExportDefaultDeclarationKind, ExportSpecifier, Expression,
     FormalParameter, FunctionBody, IdentifierName, IdentifierReference, ImportAttribute,
     ImportSpecifier, JSXIdentifier, JSXNamespacedName, LabelIdentifier, MethodDefinition,
-    ObjectProperty, PrivateIdentifier, Program, PropertyDefinition, PropertyKey,
+    ObjectProperty, PrivateIdentifier, Program, PropertyDefinition, PropertyKey, StaticBlock,
     StaticMemberExpression, StringLiteral, TSInterfaceDeclaration, TSMethodSignature,
     TSPropertySignature, TSTypeAnnotation, TemplateLiteral, VariableDeclaration,
     VariableDeclarationKind,
@@ -412,6 +412,18 @@ impl<'a> Visit<'a> for NameVisitor<'_> {
     fn visit_function_body(&mut self, it: &FunctionBody<'a>) {
         let inherited = std::mem::replace(&mut self.inherited, false);
         walk::walk_function_body(self, it);
+        self.inherited = inherited;
+    }
+
+    fn visit_static_block(&mut self, it: &StaticBlock<'a>) {
+        let inherited = std::mem::replace(&mut self.inherited, false);
+        walk::walk_static_block(self, it);
+        self.inherited = inherited;
+    }
+
+    fn visit_decorator(&mut self, it: &Decorator<'a>) {
+        let inherited = std::mem::replace(&mut self.inherited, false);
+        walk::walk_decorator(self, it);
         self.inherited = inherited;
     }
 

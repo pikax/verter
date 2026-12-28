@@ -167,8 +167,8 @@ as the keys of an object do.
 What becomes of an object after a variable has it is not followed: with
 `const state = { ready }`, the key is `exact` even if `need(state)` asks for it.
 Nor is what becomes of the instances of a class, of a type that is written out as
-in `const row: { ready: boolean } = other`, or of an interface that is declared
-once more elsewhere.
+in `const row: { ready: boolean } = other`, or of an interface or a class that is
+declared once more elsewhere.
 
 To change a name everywhere, pass the locations to `edit_targets`:
 
@@ -255,7 +255,8 @@ yet, and the error says so.
 What a preprocessor has to translate first is not translated, since that would run
 project code. A template in another language is an error, and so is a custom block
 with a `lang`. A scoped style in another language is one too, unless you ask for
-`StyleOutput::Authored`, which leaves the styles to the bundler.
+`StyleOutput::Authored`, which leaves the styles to the bundler. The module then
+imports no style, so add an import of each `specifier` to it yourself.
 
 ### Source maps
 

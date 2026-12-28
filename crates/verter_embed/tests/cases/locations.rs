@@ -466,6 +466,7 @@ abstract class Late extends Entry<Row & { id: 1 }> {
   abstract open: { deep: number }; accessor late = 1; static made = 2
   constructor(readonly given: number) { super(); class Free { free = given } }
   nested = class { below = 1 }
+  static { const bit: { tiny: number } = { tiny: 1 } }
 }
 class Plain { alone = 1; act(by: { count: number }) {} }
 export const written = class { fresh = 1 }, listed = [class { second = 2 }]
@@ -502,6 +503,7 @@ export const typed: new () => Row = class { third = 3 }, handed = need(class { f
         ("Free { |free| =", true),
         ("|nested| = class", false),
         ("class { |below| = 1", false),
+        ("bit: { |tiny|: number }", true),
         ("Plain { |alone| =", true),
         ("|act|(by", true),
         ("{ |count|: number }", true),

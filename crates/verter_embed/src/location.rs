@@ -54,7 +54,8 @@ pub struct OriginalLocation {
     /// Only the type host knows what is in a type. Where a mapped place is
     /// answered, a key is exact only in an object that a `const` or `let` of
     /// the script without a type is made with, and a member only in a class or
-    /// an interface that neither extends nor implements anything.
+    /// an interface that neither extends nor implements anything. The members of
+    /// a class that is an expression count as the keys of an object do.
     pub exact: bool,
 }
 

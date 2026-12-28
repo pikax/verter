@@ -519,7 +519,11 @@ function isHeld(node) {
   }
   const member =
     ts.isPropertyDeclaration(node) || ts.isGetAccessor(node) || ts.isMethodDeclaration(node);
-  if (member && parent.heritageClauses?.length) return true;
+  if (member) {
+    // In JavaScript a comment says what a class implements.
+    const { length } = [...(parent.heritageClauses ?? []), ...ts.getJSDocImplementsTags(parent)];
+    if (length > 0) return true;
+  }
   if (!ts.isFunctionDeclaration(node) && !ts.isMethodDeclaration(node)) return false;
   const beside = parent.statements ?? parent.members;
   const before = beside?.[beside.indexOf(node) - 1];

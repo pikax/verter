@@ -262,6 +262,9 @@ store({ state: { go: 81 }, view: /** @param {Go} state */ (state) => {} })
 store({ state: { own: 82 }, view: ((state) => {}) })
 /** @implements {Go} */
 export class Noted { go = 83; own = 83.5 }
+/** @typedef {{ state: Go }} Holder */
+/** @implements {Holder} */
+export class Held { state = { go: 83.6 }; make() { return { go: 83.7 } } }
 ";
 /// Members that a class or an interface has from another type, beside its own.
 const MEMBERS: &str = "\
@@ -588,6 +591,8 @@ const SPOTS: &[(QueryKind, &str, &str)] = {
         (Definition, "noted.js", "|own: 82"),
         (Definition, "noted.js", "|go = 83"),
         (Definition, "noted.js", "|own = 83.5"),
+        (Definition, "noted.js", "|go: 83.6"),
+        (Definition, "noted.js", "|go: 83.7"),
         (Definition, "members.ts", "|part: 84"),
         (Definition, "members.ts", "|length: number"),
         (Definition, "members.ts", "|part = 85"),
@@ -781,6 +786,8 @@ const EXPECTED: &str = r#"
         Definition |own: 82 -> noted.js:7 own in own: 82
         Definition |go = 83 -> noted.js:9 go (not exact) in go = 83;
         Definition |own = 83.5 -> noted.js:9 own in own = 83.5
+        Definition |go: 83.6 -> noted.js:12 go (not exact) in go: 83.6
+        Definition |go: 83.7 -> noted.js:12 go (not exact) in go: 83.7
         Definition |part: 84 -> members.ts:2 part (not exact) in part: 84;
         Definition |length: number -> members.ts:2 length in length: number
         Definition |part = 85 -> members.ts:3 part (not exact) in part = 85;

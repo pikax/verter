@@ -180,8 +180,9 @@ pub enum StyleOutput {
     #[default]
     Finished,
     /// As the author wrote them, for a bundler that runs a preprocessor
-    /// first. It has to add the scope id and the names of CSS modules.
-    /// Svelte does not offer it.
+    /// first. It has to add the scope id and the names of CSS modules, and
+    /// the imports of the styles: the module has none of them. Svelte does
+    /// not offer it.
     Authored,
 }
 
@@ -255,7 +256,8 @@ pub enum SvelteFragments {
 pub struct CompiledComponent {
     /// The module: the script with the template's render function, exporting
     /// the component. A Vue module imports its styles and custom blocks by
-    /// their specifiers; a Svelte module imports neither.
+    /// their specifiers, but no style with [`StyleOutput::Authored`]; a Svelte
+    /// module imports neither.
     pub script: CompiledText,
     /// The attribute scoped styles are bound to, where the component has any.
     pub scope_id: Option<String>,
@@ -307,7 +309,9 @@ impl CompiledText {
 pub struct CompiledStyle {
     /// Its position among the component's styles.
     pub index: usize,
-    /// What the module imports it by; `None` where it does not.
+    /// What the module imports it by; `None` for Svelte. With
+    /// [`StyleOutput::Authored`] it is the name to import the style by, as the
+    /// module leaves that to the bundler.
     pub specifier: Option<String>,
     pub text: CompiledText,
 }
