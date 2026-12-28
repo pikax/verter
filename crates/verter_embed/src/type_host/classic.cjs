@@ -393,13 +393,256 @@ function isOwnName(name) {
 }
 
 /**
- * Whether `name`, a key of an object literal, is that of a property the type
- * expected there declares, as `value` in the descriptor of a property.
+ * Whether `name`, a key of an object literal, can be that of a property a type
+ * asks for there, as `value` in the descriptor of a property.
  */
 function fillsProperty(checker, name) {
-  const { declarations = [] } = expectedProperty(checker, name) ?? {};
-  // A type inferred from the literal has the literal's own properties.
-  return declarations.some((declaration) => declaration !== name.parent);
+  const element = name.parent;
+  const key = keyText(name);
+  if (key === undefined || element.name !== name) return false;
+  const expected = checker.getContextualType(element.parent);
+  const properties = (expected ? propertiesOf(checker, expected, key) : []).filter(
+    (property) => !isMissing(checker, property),
+  );
+  // One of a mapped type has no declaration.
+  if (properties.some((property) => !property.declarations?.length)) return true;
+  const others = properties
+    .flatMap((property) => property.declarations)
+    .filter((declaration) => declaration !== element);
+  const passed = passedTo(checker, element.parent);
+  if (!passed) return others.length > 0;
+  // What is inferred from the call has the properties of the literals in it.
+  const inferred = (declaration) =>
+    ts.isObjectLiteralElementLike(declaration) &&
+    ts.findAncestor(declaration, (node) => node === passed.call);
+  return (
+    !others.every(inferred) ||
+    passed.open ||
+    passed.types.some((type) => propertiesOf(checker, type, key).length > 0)
+  );
+}
+
+/** Whether `property` is only what an object literal lacks and one beside it has. */
+function isMissing(checker, property) {
+  return (
+    property.flags & ts.SymbolFlags.Optional &&
+    checker.getTypeOfSymbol(property).flags & ts.TypeFlags.Undefined &&
+    property.declarations?.every(ts.isObjectLiteralElementLike)
+  );
+}
+
+/** The name of the property that `name`, a key of an object literal, stands for. */
+function keyText(name) {
+  if (!name || !ts.isObjectLiteralElementLike(name.parent)) return;
+  if (!ts.isObjectLiteralExpression(name.parent.parent)) return;
+  return ts.isIdentifier(name) || ts.isStringLiteralLike(name) ? name.text : undefined;
+}
+
+/** The properties called `name` of the objects a value of `type` can be. */
+function propertiesOf(checker, type, name) {
+  return choices(checker, type)
+    .filter((type) => isMadeByLiteral(checker, type))
+    .flatMap((type) => checker.getPropertyOfType(type, name) ?? []);
+}
+
+/** Whether an object literal can make a value of `type`. */
+function isMadeByLiteral(checker, type) {
+  return (
+    !(type.flags & ts.TypeFlags.Primitive) &&
+    !checker.isArrayLikeType(type) &&
+    !checker.getSignaturesOfType(type, ts.SignatureKind.Call).length
+  );
+}
+
+/** The types a value of `type` has one of, at the least. */
+function choices(checker, type) {
+  const known = checker.getNonNullableType(checker.getBaseConstraintOfType(type) ?? type);
+  return known.isUnion() ? known.types : [known];
+}
+
+/**
+ * What the generic function that `literal` is passed to declares for it, before
+ * anything is inferred from the call: the types, and whether there can be more
+ * to them than can be seen.
+ */
+function passedTo(checker, literal) {
+  const passed = argumentOf(literal);
+  if (!passed || passed.call.typeArguments) return;
+  const used = checker.getResolvedSignature(passed.call);
+  const generic = used?.target;
+  if (!generic?.typeParameters?.length) return;
+  let open = passed.index === undefined;
+  let types = open ? [] : [checker.getParameterType(generic, passed.index)];
+  const parameters = new Set();
+  const look = () => {
+    open ||= types.some((type) => isOpen(checker, type));
+    for (const type of types.flatMap(membersOf)) {
+      if (type.flags & ts.TypeFlags.TypeParameter) parameters.add(type);
+    }
+  };
+  look();
+  for (const step of passed.steps) {
+    const values = types.flatMap((type) => choices(checker, type));
+    open ||= values.some((type) => hides(checker, type, step));
+    types = [...new Set(values.flatMap((type) => partOf(checker, type, step)))];
+    look();
+  }
+  open ||= parameters.size > 0 && isGivenElsewhere(checker, passed, used, parameters);
+  return { call: passed.call, types, open };
+}
+
+/**
+ * Whether more than the argument itself says what `parameters` stand for in the
+ * call `passed`: another argument, or what the result is for.
+ */
+function isGivenElsewhere(checker, passed, used, parameters) {
+  const wanted = checker.getContextualType(passed.call);
+  if (wanted && !(wanted.flags & ts.TypeFlags.AnyOrUnknown)) return true;
+  return passed.call.arguments.some((argument, index) => {
+    if (index === passed.index) return false;
+    const declared = checker.getParameterType(used.target, index);
+    // A type parameter of its own says nothing of another one.
+    if (declared.flags & ts.TypeFlags.TypeParameter && !parameters.has(declared)) return false;
+    return (
+      declared !== checker.getParameterType(used, index) &&
+      !(checker.getTypeAtLocation(argument).flags & ts.TypeFlags.Primitive)
+    );
+  });
+}
+
+/**
+ * The call that `literal` is an argument of or a part of one, the argument's
+ * index if that is known, and the way from there to the literal.
+ */
+function argumentOf(literal) {
+  const steps = [];
+  let node = literal;
+  for (;;) {
+    const { parent } = node;
+    if (
+      ts.isParenthesizedExpression(parent) ||
+      ts.isConditionalExpression(parent) ||
+      ts.isBinaryExpression(parent) ||
+      ts.isAssertionExpression(parent) ||
+      ts.isSatisfiesExpression(parent) ||
+      ts.isNonNullExpression(parent) ||
+      ts.isAwaitExpression(parent)
+    ) {
+      node = parent;
+    } else if (
+      ts.isSpreadAssignment(parent) ||
+      (ts.isSpreadElement(parent) && ts.isArrayLiteralExpression(parent.parent))
+    ) {
+      node = parent.parent;
+    } else if (ts.isPropertyAssignment(parent)) {
+      steps.push({ name: keyText(parent.name) });
+      node = parent.parent;
+    } else if (ts.isArrayLiteralExpression(parent)) {
+      steps.push({ element: true });
+      node = parent;
+    } else if (
+      ts.isReturnStatement(parent) ||
+      ts.isYieldExpression(parent) ||
+      (ts.isArrowFunction(parent) && parent.body === node)
+    ) {
+      node = ts.findAncestor(parent, ts.isFunctionLike);
+      if (!node) return;
+      if (node.asteriskToken) steps.push({ iterated: true });
+      else if (!ts.isGetAccessor(node)) steps.push({ result: true });
+      if (ts.isMethodDeclaration(node) || ts.isGetAccessor(node)) {
+        if (!ts.isObjectLiteralExpression(node.parent)) return;
+        steps.push({ name: keyText(node.name) });
+        node = node.parent;
+      }
+    } else break;
+  }
+  const spread = ts.isSpreadElement(node.parent);
+  const call = spread ? node.parent.parent : node.parent;
+  if (!ts.isCallExpression(call) && !ts.isNewExpression(call)) {
+    const other = elementOrTagOf(call);
+    return other && { call: other, index: undefined, steps: [] };
+  }
+  const index = (call.arguments ?? []).indexOf(spread ? node.parent : node);
+  if (index < 0) return;
+  const known = !call.arguments.slice(0, index + 1).some(ts.isSpreadElement);
+  return { call, index: known ? index : undefined, steps: steps.reverse() };
+}
+
+/** The JSX element or the tagged template that `node` holds a value for. */
+function elementOrTagOf(node) {
+  if (ts.isTemplateSpan(node)) {
+    const tagged = node.parent.parent;
+    return ts.isTaggedTemplateExpression(tagged) ? tagged : undefined;
+  }
+  if (ts.isJsxExpression(node) && ts.isJsxElement(node.parent)) return node.parent.openingElement;
+  const attribute = ts.isJsxExpression(node) ? node.parent : node;
+  if (ts.isJsxAttribute(attribute) || ts.isJsxSpreadAttribute(attribute)) {
+    return attribute.parent.parent;
+  }
+}
+
+/** The types of what `step` leads to from a value of `type`. */
+function partOf(checker, type, step) {
+  if (step.iterated) return [];
+  if (step.element) return checker.getIndexTypeOfType(type, ts.IndexKind.Number) ?? [];
+  if (step.result) {
+    return checker
+      .getSignaturesOfType(type, ts.SignatureKind.Call)
+      .flatMap((call) => membersOf(call.getReturnType()))
+      .flatMap((type) => [type, ...awaited(checker, type)]);
+  }
+  const property = step.name !== undefined && checker.getPropertyOfType(type, step.name);
+  if (property) return checker.getTypeOfSymbol(property);
+  return checker.getIndexTypeOfType(type, ts.IndexKind.String) ?? [];
+}
+
+/** The types that a promise of `type` is one of. */
+function awaited(checker, type) {
+  if (type.flags & ts.TypeFlags.Instantiable) return [];
+  const { Conditional } = ts.TypeFlags;
+  // What a type parameter is awaited as is a type computed from it.
+  return membersOf(checker.getAwaitedType(type) ?? type).map((type) =>
+    type.flags & Conditional ? type.checkType : type,
+  );
+}
+
+/** Whether `step` can lead to more from a value of `type` than is known. */
+function hides(checker, type, step) {
+  if (step.iterated) return true;
+  if (step.result || [partOf(checker, type, step)].flat().length) return false;
+  if (!isMadeByLiteral(checker, type)) return false;
+  return (
+    checker.getIndexInfosOfType(type).length > 0 ||
+    (step.name === undefined && checker.getPropertiesOfType(type).length > 0)
+  );
+}
+
+/**
+ * Whether what can be passed for `type` depends on what is inferred, as the
+ * defaults do that belong to some props.
+ */
+function isOpen(checker, type) {
+  const { Instantiable, TypeParameter } = ts.TypeFlags;
+  const computed = (type) => {
+    if (type.objectFlags & ts.ObjectFlags.Mapped) {
+      // Its keys are known once it is asked for one.
+      checker.getPropertiesOfType(type);
+      return membersOf(type.constraintType ?? type).some((type) => type.flags & Instantiable);
+    }
+    return type.flags & Instantiable;
+  };
+  return membersOf(type).some((type) => {
+    if (!(type.flags & TypeParameter)) return computed(type);
+    // This finds out what `constraint` is.
+    checker.getBaseConstraintOfType(type);
+    const { constraint } = type;
+    return constraint?.flags && membersOf(constraint).some(computed);
+  });
+}
+
+/** The types that `type` is made of. */
+function membersOf(type) {
+  return type.isUnionOrIntersection() ? type.types.flatMap(membersOf) : [type];
 }
 
 /** Whether `name` is one that the language gives and nobody can change. */
@@ -459,7 +702,7 @@ function expectedProperty(checker, node) {
   const element = node.parent;
   if (!element || element.name !== node || !ts.isObjectLiteralElementLike(element)) return;
   const type = checker.getContextualType(element.parent);
-  const name = ts.isIdentifier(node) || ts.isStringLiteralLike(node) ? node.text : undefined;
+  const name = keyText(node);
   if (!type || name === undefined) return;
   const property = checker.getPropertyOfType(checker.getNonNullableType(type), name);
   return property?.declarations?.length ? property : undefined;

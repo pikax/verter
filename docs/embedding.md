@@ -134,7 +134,8 @@ that name and nothing else. It is `false` where
 - the language gives the name, such as the parameter `this`, `default` in
   `export { title as default }` or `module.exports`;
 - the name is a key that the type expected of an object asks for, such as `value`
-  in the descriptor of a property or `ready` in an object that has to have one;
+  in the descriptor of a property or `ready` in an object that has to have one,
+  or that this type may ask for, as the defaults of props do;
 - the range is part of a name, such as `size` of `max-size`;
 - the range is that of a larger construct, such as a `defineModel` call that
   names no model, or a component, which is its whole file.

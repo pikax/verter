@@ -44,10 +44,10 @@ pub struct OriginalLocation {
     /// where it names two things at once (`:count`, `{ title }`,
     /// `constructor(readonly title)`), where the language gives the name (the
     /// parameter `this`, `export { title as default }`, `module.exports`),
-    /// where it is a key that the type expected of an object asks for (`value`
-    /// in the descriptor of a property), where the range is part of a name
-    /// (`size` of `max-size`) or that of a larger construct, such as a
-    /// `defineModel` call, and where it is empty.
+    /// where it is a key that the type expected of an object asks for or may
+    /// ask for (`value` in the descriptor of a property), where the range is
+    /// part of a name (`size` of `max-size`) or that of a larger construct,
+    /// such as a `defineModel` call, and where it is empty.
     pub exact: bool,
 }
 

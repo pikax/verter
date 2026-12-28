@@ -93,6 +93,57 @@ const record = { loose: () => 3 } satisfies Record<string, unknown>
 declare function same<T extends object>(value: T): T
 const kept = same({ inferred: () => 4 })
 checked.ready(); checked.inner.deep(); record.loose(); kept.inferred()
+declare function hold<T>(value: T): { value: T }
+const items = hold([{ first: () => 5, more: 1 }, { first: () => 6 }])
+const mapped = { needed: () => 7 } satisfies Record<'needed', unknown>
+const either = { enter: () => 8 } satisfies { enter: unknown } | { leave: unknown }
+declare function need<T extends { list: { one: unknown }[], make: () => { two: unknown }, build: () => { three: unknown } }>(value: T): T
+const asked = need({ list: [{ one: () => 9 }], make() { return { two: () => 10, mine: () => 11 } }, build: () => ({ three: () => 12 }) })
+declare function named<K extends string>(value: Record<K, unknown>): Record<K, unknown>
+named({ given: () => 13 })
+items.value[0].first; mapped.needed(); either.enter()
+asked.list[0].one(); asked.make().two(); asked.make().mine(); asked.build().three()
+hold<Record<'chosen', unknown>>({ chosen: () => 14 })
+declare function fill<T, D extends { [K in keyof T]?: unknown }>(value: T, defaults: D): D
+const filled = fill({ base: 1 }, { base: () => 15 })
+declare function want<T extends { go: unknown } | object[]>(value: T): T
+const wanted = want({ ...(items && { go: () => 16, find: () => 17 }) })
+const frozen = want({ go: () => 18 } as const)
+const before = { next: 1 }
+const both = hold([before, { next: 2, more: 1 }])
+filled.base(); wanted.go(); wanted.find(); frozen.go(); both.value[0].next
+type Leaf<N> = { kind: N, inside?: Tree[] }
+type Tree = Leaf<0> | Leaf<1> | Leaf<2> | Leaf<3> | Leaf<4> | Leaf<5> | Leaf<6> | Leaf<7> | Leaf<8> | Leaf<9>
+declare function grow<T extends Tree>(value: T): T
+grow({ kind: 0, inside: [{ kind: 1, inside: [{ kind: 2, inside: [{ kind: 3, inside: [{ kind: 4, inside: [
+  { kind: 5, inside: [{ kind: 6, inside: [{ kind: 7, inside: [{ kind: 8, inside: [{ kind: 9, last: 19 }] }] }] }] }
+] }] }] }] }] })
+";
+
+/// Keys of objects in calls that something else in the call has a say in.
+const CALLS: &str = "\
+type Go = { go: unknown }
+declare function part<T, D extends { opts: Partial<T> }>(value: T, rest: D): D
+const parted = part({ half: () => 1 }, { opts: { half: () => 20 } })
+declare function pick<T extends { o: unknown }, D extends { o: T['o'] }>(value: T, rest: D): D
+const picked = pick({ o: { base: () => 1 } }, { o: { base: () => 21 } })
+declare function codes<T extends Record<number, Go>>(value: T): T
+const coded = codes({ 200: { go: () => 22 } })
+declare function use<T>(make: () => T, take: (value: T) => void): T
+const used = use(() => ({ go: () => 23 }), (_: Go) => {})
+declare function each<T extends Go>(make: () => Iterable<T>): T
+const yielded = each(function* () { yield { go: () => 24 } })
+declare function tag<T extends Go>(text: TemplateStringsArray, value: T): T
+const tagged = tag`${{ go: (): number => 25 }}`
+declare function load<T>(make: () => T | Promise<T>): T
+const typed: Go = load(() => ({ go: () => 26 }))
+const loaded = load(async () => ({ mine: () => 27 }))
+const some = load(() => { if (typed) { return { text: 1, more: () => 28 } } return { text: 2 } })
+parted.opts.half(); picked.o.base(); coded[200].go(); yielded.go(); tagged.go(); used.go(); loaded.mine(); some.more?.()
+";
+const VIEW: &str = "\
+declare function View<T extends { go: unknown }>(props: { value: T }): null
+export const view = <View value={{ go: () => 1 }} />
 ";
 
 /// What a module of Node.js exports as a whole, and the names of another.
@@ -153,6 +204,8 @@ impl Project {
                 ("named.js", NAMED),
                 ("defined.js", DEFINED),
                 ("keys.ts", KEYS),
+                ("calls.ts", CALLS),
+                ("view.tsx", VIEW),
                 ("Hidden.vue", HIDDEN),
                 ("Hidden.vue.ts", "export default {}\n"),
                 ("Other.svelte", "<script>let a = 1</script>"),
@@ -301,6 +354,31 @@ const SPOTS: &[(QueryKind, &str, &str)] = {
         (Signature, "keys.ts", "|deep()"),
         (Signature, "keys.ts", "|loose()"),
         (Signature, "keys.ts", "|inferred()"),
+        (Definition, "keys.ts", "items.value[0].|first"),
+        (Signature, "keys.ts", "|needed()"),
+        (Signature, "keys.ts", "|enter()"),
+        (Signature, "keys.ts", "|one()"),
+        (Signature, "keys.ts", "|two()"),
+        (Signature, "keys.ts", "|mine()"),
+        (Signature, "keys.ts", "|three()"),
+        (Definition, "keys.ts", "named({ |given"),
+        (Definition, "keys.ts", "({ |chosen"),
+        (Signature, "keys.ts", "filled.|base()"),
+        (Signature, "keys.ts", "wanted.|go()"),
+        (Signature, "keys.ts", "wanted.|find()"),
+        (Signature, "keys.ts", "frozen.|go()"),
+        (Definition, "keys.ts", "both.value[0].|next"),
+        (Definition, "keys.ts", "kind: 9, |last"),
+        (Signature, "calls.ts", "opts.|half()"),
+        (Signature, "calls.ts", "o.|base()"),
+        (Signature, "calls.ts", "coded[200].|go()"),
+        (Signature, "calls.ts", "used.|go()"),
+        (Signature, "calls.ts", "yielded.|go()"),
+        (Signature, "calls.ts", "tagged.|go()"),
+        (Definition, "calls.ts", "load(() => ({ |go"),
+        (Signature, "calls.ts", "loaded.|mine()"),
+        (Definition, "calls.ts", "some.|more"),
+        (Definition, "view.tsx", "value={{ |go"),
         // Nothing is there.
         (Definition, "App.vue", "|<p"),
         (Type, "App.vue", "|<p"),
@@ -379,6 +457,31 @@ const EXPECTED: &str = r#"
         Signature |deep() -> (): number @ keys.ts:1 deep (not exact) in () => 2
         Signature |loose() -> (): number @ keys.ts:2 loose in () => 3
         Signature |inferred() -> (): 4 @ keys.ts:4 inferred in () => 4
+        Definition items.value[0].|first -> keys.ts:7 first in first: () => 5; keys.ts:7 first in first: () => 6
+        Signature |needed() -> (): number @ keys.ts:8 needed (not exact) in () => 7
+        Signature |enter() -> (): number @ keys.ts:9 enter (not exact) in () => 8
+        Signature |one() -> (): 9 @ keys.ts:11 one (not exact) in () => 9
+        Signature |two() -> (): 10 @ keys.ts:11 two (not exact) in () => 10
+        Signature |mine() -> (): 11 @ keys.ts:11 mine in () => 11
+        Signature |three() -> (): 12 @ keys.ts:11 three (not exact) in () => 12
+        Definition named({ |given -> keys.ts:13 given (not exact) in given: () => 13
+        Definition ({ |chosen -> keys.ts:16 chosen (not exact) in chosen: () => 14
+        Signature filled.|base() -> (): 15 @ keys.ts:18 base (not exact) in () => 15
+        Signature wanted.|go() -> (): 16 @ keys.ts:20 go (not exact) in () => 16
+        Signature wanted.|find() -> (): 17 @ keys.ts:20 find in () => 17
+        Signature frozen.|go() -> (): 18 @ keys.ts:21 go (not exact) in () => 18
+        Definition both.value[0].|next -> keys.ts:22 next in next: 1; keys.ts:23 next (not exact) in next: 2
+        Definition kind: 9, |last -> keys.ts:29 last in last: 19
+        Signature opts.|half() -> (): number @ calls.ts:3 half (not exact) in () => 20
+        Signature o.|base() -> (): number @ calls.ts:5 base (not exact) in () => 21
+        Signature coded[200].|go() -> (): 22 @ calls.ts:7 go (not exact) in () => 22
+        Signature used.|go() -> (): 23 @ calls.ts:9 go (not exact) in () => 23
+        Signature yielded.|go() -> (): 24 @ calls.ts:11 go (not exact) in () => 24
+        Signature tagged.|go() -> (): number @ calls.ts:13 go (not exact) in (): number => 25
+        Definition load(() => ({ |go -> calls.ts:15 go (not exact) in go: () => 26
+        Signature loaded.|mine() -> (): 27 @ calls.ts:16 mine in () => 27
+        Definition some.|more -> calls.ts:17 more in more: () => 28
+        Definition value={{ |go -> view.tsx:2 go (not exact) in go: () => 1
         Definition |<p -> 
         Type |<p -> no type
         Signature {{ |count -> no signature

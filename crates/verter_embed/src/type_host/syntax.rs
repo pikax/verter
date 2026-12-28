@@ -28,6 +28,7 @@ mod kind {
     pub(super) const THIS: u32 = 109;
     /// `private`, `protected`, `public`, `readonly` and `override`.
     pub(super) const PROPERTY_MODIFIERS: &[u32] = &[122, 123, 124, 148, 164];
+    pub(super) const ASTERISK: u32 = 41;
     pub(super) const COMPUTED_NAME: u32 = 169;
     pub(super) const PARAMETER: u32 = 171;
     pub(super) const METHOD: u32 = 176;
@@ -36,27 +37,51 @@ mod kind {
     pub(super) const OBJECT_PATTERN: u32 = 208;
     pub(super) const ARRAY_PATTERN: u32 = 209;
     pub(super) const BINDING_ELEMENT: u32 = 210;
+    pub(super) const ARRAY_LITERAL: u32 = 211;
     pub(super) const OBJECT_LITERAL: u32 = 212;
     pub(super) const PROPERTY_ACCESS: u32 = 213;
     pub(super) const ELEMENT_ACCESS: u32 = 214;
     pub(super) const CALL: u32 = 215;
     pub(super) const NEW: u32 = 216;
     pub(super) const TAGGED_TEMPLATE: u32 = 217;
+    pub(super) const PARENTHESES: u32 = 219;
     pub(super) const FUNCTION_EXPRESSION: u32 = 220;
     pub(super) const ARROW_FUNCTION: u32 = 221;
     pub(super) const BINARY: u32 = 228;
+    pub(super) const CONDITIONAL: u32 = 229;
     pub(super) const TEMPLATE: u32 = 230;
+    pub(super) const YIELD: u32 = 231;
+    pub(super) const SPREAD: u32 = 232;
     pub(super) const CLASS_EXPRESSION: u32 = 233;
+    /// What has the value of one of its parts: a type assertion, parentheses,
+    /// `await`, an operator, a condition, `as`, `!` and `satisfies`.
+    pub(super) const TRANSPARENT: &[u32] =
+        &[218, PARENTHESES, 225, BINARY, CONDITIONAL, 236, 237, 240];
+    pub(super) const RETURN: u32 = 255;
     pub(super) const VARIABLE: u32 = 262;
     pub(super) const MODULE: u32 = 269;
     pub(super) const IMPORT_SPECIFIER: u32 = 278;
     pub(super) const EXPORT_ASSIGNMENT: u32 = 279;
     pub(super) const NAMESPACE_EXPORT: u32 = 282;
     pub(super) const EXPORT_SPECIFIER: u32 = 283;
+    pub(super) const TEMPLATE_SPAN: u32 = 241;
+    pub(super) const JSX_ELEMENT: u32 = 286;
     pub(super) const JSX_SELF_CLOSING: u32 = 287;
     pub(super) const JSX_OPENING: u32 = 288;
+    pub(super) const JSX_ATTRIBUTE: u32 = 293;
+    pub(super) const JSX_SPREAD_ATTRIBUTE: u32 = 295;
+    pub(super) const JSX_EXPRESSION: u32 = 296;
     pub(super) const PROPERTY_ASSIGNMENT: u32 = 304;
     pub(super) const SHORTHAND_PROPERTY: u32 = 305;
+    pub(super) const SPREAD_PROPERTY: u32 = 306;
+    /// What an object literal has a key for.
+    pub(super) const OBJECT_ELEMENTS: &[u32] = &[
+        PROPERTY_ASSIGNMENT,
+        SHORTHAND_PROPERTY,
+        METHOD,
+        GET_ACCESSOR,
+        SET_ACCESSOR,
+    ];
     pub(super) const SOURCE_FILE: u32 = 308;
     pub(super) const JSDOC: RangeInclusive<u32> = 309..=344;
     pub(super) const JSDOC_SIGNATURE: u32 = 319;
@@ -71,6 +96,28 @@ mod kind {
 
 /// The `NodeFlags` bit of what the engine makes a node of a comment for.
 const REPARSED: u32 = 1 << 3;
+
+/// The argument of a call that an object literal is a part of.
+pub(super) struct Argument<'a> {
+    pub(super) call: NodeId,
+    /// All arguments of the call.
+    pub(super) all: Vec<NodeId>,
+    /// Unknown after a spread one, and in a JSX element and a tagged template.
+    pub(super) index: Option<usize>,
+    /// The way from the argument to the literal.
+    pub(super) steps: Vec<Step<'a>>,
+}
+
+/// From a value to a part of it.
+pub(super) enum Step<'a> {
+    /// With its name, if that is written out.
+    Property(Option<&'a str>),
+    Element,
+    /// What a function returns, once it is there.
+    Result,
+    /// What a generator yields or returns.
+    Iterated,
+}
 
 /// The syntax tree of one file of a program.
 pub(super) struct Tree {
@@ -164,26 +211,128 @@ impl Tree {
     pub(super) fn key_of(&self, node: NodeId) -> Option<(NodeId, &str)> {
         let element = self.table.parent(node)?;
         let literal = self.table.parent(element)?;
-        let fills = matches!(
-            self.table.kind(element),
-            kind::PROPERTY_ASSIGNMENT
-                | kind::SHORTHAND_PROPERTY
-                | kind::METHOD
-                | kind::GET_ACCESSOR
-                | kind::SET_ACCESSOR
-        ) && self.table.kind(literal) == kind::OBJECT_LITERAL
+        let fills = kind::OBJECT_ELEMENTS.contains(&self.table.kind(element))
+            && self.table.kind(literal) == kind::OBJECT_LITERAL
             && self.name_of(element) == Some(node);
         if !fills {
             return None;
         }
+        Some((literal, self.key_text(node)?))
+    }
+
+    /// The name of the property the key `node` stands for.
+    fn key_text(&self, node: NodeId) -> Option<&str> {
         let text = self.text(node)?;
-        let name = match self.table.kind(node) {
-            kind::IDENTIFIER => text,
+        match self.table.kind(node) {
+            kind::IDENTIFIER => Some(text),
             // One with an escape in it matches no property.
-            kind::STRING_LITERAL => text.get(1..text.len().checked_sub(1)?)?,
-            _ => return None,
+            kind::STRING_LITERAL => text.get(1..text.len().checked_sub(1)?),
+            _ => None,
+        }
+    }
+
+    /// The argument that `literal` is, or is a part of, of a call that names no
+    /// types itself.
+    pub(super) fn argument_of(&self, literal: NodeId) -> Option<Argument<'_>> {
+        let mut steps = Vec::new();
+        let mut node = literal;
+        let key = |element| self.name_of(element).and_then(|name| self.key_text(name));
+        let call = loop {
+            let parent = self.table.parent(node)?;
+            match self.table.kind(parent) {
+                found if kind::TRANSPARENT.contains(&found) => node = parent,
+                kind::SPREAD_PROPERTY => node = self.table.parent(parent)?,
+                kind::SPREAD => {
+                    let list = self.table.parent(parent)?;
+                    let array = self.table.kind(list) == kind::ARRAY_LITERAL;
+                    node = if array { list } else { parent };
+                }
+                kind::PROPERTY_ASSIGNMENT => {
+                    steps.push(Step::Property(key(parent)));
+                    node = self.table.parent(parent)?;
+                }
+                kind::ARRAY_LITERAL => {
+                    steps.push(Step::Element);
+                    node = parent;
+                }
+                kind::ARROW_FUNCTION | kind::RETURN | kind::YIELD => {
+                    node = parent;
+                    while !any(kind::FUNCTIONS, self.table.kind(node)) {
+                        node = self.table.parent(node)?;
+                    }
+                    let made = self.table.kind(node);
+                    let mut parts = self.table.children(node);
+                    if parts.any(|part| self.table.kind(part) == kind::ASTERISK) {
+                        steps.push(Step::Iterated);
+                    } else if made != kind::GET_ACCESSOR {
+                        steps.push(Step::Result);
+                    }
+                    if matches!(made, kind::METHOD | kind::GET_ACCESSOR) {
+                        steps.push(Step::Property(key(node)));
+                        node = self.table.parent(node)?;
+                        if self.table.kind(node) != kind::OBJECT_LITERAL {
+                            return None;
+                        }
+                    }
+                }
+                kind::CALL | kind::NEW => break parent,
+                _ => return self.element_or_tag_of(parent),
+            }
         };
-        Some((literal, name))
+        steps.reverse();
+        let lists = self.table.children(call);
+        let mut lists = lists.filter(|part| self.table.is_list(*part));
+        // Types stand before the arguments.
+        let arguments: Vec<NodeId> = self.table.children(lists.next()?).collect();
+        let index = arguments.iter().position(|part| *part == node)?;
+        let spread = |part: &NodeId| self.table.kind(*part) == kind::SPREAD;
+        Some(Argument {
+            call,
+            index: (!arguments[..=index].iter().any(spread)).then_some(index),
+            steps,
+            all: arguments,
+        })
+    }
+
+    /// The JSX element or the tagged template that `node` holds a value for.
+    fn element_or_tag_of(&self, node: NodeId) -> Option<Argument<'_>> {
+        let parent = self.table.parent(node)?;
+        let above = |node| self.table.parent(node);
+        let call = match (self.table.kind(node), self.table.kind(parent)) {
+            (kind::TEMPLATE_SPAN, _) => {
+                above(parent).filter(|tag| self.table.kind(*tag) == kind::TAGGED_TEMPLATE)
+            }
+            (kind::JSX_EXPRESSION, kind::JSX_ELEMENT) => {
+                let mut parts = self.table.children(parent);
+                parts.find(|part| self.table.kind(*part) == kind::JSX_OPENING)
+            }
+            // Between an attribute and the element stand all attributes.
+            (kind::JSX_EXPRESSION, kind::JSX_ATTRIBUTE) => above(parent).and_then(above),
+            (kind::JSX_SPREAD_ATTRIBUTE, _) => above(parent),
+            _ => None,
+        }?;
+        // Only types make a list in one.
+        let typed = self
+            .table
+            .children(call)
+            .any(|part| self.table.is_list(part));
+        (!typed).then_some(Argument {
+            call,
+            all: Vec::new(),
+            index: None,
+            steps: Vec::new(),
+        })
+    }
+
+    /// Whether `declared` is what an object literal in `node` has a key for.
+    pub(super) fn has_element(&self, node: NodeId, declared: &Handle<'_>) -> bool {
+        let mut part = self.table.node(declared.index);
+        while part.is_some_and(|part| part != node) {
+            part = part.and_then(|part| self.table.parent(part));
+        }
+        declared.file == self.file
+            && kind::OBJECT_ELEMENTS.contains(&declared.kind)
+            && part.is_some()
     }
 
     /// The key of an object literal that names the declaration at `index`, and
