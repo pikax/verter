@@ -185,6 +185,82 @@ export function plain() { return { own: () => 14 } }
 export class Late extends Plain { constructor(own = { own: () => 15 }) { super(own.own()) } }
 for (one of list) void { own: () => 16 }
 ";
+/// Keys of objects that something else in the same argument, or what is called,
+/// has a say in, and of ones that stand beside what has none.
+const BESIDE: &str = "\
+type Go = { go: unknown }
+declare function need(value: Go): void
+declare const one: Go, sure: boolean, view: (state: Go) => void
+declare function store<S>(of: { state: S; view: (state: S) => void }): S
+declare function made<S, G>(of: { state: () => S; view?: (state: S) => string; more?: G }): S
+declare function rows<S>(of: { rows: S[]; view: (state: S) => void }): S
+declare function pair<S>(of: [S, (state: S) => void]): S
+declare function fed<S>(of: (state: S) => S): S
+declare function same<S>(of: S): S
+store({ state: { go: 41 }, view: need })
+store({ state: { go: 42 }, view: (state: Go) => {} })
+store({ state: { go: 43 }, view(state: Go) {} })
+store({ state: { go: 44 }, view })
+store({ ...{ state: { go: 45 } }, ...{ view } })
+made({ state() { return { go: 46 } }, get view() { return need as () => string } })
+rows({ rows: [{ go: 47 }], view: need })
+pair([{ go: 48 }, need])
+fed((state: Go) => ({ go: 49 }))
+function on(this: Go) {}
+on.call({ go: 50 })
+declare const holder: { view: (state: Go) => void; put<T>(this: { view: (state: T) => void }, of: T): T }
+holder.put({ go: 51 })
+store({ state: { own: 52 }, view: (state) => {} })
+store({ state: { own: 53 }, view(state) { need({ go: state }) } })
+made({ state: () => ({ own: 54 }), view: () => String(sure), more: { need, one } })
+rows({ rows: [{ own: 55 }, ({ own: 55.5 })], view: () => {} })
+pair([{ own: 56 }, (state) => {}])
+fed((state) => ({ own: 57 }))
+same({ a: { own: 58 }, b: need, c: one })
+declare const plain: { size: number; put<T>(this: { size: number }, of: T): T }
+plain.put({ own: 59 })
+declare function both<S, V extends (state: S) => void>(state: S, view: V): S
+both({ go: 60 }, need)
+declare function each<T, U>(of: T[], make: (one: T) => U): U
+each([one], (of: Go) => ({ own: 61 }))
+declare function turn<S>(of: { state: S; next?: (state: S) => S; all?: () => Iterable<S>; see?: (state: S) => void }): S
+turn({ state: { go: 62 }, next: (state) => ({ go: state.go }) })
+turn({ state: { go: 63 }, next: (state): { go: number } => state })
+turn({ state: { go: 64 }, see: (state = one) => {} })
+turn({ state: { go: 65 }, see(this: void, state: Go) {} })
+turn({ state: { go: 66 }, *all() { yield { go: 6 } } })
+declare function step<S>(of: [S, (state: S) => S]): S
+step([{ go: 67 }, (state) => ({ go: state.go })])
+declare function guard<T>(value: T, is: (value: unknown) => value is T): T
+guard({ go: 68 }, (value): value is { go: number } => sure)
+declare function tie<T>(value: T, by: (this: T) => void): T
+tie({ go: 69 }, on)
+declare function list<T>(of: { rows: T[]; key?: keyof T; empty?: Partial<T> }): T
+list({ rows: [{ go: 70 }], key: 'go' })
+list({ rows: [{ go: 71 }], empty: { go: 1 } })
+declare function spread<T extends unknown[]>(of: [...T], view: (...all: T) => void): T
+spread([{ go: 72 }], need)
+declare function slice<S>(of: { state: S; on: Record<string, (state: S) => S | void> }): S
+slice({ state: { own: 73, count: 1 }, on: { more: (state) => { state.count++ } } })
+declare function inject<T>(key: { of?: T } | string, value: T): T
+inject('own', { own: 74 })
+declare function define<S, A>(of: { state: () => S; on: A & ThisType<S & A> }): S
+define({ state: () => ({ own: 75 }), on: { more() {} } })
+same({ ...one, a: { own: 76 } })
+same({ a: { go: 77 }, ...one })
+declare function hold<T>(of: T | { value: T; held: true }): T
+hold({ ...{ value: { a: { go: 1 } } }, a: { go: 78 } })
+";
+/// The same where the types are in comments.
+const NOTED: &str = "\
+/** @typedef {{ go: number }} Go */
+/** @template S @param {{ state: S, view: (state: S) => void }} of @returns {S} */
+function store(of) { return of.state }
+store({ state: { go: 79 }, view: /** @type {(state: Go) => void} */ ((state) => {}) })
+store({ state: { go: 80 }, view: /** @this {Go} */ function () {} })
+store({ state: { go: 81 }, view: /** @param {Go} state */ (state) => {} })
+store({ state: { own: 82 }, view: ((state) => {}) })
+";
 const VIEW: &str = "\
 declare function View<T extends { go: unknown }>(props: { value: T }): null
 export const view = <View value={{ go: () => 1 }} />
@@ -250,6 +326,8 @@ impl Project {
                 ("keys.ts", KEYS),
                 ("calls.ts", CALLS),
                 ("held.ts", HELD),
+                ("beside.ts", BESIDE),
+                ("noted.js", NOTED),
                 ("view.tsx", VIEW),
                 ("Hidden.vue", HIDDEN),
                 ("Hidden.vue.ts", "export default {}\n"),
@@ -451,6 +529,48 @@ const SPOTS: &[(QueryKind, &str, &str)] = {
         (Definition, "held.ts", "|own: () => 14"),
         (Definition, "held.ts", "|own: () => 15"),
         (Definition, "held.ts", "|own: () => 16"),
+        (Definition, "beside.ts", "|go: 41"),
+        (Definition, "beside.ts", "|go: 42"),
+        (Definition, "beside.ts", "|go: 43"),
+        (Definition, "beside.ts", "|go: 44"),
+        (Definition, "beside.ts", "|go: 45"),
+        (Definition, "beside.ts", "|go: 46"),
+        (Definition, "beside.ts", "|go: 47"),
+        (Definition, "beside.ts", "|go: 48"),
+        (Definition, "beside.ts", "|go: 49"),
+        (Definition, "beside.ts", "|go: 50"),
+        (Definition, "beside.ts", "|go: 51"),
+        (Definition, "beside.ts", "|own: 52"),
+        (Definition, "beside.ts", "|own: 53"),
+        (Definition, "beside.ts", "|own: 54"),
+        (Definition, "beside.ts", "|own: 55 }, ("),
+        (Definition, "beside.ts", "|own: 56"),
+        (Definition, "beside.ts", "|own: 57"),
+        (Definition, "beside.ts", "|own: 58"),
+        (Definition, "beside.ts", "|own: 59"),
+        (Definition, "beside.ts", "|go: 60"),
+        (Definition, "beside.ts", "|own: 61"),
+        (Definition, "beside.ts", "|go: 62"),
+        (Definition, "beside.ts", "|go: 63"),
+        (Definition, "beside.ts", "|go: 64"),
+        (Definition, "beside.ts", "|go: 65"),
+        (Definition, "beside.ts", "|go: 66"),
+        (Definition, "beside.ts", "|go: 67"),
+        (Definition, "beside.ts", "|go: 68"),
+        (Definition, "beside.ts", "|go: 69"),
+        (Definition, "beside.ts", "|go: 70"),
+        (Definition, "beside.ts", "|go: 71"),
+        (Definition, "beside.ts", "|go: 72"),
+        (Definition, "beside.ts", "|own: 73"),
+        (Definition, "beside.ts", "|own: 74"),
+        (Definition, "beside.ts", "|own: 75"),
+        (Definition, "beside.ts", "|own: 76"),
+        (Definition, "beside.ts", "|go: 77"),
+        (Definition, "beside.ts", "|go: 78"),
+        (Definition, "noted.js", "|go: 79"),
+        (Definition, "noted.js", "|go: 80"),
+        (Definition, "noted.js", "|go: 81"),
+        (Definition, "noted.js", "|own: 82"),
         (Definition, "view.tsx", "value={{ |go"),
         // Nothing is there.
         (Definition, "App.vue", "|<p"),
@@ -582,6 +702,48 @@ const EXPECTED: &str = r#"
         Definition |own: () => 14 -> held.ts:19 own in own: () => 14
         Definition |own: () => 15 -> held.ts:20 own in own: () => 15
         Definition |own: () => 16 -> held.ts:21 own in own: () => 16
+        Definition |go: 41 -> beside.ts:10 go (not exact) in go: 41
+        Definition |go: 42 -> beside.ts:11 go (not exact) in go: 42
+        Definition |go: 43 -> beside.ts:12 go (not exact) in go: 43
+        Definition |go: 44 -> beside.ts:13 go (not exact) in go: 44
+        Definition |go: 45 -> beside.ts:14 go (not exact) in go: 45
+        Definition |go: 46 -> beside.ts:15 go (not exact) in go: 46
+        Definition |go: 47 -> beside.ts:16 go (not exact) in go: 47
+        Definition |go: 48 -> beside.ts:17 go (not exact) in go: 48
+        Definition |go: 49 -> beside.ts:18 go (not exact) in go: 49
+        Definition |go: 50 -> beside.ts:20 go (not exact) in go: 50
+        Definition |go: 51 -> beside.ts:22 go (not exact) in go: 51
+        Definition |own: 52 -> beside.ts:23 own in own: 52
+        Definition |own: 53 -> beside.ts:24 own in own: 53
+        Definition |own: 54 -> beside.ts:25 own in own: 54
+        Definition |own: 55 }, ( -> beside.ts:26 own in own: 55
+        Definition |own: 56 -> beside.ts:27 own in own: 56
+        Definition |own: 57 -> beside.ts:28 own in own: 57
+        Definition |own: 58 -> beside.ts:29 own in own: 58
+        Definition |own: 59 -> beside.ts:31 own in own: 59
+        Definition |go: 60 -> beside.ts:33 go (not exact) in go: 60
+        Definition |own: 61 -> beside.ts:35 own in own: 61
+        Definition |go: 62 -> beside.ts:37 go (not exact) in go: 62
+        Definition |go: 63 -> beside.ts:38 go (not exact) in go: 63
+        Definition |go: 64 -> beside.ts:39 go (not exact) in go: 64
+        Definition |go: 65 -> beside.ts:40 go (not exact) in go: 65
+        Definition |go: 66 -> beside.ts:41 go (not exact) in go: 66
+        Definition |go: 67 -> beside.ts:43 go (not exact) in go: 67
+        Definition |go: 68 -> beside.ts:45 go (not exact) in go: 68
+        Definition |go: 69 -> beside.ts:47 go (not exact) in go: 69
+        Definition |go: 70 -> beside.ts:49 go (not exact) in go: 70
+        Definition |go: 71 -> beside.ts:50 go (not exact) in go: 71
+        Definition |go: 72 -> beside.ts:52 go (not exact) in go: 72
+        Definition |own: 73 -> beside.ts:54 own in own: 73
+        Definition |own: 74 -> beside.ts:56 own in own: 74
+        Definition |own: 75 -> beside.ts:58 own in own: 75
+        Definition |own: 76 -> beside.ts:59 own in own: 76
+        Definition |go: 77 -> beside.ts:60 go (not exact) in go: 77
+        Definition |go: 78 -> beside.ts:62 go (not exact) in go: 78
+        Definition |go: 79 -> noted.js:4 go (not exact) in go: 79
+        Definition |go: 80 -> noted.js:5 go (not exact) in go: 80
+        Definition |go: 81 -> noted.js:6 go (not exact) in go: 81
+        Definition |own: 82 -> noted.js:7 own in own: 82
         Definition value={{ |go -> view.tsx:2 go (not exact) in go: () => 1
         Definition |<p -> 
         Type |<p -> no type

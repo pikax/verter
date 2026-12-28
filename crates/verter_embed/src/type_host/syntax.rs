@@ -29,6 +29,8 @@ mod kind {
     /// `private`, `protected`, `public`, `readonly` and `override`.
     pub(super) const PROPERTY_MODIFIERS: &[u32] = &[122, 123, 124, 148, 164];
     pub(super) const ASTERISK: u32 = 41;
+    /// `,` and `&&`, which leave no object of what is on their left.
+    pub(super) const RIGHT_ONLY: &[u32] = &[27, 55];
     pub(super) const COMPUTED_NAME: u32 = 169;
     pub(super) const PARAMETER: u32 = 171;
     pub(super) const PROPERTY: u32 = 174;
@@ -126,6 +128,8 @@ pub(super) enum Step<'a> {
     Result,
     /// What a generator yields or returns.
     Iterated,
+    /// What a function takes at an index.
+    Parameter(usize),
 }
 
 /// Where an object literal has its value taken from it.
@@ -316,6 +320,149 @@ impl Tree {
         })
     }
 
+    /// The parts of `node`, an argument or a part of one, that are values of
+    /// their own, and the way to each from the value of `node`, if it is another
+    /// one. None if `node` counts as a whole. `on_way` is whether `node` is
+    /// looked at for a literal in it, and an operator is only taken apart then.
+    pub(super) fn values_in(
+        &self,
+        node: NodeId,
+        on_way: bool,
+    ) -> Option<Vec<(NodeId, Option<Step<'_>>)>> {
+        let made = self.table.kind(node);
+        let expression = |node| self.table.children(node).next();
+        let key = |element| self.name_of(element).and_then(|name| self.key_text(name));
+        let same = |node: Option<NodeId>| node.map(|node| (node, None));
+        let found = match made {
+            kind::OBJECT_LITERAL => {
+                let elements = self.parts_of(node);
+                let value = |element| match self.table.kind(element) {
+                    kind::SPREAD_PROPERTY => same(expression(element)),
+                    kind::PROPERTY_ASSIGNMENT => {
+                        let value = self.table.part(element, 4)?;
+                        Some((value, Some(Step::Property(key(element)))))
+                    }
+                    _ => Some((element, Some(Step::Property(key(element))))),
+                };
+                elements.filter_map(value).collect()
+            }
+            kind::ARRAY_LITERAL => {
+                let elements = self.parts_of(node);
+                let value = |element| match self.table.kind(element) {
+                    kind::SPREAD => same(expression(element)),
+                    _ => Some((element, Some(Step::Element))),
+                };
+                elements.filter_map(value).collect()
+            }
+            kind::ARROW_FUNCTION => self.values_of_function(node, [1, 3, 5])?,
+            kind::FUNCTION_EXPRESSION => self.values_of_function(node, [3, 5, 6])?,
+            kind::METHOD => self.values_of_function(node, [4, 6, 7])?,
+            kind::GET_ACCESSOR => {
+                let returned = self.values_of_function(node, [2, 4, 5])?;
+                let value = |(value, _)| (value, None);
+                returned.into_iter().map(value).collect()
+            }
+            _ if !on_way || !kind::TRANSPARENT.contains(&made) => return None,
+            kind::CONDITIONAL | kind::BINARY => {
+                let mut parts = self.table.children(node);
+                let sides: &[u32] = if made == kind::CONDITIONAL {
+                    &[2, 4]
+                } else if parts.any(|part| kind::RIGHT_ONLY.contains(&self.table.kind(part))) {
+                    &[4]
+                } else {
+                    &[1, 4]
+                };
+                let side = |side: &u32| same(self.table.part(node, *side));
+                sides.iter().filter_map(side).collect()
+            }
+            _ => {
+                let mut parts = self.table.children(node);
+                let value = parts.find(|part| any(&[kind::EXPRESSIONS], self.table.kind(*part)));
+                same(value).into_iter().collect()
+            }
+        };
+        Some(found)
+    }
+
+    /// What the function `node` takes, where that is written there, and what it
+    /// returns. None if that is not all there is to its type. `parts` are where
+    /// its own type parameters, the type of its result and its body stand.
+    fn values_of_function(
+        &self,
+        node: NodeId,
+        parts: [u32; 3],
+    ) -> Option<Vec<(NodeId, Option<Step<'_>>)>> {
+        let [types, result, body] = parts.map(|part| self.table.part(node, part));
+        let parts = self.parts_of(node);
+        let of_kind = |made| move |part: &NodeId| self.table.kind(*part) == made;
+        let parameters: Vec<NodeId> = parts.filter(of_kind(kind::PARAMETER)).collect();
+        let this = |part: &NodeId| {
+            let name = self.name_of(*part).and_then(|name| self.text(name));
+            name == Some("this")
+        };
+        if types.or(result).is_some()
+            || self
+                .table
+                .children(node)
+                .any(|part| of_kind(kind::ASTERISK)(&part))
+            || parameters.iter().any(this)
+        {
+            return None;
+        }
+        // One without a type or a default is what the function is expected to take.
+        let written = |part: NodeId| self.table.part(part, 4).or(self.table.part(part, 5));
+        let taken = parameters.into_iter().enumerate();
+        let taken = taken
+            .filter(|(_, part)| written(*part).is_some())
+            .map(|(index, part)| (part, Some(Step::Parameter(index))));
+        let returned = self.returned_by(body).into_iter();
+        Some(
+            taken
+                .chain(returned.map(|value| (value, Some(Step::Result))))
+                .collect(),
+        )
+    }
+
+    /// What is in the parentheses `node`, if it is some.
+    pub(super) fn in_parentheses(&self, node: NodeId) -> Option<NodeId> {
+        let found = self.table.kind(node) == kind::PARENTHESES;
+        found.then(|| self.table.children(node).next()).flatten()
+    }
+
+    /// Whether `node` is an object literal.
+    pub(super) fn is_object(&self, node: NodeId) -> bool {
+        self.table.kind(node) == kind::OBJECT_LITERAL
+    }
+
+    /// Whether `node` is `around` or stands in it.
+    pub(super) fn is_in(&self, node: NodeId, around: NodeId) -> bool {
+        let mut node = Some(node);
+        while node.is_some_and(|node| node != around) {
+            node = node.and_then(|node| self.table.parent(node));
+        }
+        node.is_some()
+    }
+
+    /// What a function with this `body` returns, as it is written there.
+    fn returned_by(&self, body: Option<NodeId>) -> Vec<NodeId> {
+        let Some(body) = body else {
+            return Vec::new();
+        };
+        if self.table.kind(body) != kind::BLOCK {
+            return vec![body];
+        }
+        let mut found = Vec::new();
+        let mut open = vec![body];
+        while let Some(node) = open.pop() {
+            match self.table.kind(node) {
+                kind::RETURN => found.extend(self.table.children(node).next()),
+                made if any(kind::FUNCTIONS, made) => {}
+                _ => open.extend(self.parts_of(node)),
+            }
+        }
+        found
+    }
+
     /// The innermost function that `node` is or stands in.
     fn function_at(&self, mut node: NodeId) -> Option<NodeId> {
         while !any(kind::FUNCTIONS, self.table.kind(node)) {
@@ -487,13 +634,10 @@ impl Tree {
 
     /// Whether `declared` is what an object literal in `node` has a key for.
     pub(super) fn has_element(&self, node: NodeId, declared: &Handle<'_>) -> bool {
-        let mut part = self.table.node(declared.index);
-        while part.is_some_and(|part| part != node) {
-            part = part.and_then(|part| self.table.parent(part));
-        }
+        let part = self.table.node(declared.index);
         declared.file == self.file
             && kind::OBJECT_ELEMENTS.contains(&declared.kind)
-            && part.is_some()
+            && part.is_some_and(|part| self.is_in(part, node))
     }
 
     /// The key of an object literal that names the declaration at `index`, and

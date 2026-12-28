@@ -604,7 +604,11 @@ function passedTo(checker, literal) {
   const look = () => {
     open ||= types.some((type) => isOpen(checker, type));
     for (const type of types.flatMap(membersOf)) {
-      if (type.flags & ts.TypeFlags.TypeParameter) parameters.add(type);
+      // Those of `[...T]` are not to be seen in what it has as elements.
+      const list = checker.isArrayLikeType(type) && type.objectFlags & ts.ObjectFlags.Reference;
+      for (const part of list ? checker.getTypeArguments(type) : [type]) {
+        if (part.flags & ts.TypeFlags.TypeParameter) parameters.add(part);
+      }
     }
   };
   look();
@@ -614,27 +618,204 @@ function passedTo(checker, literal) {
     types = [...new Set(values.flatMap((type) => partOf(checker, type, step)))];
     look();
   }
-  open ||= parameters.size > 0 && isGivenElsewhere(checker, passed, used, parameters);
+  open ||= parameters.size > 0 && isGivenElsewhere(checker, literal, passed, generic, parameters);
   return { call: passed.call, types, open };
 }
 
 /**
- * Whether more than the argument itself says what `parameters` stand for in the
- * call `passed`: another argument, or what the result is for.
+ * Whether more than `literal` says what `parameters` of `signature` stand for
+ * in the call `passed`: another argument, another part of the same one, what the
+ * call is of a member of, or what the result is for.
  */
-function isGivenElsewhere(checker, passed, used, parameters) {
+function isGivenElsewhere(checker, literal, passed, signature, parameters) {
   const wanted = checker.getContextualType(passed.call);
   if (wanted && !(wanted.flags & ts.TypeFlags.AnyOrUnknown)) return true;
+  const { thisParameter } = signature;
+  const says = (type) => mentions(checker, type, parameters);
+  if (thisParameter && says(checker.getTypeOfSymbol(thisParameter))) return true;
   return passed.call.arguments.some((argument, index) => {
-    if (index === passed.index) return false;
-    const declared = checker.getParameterType(used.target, index);
-    // A type parameter of its own says nothing of another one.
-    if (declared.flags & ts.TypeFlags.TypeParameter && !parameters.has(declared)) return false;
+    const declared = checker.getParameterType(signature, index);
+    if (index !== passed.index) {
+      return says(declared) && (isOpen(checker, declared) || !isPrimitive(checker, argument));
+    }
+    const way = new Set();
+    for (let node = literal; node !== passed.call; node = node.parent) way.add(node);
+    return isGivenBeside(checker, argument, [declared], { literal, way, says, parameters });
+  });
+}
+
+/**
+ * Whether something beside `at.literal`, which `at.way` leads to, can say what
+ * `at.parameters` stand for, as `need` does in
+ * `store({ state: { ready }, view: need })`. `node` is an argument or a part of
+ * one, and the generic function declares `types` for it. What is declared with
+ * one of the parameters counts, unless its value cannot say anything of them.
+ * `united` is a part that makes one value with a part on the way.
+ */
+function isGivenBeside(checker, node, types, at, united = false) {
+  if (node === at.literal) return false;
+  if (types.length > MENTIONED) return true;
+  if (ts.isParenthesizedExpression(node) && !ts.isJSDocTypeAssertion(node)) {
+    return isGivenBeside(checker, node.expression, types, at, united);
+  }
+  const onWay = at.way.has(node) || (united && ts.isObjectLiteralExpression(node));
+  if (!onWay) {
+    if (types.some((type) => isOpen(checker, type))) return true;
+    if (isPrimitive(checker, node) || !types.some(at.says)) return false;
+  }
+  const values = [...new Set(types.flatMap((type) => choices(checker, type)))];
+  const same = (part) => isGivenBeside(checker, part, types, at, onWay);
+  // What is in a value of a type parameter is only inferred, but another value
+  // of it has to be the same.
+  const rest = types.flatMap(membersOf).filter((type) => !at.parameters.has(type));
+  const inferred = rest.length < types.flatMap(membersOf).length;
+  const inside = (part, step) => {
+    const parts = new Set(values.flatMap((type) => partOf(checker, type, step)));
+    if (parts.size) {
+      const apart =
+        "name" in step || (step.element && values.some((type) => isTuple(checker, type)));
+      return isGivenBeside(checker, part, [...parts], at, onWay && !apart);
+    }
+    return !onWay || !(at.way.has(part) || inferred || isPrimitive(checker, part));
+  };
+  if (ts.isObjectLiteralExpression(node)) {
+    const own = node.properties.findIndex(
+      (element) => at.way.has(element) && !ts.isSpreadAssignment(element),
+    );
+    return node.properties.some((element, index) => {
+      if (ts.isSpreadAssignment(element)) {
+        // The property on the way takes the place of one from there.
+        if (inferred && index < own && !hasPartFor(checker, element.expression, rest)) return false;
+        return same(element.expression);
+      }
+      const value = ts.isPropertyAssignment(element) ? element.initializer : element;
+      return inside(value, { name: keyText(element.name) });
+    });
+  }
+  if (ts.isArrayLiteralExpression(node)) {
+    return node.elements.some((element) =>
+      ts.isSpreadElement(element) ? same(element.expression) : inside(element, { element: true }),
+    );
+  }
+  if (isPlainFunction(node)) {
+    if (ts.isGetAccessor(node)) return returnedBy(node).some(same);
     return (
-      declared !== checker.getParameterType(used, index) &&
-      !(checker.getTypeAtLocation(argument).flags & ts.TypeFlags.Primitive)
+      node.parameters.some(
+        (parameter, index) =>
+          (parameter.initializer || ts.getEffectiveTypeAnnotationNode(parameter)) &&
+          inside(parameter, { parameter: index }),
+      ) || returnedBy(node).some((value) => inside(value, { result: true }))
+    );
+  }
+  if (onWay && ts.isConditionalExpression(node)) return same(node.whenTrue) || same(node.whenFalse);
+  if (onWay && ts.isBinaryExpression(node)) {
+    const { AmpersandAmpersandToken, CommaToken } = ts.SyntaxKind;
+    // What these two leave of the left side is no object.
+    const right = [AmpersandAmpersandToken, CommaToken].includes(node.operatorToken.kind);
+    return (!right && same(node.left)) || same(node.right);
+  }
+  if (onWay && !ts.isFunctionLike(node)) return same(node.expression);
+  return types.some(at.says);
+}
+
+/** Whether the value of `node` can have a part that one of `types` declares. */
+function hasPartFor(checker, node, types) {
+  const { Object, Primitive } = ts.TypeFlags;
+  if (!types.length) return false;
+  return membersOf(checker.getTypeAtLocation(node)).some((given) => {
+    if (given.flags & Primitive) return false;
+    const properties = checker.getPropertiesOfType(given);
+    if (!(given.flags & Object) || properties.length > MENTIONED) return true;
+    return properties.some(({ name }) =>
+      types.some((type) => [partOf(checker, type, { name })].flat().length),
     );
   });
+}
+
+/**
+ * Whether `node` is a function whose parameters and returned values say all
+ * there is to its type.
+ */
+function isPlainFunction(node) {
+  return (
+    (ts.isArrowFunction(node) ||
+      ts.isFunctionExpression(node) ||
+      ts.isMethodDeclaration(node) ||
+      ts.isGetAccessor(node)) &&
+    !node.asteriskToken &&
+    !ts.getEffectiveTypeParameterDeclarations(node).length &&
+    !ts.getEffectiveReturnTypeNode(node) &&
+    !ts.getJSDocThisTag(node) &&
+    !node.parameters.some((parameter) => parameter.name.getText() === "this")
+  );
+}
+
+/**
+ * Whether `type` has one of `parameters` in it or in what its own type
+ * parameters extend. It counts as if it had one if it is too large to tell.
+ * `ThisType` is left out: nothing is inferred from what is passed for it.
+ */
+function mentions(checker, type, parameters) {
+  const { Instantiable, Object, TypeParameter } = ts.TypeFlags;
+  const { Anonymous, Mapped, Reference } = ts.ObjectFlags;
+  const seen = new Set([type]);
+  for (const type of seen) {
+    if (parameters.has(type) || seen.size > MENTIONED) return true;
+    const parts = [];
+    if (type.isUnionOrIntersection()) parts.push(...type.types);
+    else if (type.flags & TypeParameter) {
+      // This finds out what `constraint` is.
+      checker.getBaseConstraintOfType(type);
+      if (type.constraint?.flags) parts.push(type.constraint);
+    } else if (type.flags & Instantiable) return true;
+    else if (!(type.flags & Object)) continue;
+    else if (type.objectFlags & Reference) {
+      const marker = type.symbol?.escapedName === "ThisType";
+      if (marker && !checker.getPropertiesOfType(type).length) continue;
+      parts.push(...checker.getTypeArguments(type));
+    } else if (type.objectFlags & (Anonymous | Mapped)) {
+      if (isOpen(checker, type)) return true;
+      for (const kind of [ts.SignatureKind.Call, ts.SignatureKind.Construct]) {
+        for (const call of checker.getSignaturesOfType(type, kind)) {
+          const { thisParameter } = call;
+          if (thisParameter) parts.push(checker.getTypeOfSymbol(thisParameter));
+          parts.push(call.getReturnType());
+          const said = checker.getTypePredicateOfSignature(call);
+          if (said?.type) parts.push(said.type);
+          parts.push(...call.parameters.map((_, index) => checker.getParameterType(call, index)));
+        }
+      }
+      parts.push(...checker.getIndexInfosOfType(type).map((index) => index.type));
+      parts.push(...checker.getPropertiesOfType(type).map((of) => checker.getTypeOfSymbol(of)));
+    }
+    for (const part of parts) seen.add(part);
+  }
+  return false;
+}
+
+/** How many types are looked at to find a type parameter in one. */
+const MENTIONED = 100;
+
+/** Whether each element of a value of `type` has a type of its own. */
+function isTuple(checker, type) {
+  return checker.isArrayLikeType(type) && !checker.isArrayType(type);
+}
+
+/** What the function `node` returns, as it is written there. */
+function returnedBy(node) {
+  if (!node.body || !ts.isBlock(node.body)) return node.body ? [node.body] : [];
+  const found = [];
+  const visit = (part) => {
+    if (ts.isReturnStatement(part)) found.push(...(part.expression ? [part.expression] : []));
+    else if (!ts.isFunctionLike(part)) ts.forEachChild(part, visit);
+  };
+  visit(node.body);
+  return found;
+}
+
+/** Whether `node` has a value that is no object. */
+function isPrimitive(checker, node) {
+  return (checker.getTypeAtLocation(node).flags & ts.TypeFlags.Primitive) !== 0;
 }
 
 /**
@@ -712,6 +893,11 @@ function elementOrTagOf(node) {
 function partOf(checker, type, step) {
   if (step.iterated) return [];
   if (step.element) return checker.getIndexTypeOfType(type, ts.IndexKind.Number) ?? [];
+  if (step.parameter !== undefined) {
+    return checker
+      .getSignaturesOfType(type, ts.SignatureKind.Call)
+      .map((call) => checker.getParameterType(call, step.parameter));
+  }
   if (step.result) {
     return checker
       .getSignaturesOfType(type, ts.SignatureKind.Call)
@@ -736,7 +922,8 @@ function awaited(checker, type) {
 /** Whether `step` can lead to more from a value of `type` than is known. */
 function hides(checker, type, step) {
   if (step.iterated) return true;
-  if (step.result || [partOf(checker, type, step)].flat().length) return false;
+  if (step.result || step.parameter !== undefined) return false;
+  if ([partOf(checker, type, step)].flat().length) return false;
   if (!isMadeByLiteral(checker, type)) return false;
   return (
     checker.getIndexInfosOfType(type).length > 0 ||

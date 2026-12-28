@@ -53,6 +53,12 @@ const ANY_OR_UNKNOWN: u64 = 0b11;
 const CONDITIONAL: u64 = 1 << 26;
 /// `ObjectFlags.Mapped`
 const MAPPED: u64 = 1 << 5;
+/// The `ObjectFlags` bit of a type with type arguments.
+const REFERENCE: u64 = 1 << 2;
+/// The `ObjectFlags` bit of a type written out where it is used.
+const ANONYMOUS: u64 = 1 << 4;
+/// How many types are looked at to find a type parameter in one.
+const MENTIONED: usize = 100;
 /// The `SignatureKind`s.
 const CALL: u32 = 0;
 const CONSTRUCT: u32 = 1;
@@ -517,6 +523,8 @@ impl Found {
 struct Symbol {
     reference: Value,
     #[serde(default)]
+    name: String,
+    #[serde(default)]
     flags: u64,
     declarations: Option<Vec<String>>,
 }
@@ -562,6 +570,23 @@ struct Signature {
     /// The generic one this is an instance of.
     target: Option<Value>,
     type_parameters: Option<Vec<Value>>,
+    this_parameter: Option<Value>,
+}
+
+/// What a signature says of one of its parameters, as in `it is Ready`.
+#[derive(Deserialize)]
+struct Predicate {
+    #[serde(rename = "type")]
+    of: Option<Type>,
+}
+
+/// Adds those of `parts` to `types` that are not there.
+fn add(types: &mut Vec<Type>, parts: Vec<Type>) {
+    for part in parts {
+        if types.iter().all(|known| known.id != part.id) {
+            types.push(part);
+        }
+    }
 }
 
 /// The questions queries consist of, about one program.
@@ -881,11 +906,7 @@ impl Questions {
                 for choice in self.choices(found).await? {
                     let some = self.part(&choice, step).await?;
                     open |= some.is_empty() && self.hides(&choice, step).await?;
-                    for part in some {
-                        if parts.iter().all(|known| known.id != part.id) {
-                            parts.push(part);
-                        }
-                    }
+                    add(&mut parts, some);
                 }
             }
             types = parts;
@@ -893,7 +914,7 @@ impl Questions {
         }
         if !open && !parameters.is_empty() {
             open = self
-                .is_given_elsewhere(tree, &argument, [&generic, &used], &parameters)
+                .is_given_elsewhere(tree, literal, &argument, &generic, &parameters)
                 .await?;
         }
         Ok(Some(Passed {
@@ -909,13 +930,15 @@ impl Questions {
         self.ask("getParameterType", asked).await
     }
 
-    /// Whether more than `argument` itself says what `parameters` stand for in
-    /// its call: another argument, or what the result is for.
+    /// Whether more than `literal` says what `parameters` of `signature` stand
+    /// for in the call that `argument` is of: another argument, another part of
+    /// the same one, what the call is of a member of, or what the result is for.
     async fn is_given_elsewhere(
         &self,
         tree: &Tree,
+        literal: NodeId,
         argument: &Argument<'_>,
-        [generic, used]: [&Signature; 2],
+        signature: &Signature,
         parameters: &[Value],
     ) -> Result<bool, Failure> {
         let asked = json!({ "location": tree.handle(argument.call) });
@@ -923,26 +946,265 @@ impl Questions {
         if wanted.is_some_and(|wanted| wanted.flags & ANY_OR_UNKNOWN == 0) {
             return Ok(true);
         }
+        if let Some(this) = self.this_of(signature).await? {
+            if self.mentions(&[this], parameters).await? {
+                return Ok(true);
+            }
+        }
         for (index, other) in argument.all.iter().enumerate() {
-            let declared = self.parameter(generic, index).await?;
-            let Some(declared) = declared.filter(|_| Some(index) != argument.index) else {
+            let Some(declared) = self.parameter(signature, index).await? else {
                 continue;
             };
-            // A type parameter of its own says nothing of another one.
-            if declared.flags & TYPE_PARAMETER != 0 && !parameters.contains(&declared.id) {
-                continue;
-            }
-            let given = self.parameter(used, index).await?;
-            if given.is_some_and(|given| given.id == declared.id) {
-                continue;
-            }
-            let asked = json!({ "location": tree.handle(*other) });
-            let passed: Option<Type> = self.ask("getTypeAtLocation", asked).await?;
-            if passed.is_none_or(|passed| passed.flags & PRIMITIVE == 0) {
+            let given = if Some(index) == argument.index {
+                self.is_given_beside(tree, *other, literal, declared, parameters)
+                    .await?
+            } else {
+                let declared = [declared];
+                self.mentions(&declared, parameters).await?
+                    && (self.is_open(&declared, &mut Vec::new()).await?
+                        || !self.is_primitive(tree, *other).await?)
+            };
+            if given {
                 return Ok(true);
             }
         }
         Ok(false)
+    }
+
+    /// Whether something beside `literal` in `argument` can say what `parameters`
+    /// stand for, as `need` does in `store({ state: { ready }, view: need })`. The
+    /// generic function declares `declared` for it. What is declared with one of
+    /// the parameters counts, unless its value cannot say anything of them.
+    async fn is_given_beside(
+        &self,
+        tree: &Tree,
+        argument: NodeId,
+        literal: NodeId,
+        declared: Type,
+        parameters: &[Value],
+    ) -> Result<bool, Failure> {
+        // The last is whether it makes one value with a part on the way.
+        let mut open = vec![(argument, vec![declared], false)];
+        while let Some((node, types, united)) = open.pop() {
+            if node == literal {
+                continue;
+            }
+            if types.len() > MENTIONED {
+                return Ok(true);
+            }
+            if let Some(inner) = tree.in_parentheses(node) {
+                open.push((inner, types, united));
+                continue;
+            }
+            let on_way = tree.is_in(literal, node) || (united && tree.is_object(node));
+            if !on_way {
+                if self.is_open(&types, &mut Vec::new()).await? {
+                    return Ok(true);
+                }
+                if self.is_primitive(tree, node).await?
+                    || !self.mentions(&types, parameters).await?
+                {
+                    continue;
+                }
+            }
+            let Some(parts) = tree.values_in(node, on_way) else {
+                if self.mentions(&types, parameters).await? {
+                    return Ok(true);
+                }
+                continue;
+            };
+            let mut values = Vec::new();
+            // What is in a value of a type parameter is only inferred, but another
+            // value of it has to be the same.
+            let mut inferred = false;
+            let mut rest = Vec::new();
+            for of in &types {
+                add(&mut values, self.choices(of).await?);
+                for member in self.members(of).await? {
+                    if parameters.contains(&member.id) {
+                        inferred = true;
+                    } else {
+                        rest.push(member);
+                    }
+                }
+            }
+            let on = |(part, step): &(NodeId, Option<Step<'_>>)| {
+                step.is_some() && tree.is_in(literal, *part)
+            };
+            let own = parts.iter().position(on).filter(|_| tree.is_object(node));
+            for (index, (part, step)) in parts.into_iter().enumerate() {
+                let Some(step) = step else {
+                    // The property on the way takes the place of one from there.
+                    if inferred
+                        && own.is_some_and(|own| index < own)
+                        && !self.has_part_for(tree, part, &rest).await?
+                    {
+                        continue;
+                    }
+                    open.push((part, types.clone(), on_way));
+                    continue;
+                };
+                let mut found = Vec::new();
+                let mut apart = matches!(step, Step::Property(_));
+                for of in &values {
+                    add(&mut found, self.part(of, &step).await?);
+                    apart |= matches!(step, Step::Element) && self.is_tuple(of).await?;
+                }
+                if !found.is_empty() {
+                    open.push((part, found, on_way && !apart));
+                    continue;
+                }
+                let silent = on_way
+                    && (inferred
+                        || tree.is_in(literal, part)
+                        || self.is_primitive(tree, part).await?);
+                if !silent {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether the value of `node` can have a part that one of `types` declares.
+    async fn has_part_for(
+        &self,
+        tree: &Tree,
+        node: NodeId,
+        types: &[Type],
+    ) -> Result<bool, Failure> {
+        if types.is_empty() {
+            return Ok(false);
+        }
+        let asked = json!({ "location": tree.handle(node) });
+        let given: Option<Type> = self.ask("getTypeAtLocation", asked).await?;
+        let Some(given) = given else {
+            return Ok(true);
+        };
+        for given in self.members(&given).await? {
+            if given.flags & PRIMITIVE != 0 {
+                continue;
+            }
+            let properties = self.properties_of(&given).await?;
+            if given.flags & OBJECT == 0 || properties.len() > MENTIONED {
+                return Ok(true);
+            }
+            for property in properties {
+                let step = Step::Property(Some(&property.name));
+                for of in types {
+                    if !self.part(of, &step).await?.is_empty() {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// The properties of a value of the type `of`.
+    async fn properties_of(&self, of: &Type) -> Result<Vec<Symbol>, Failure> {
+        let asked = json!({ "type": of.id });
+        let found: Option<Vec<Symbol>> = self.ask("getPropertiesOfType", asked).await?;
+        Ok(found.unwrap_or_default())
+    }
+
+    /// Whether each element of a value of the type `of` has a type of its own.
+    async fn is_tuple(&self, of: &Type) -> Result<bool, Failure> {
+        let asked = json!({ "type": of.id });
+        Ok(self.ask("isArrayLikeType", asked.clone()).await?
+            && !self.ask::<bool>("isArrayType", asked).await?)
+    }
+
+    /// Whether one of `types` has one of `parameters` in it or in what its own
+    /// type parameters extend. It counts as if it had one if it is too large to
+    /// tell. `ThisType` is left out: nothing is inferred from what is passed for it.
+    async fn mentions(&self, types: &[Type], parameters: &[Value]) -> Result<bool, Failure> {
+        let mut seen = types.to_vec();
+        let mut at = 0;
+        while let Some(of) = seen.get(at).cloned() {
+            at += 1;
+            if parameters.contains(&of.id) || seen.len() > MENTIONED {
+                return Ok(true);
+            }
+            let asked = json!({ "type": of.id });
+            let mut parts = Vec::new();
+            if of.flags & UNION_OR_INTERSECTION != 0 {
+                parts = self.members(&of).await?;
+            } else if of.flags & TYPE_PARAMETER != 0 {
+                let asked = json!({ "objectId": of.id });
+                parts.extend(
+                    self.ask::<Option<Type>>("getConstraintOfTypeParameter", asked)
+                        .await?,
+                );
+            } else if self.is_computed(&of).await? {
+                return Ok(true);
+            } else if of.object_flags & REFERENCE != 0 {
+                let asked = json!({ "objectId": of.id });
+                let named: Option<Symbol> = self.ask("getSymbolOfType", asked).await?;
+                let marker = named.is_some_and(|named| named.name == "ThisType");
+                if !marker || !self.properties_of(&of).await?.is_empty() {
+                    parts = self.arguments(&of).await?;
+                }
+            } else if of.object_flags & (ANONYMOUS | MAPPED) != 0 {
+                let properties = self.properties_of(&of).await?;
+                if properties.len() > MENTIONED {
+                    return Ok(true);
+                }
+                for property in properties {
+                    let asked = json!({ "symbol": property.reference });
+                    parts.push(self.ask("getTypeOfSymbol", asked).await?);
+                }
+                for kind in [CALL, CONSTRUCT] {
+                    for call in self.signatures(&of, kind).await? {
+                        parts.extend(self.types_in(&call).await?);
+                    }
+                }
+                let indexes: Option<Vec<IndexInfo>> =
+                    self.ask("getIndexInfosOfType", asked).await?;
+                parts.extend(indexes.into_iter().flatten().map(|index| index.value_type));
+            }
+            add(&mut seen, parts);
+        }
+        Ok(false)
+    }
+
+    /// What the signature `of` takes, returns and says of what it takes.
+    async fn types_in(&self, of: &Signature) -> Result<Vec<Type>, Failure> {
+        let asked = json!({ "objectId": of.id });
+        let mut found = vec![self.ask("getReturnTypeOfSignature", asked).await?];
+        found.extend(self.this_of(of).await?);
+        let asked = json!({ "signature": of.id });
+        let said: Option<Predicate> = self.ask("getTypePredicateOfSignature", asked).await?;
+        found.extend(said.and_then(|said| said.of));
+        for index in 0..of.parameters.as_ref().map_or(0, Vec::len) {
+            found.extend(self.parameter(of, index).await?);
+        }
+        Ok(found)
+    }
+
+    /// The type of what the signature `of` is called on, if it declares one.
+    async fn this_of(&self, of: &Signature) -> Result<Option<Type>, Failure> {
+        if of.this_parameter.is_none() {
+            return Ok(None);
+        }
+        let asked = json!({ "objectId": of.id });
+        let this: Symbol = self.ask("getThisParameterOfSignature", asked).await?;
+        let asked = json!({ "symbol": this.reference });
+        self.ask("getTypeOfSymbol", asked).await
+    }
+
+    /// The type arguments of the reference `of`.
+    async fn arguments(&self, of: &Type) -> Result<Vec<Type>, Failure> {
+        let asked = json!({ "type": of.id });
+        let found: Option<Vec<Type>> = self.ask("getTypeArguments", asked).await?;
+        Ok(found.unwrap_or_default())
+    }
+
+    /// Whether `node` has a value that is no object.
+    async fn is_primitive(&self, tree: &Tree, node: NodeId) -> Result<bool, Failure> {
+        let asked = json!({ "location": tree.handle(node) });
+        let found: Option<Type> = self.ask("getTypeAtLocation", asked).await?;
+        Ok(found.is_some_and(|found| found.flags & PRIMITIVE != 0))
     }
 
     /// The types of what `step` leads to from a value of the type `of`.
@@ -970,6 +1232,13 @@ impl Questions {
                     }
                 }
                 return Ok(results);
+            }
+            Step::Parameter(index) => {
+                let mut taken = Vec::new();
+                for call in self.signatures(of, CALL).await? {
+                    taken.extend(self.parameter(&call, *index).await?);
+                }
+                return Ok(taken);
             }
             Step::Iterated => return Ok(Vec::new()),
         };
@@ -1005,7 +1274,7 @@ impl Questions {
     async fn hides(&self, of: &Type, step: &Step<'_>) -> Result<bool, Failure> {
         let named = match step {
             Step::Iterated => return Ok(true),
-            Step::Result => return Ok(false),
+            Step::Result | Step::Parameter(_) => return Ok(false),
             Step::Property(name) => name.is_some(),
             Step::Element => false,
         };
@@ -1031,6 +1300,16 @@ impl Questions {
             for part in self.members(found).await? {
                 if part.flags & TYPE_PARAMETER == 0 {
                     computed |= self.is_computed(&part).await?;
+                    // Those of `[...T]` are not to be seen in what it has as
+                    // elements.
+                    let asked = json!({ "type": part.id });
+                    if part.object_flags & REFERENCE != 0
+                        && self.ask("isArrayLikeType", asked).await?
+                    {
+                        let own = self.arguments(&part).await?;
+                        let own = own.iter().filter(|part| part.flags & TYPE_PARAMETER != 0);
+                        parameters.extend(own.map(|part| part.id.clone()));
+                    }
                     continue;
                 }
                 let asked = json!({ "objectId": part.id });

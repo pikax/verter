@@ -135,8 +135,10 @@ that name and nothing else. It is `false` where
   `export { title as default }` or `module.exports`;
 - the name is a key that the type expected of an object asks for, such as `value`
   in the descriptor of a property or `ready` in an object that has to have one,
-  or that this type may ask for, as the defaults of props do. The same goes for
-  an object that is passed on through a function called on the spot, a member, a
+  or that this type may ask for, as the defaults of props do. What stands beside
+  the object in a call can ask too, as in
+  `store({ state: { ready }, view: need })`. The same goes for an object that
+  is passed on through a function called on the spot, a member, a
   spread or a class, as in `need((() => ({ ready }))())` or
   `[{ ready }].forEach(need)`, if anything is asked there;
 - the range is part of a name, such as `size` of `max-size`;
