@@ -215,20 +215,14 @@ impl Engine for Native {
             .filter_map(|handle| {
                 let declared = Handle::parse(handle)?;
                 let tree = program.trees.get(declared.file)?.as_ref()?;
-                Some((handle, tree, tree.shared_at(declared.index)?))
+                let name = tree.own_name_at(declared.index)?;
+                Some((handle, tree, name, tree.shared_at(declared.index)))
             })
             .collect();
         let work: Vec<Work<'_, Result<bool, Failure>>> = keys
             .iter()
-            .map(|(_, tree, shared)| -> Work<'_, _> {
-                match shared {
-                    Shared::Key { key, element } => {
-                        Box::pin(questions.fills_property(tree, *key, element))
-                    }
-                    Shared::Member { name, beside } => {
-                        Box::pin(questions.is_declared_beside(tree, name, beside))
-                    }
-                }
+            .map(|(_, tree, name, shared)| -> Work<'_, _> {
+                Box::pin(questions.is_shared(tree, *name, shared.as_ref()))
             })
             .collect();
         let fills = questions
@@ -468,12 +462,14 @@ struct Declared {
     handle: String,
     /// What a shorthand property is the value of.
     value: Vec<String>,
+    /// Whether what was asked about can be one that no declaration names.
+    open: bool,
 }
 
 struct Selected {
     text: String,
     declaration: Option<String>,
-    tag: Vec<Declared>,
+    named: Vec<Declared>,
 }
 
 impl Found {
@@ -482,7 +478,7 @@ impl Found {
         let (signature, declared) = match self {
             Self::Definition(declared) => (None, declared.as_slice()),
             Self::Signature(Some(selected)) => {
-                (selected.declaration.as_ref(), selected.tag.as_slice())
+                (selected.declaration.as_ref(), selected.named.as_slice())
             }
             Self::Type(_) | Self::Signature(None) => (None, [].as_slice()),
         };
@@ -493,7 +489,7 @@ impl Found {
     }
 
     /// The answer, where the names of the declarations `filling` are those of
-    /// a property expected there or of a member inherited.
+    /// something else as well.
     fn said(self, trees: &Trees, filling: &BTreeSet<String>) -> Result<Said, Failure> {
         let one = |handle: &String| -> Result<RawDeclaration, Failure> {
             let found = Handle::parse(handle).and_then(|handle| {
@@ -508,6 +504,7 @@ impl Found {
         let all = |declared: Vec<Declared>| -> Result<Vec<RawDeclaration>, Failure> {
             let described = declared.iter().map(|declared| {
                 let mut found = one(&declared.handle)?;
+                found.exact &= !declared.open;
                 found.value = declared.value.iter().map(one).collect::<Result<_, _>>()?;
                 Ok(found)
             });
@@ -520,7 +517,7 @@ impl Found {
             Self::Signature(Some(selected)) => Said::Signature(Some(RawSignature {
                 text: selected.text,
                 declaration: selected.declaration.as_ref().map(one).transpose()?,
-                tag: all(selected.tag)?,
+                named: all(selected.named)?,
             })),
         })
     }
@@ -626,11 +623,21 @@ impl Questions {
     }
 
     async fn definitions(&self, tree: &Tree, node: NodeId) -> Result<Vec<Declared>, Failure> {
-        let mut symbol = self.expected_property(tree, node).await?;
-        if symbol.is_none() {
+        let expected = self.expected_property(tree, node).await?;
+        let (symbol, open) = if let Some((symbol, of, name)) = expected {
+            (Some(symbol), self.is_undeclared_in(&of, name).await?)
+        } else {
             let asked = json!({ "location": tree.handle(node) });
-            symbol = self.ask("getSymbolAtLocation", asked).await?;
-        }
+            let symbol = self.ask("getSymbolAtLocation", asked).await?;
+            let mut open = false;
+            if let Some((owner, name)) = tree.member_of(node) {
+                let asked = json!({ "location": tree.handle(owner) });
+                if let Some(of) = self.ask("getTypeAtLocation", asked).await? {
+                    open = self.is_undeclared_in(&of, name).await?;
+                }
+            }
+            (symbol, open)
+        };
         let mut declared = Vec::new();
         for handle in self.declarations(symbol).await? {
             // `{ count }` declares a property that is another name for `count`.
@@ -641,7 +648,11 @@ impl Questions {
             } else {
                 Vec::new()
             };
-            declared.push(Declared { handle, value });
+            declared.push(Declared {
+                handle,
+                value,
+                open,
+            });
         }
         Ok(declared)
     }
@@ -661,12 +672,13 @@ impl Questions {
         Ok(symbol.declarations.unwrap_or_default())
     }
 
-    /// The property an object literal's key fills in the type expected of it.
-    async fn expected_property(
+    /// The property an object literal's key fills in the type expected of it,
+    /// that type, and the key.
+    async fn expected_property<'a>(
         &self,
-        tree: &Tree,
+        tree: &'a Tree,
         node: NodeId,
-    ) -> Result<Option<Symbol>, Failure> {
+    ) -> Result<Option<(Symbol, Type, &'a str)>, Failure> {
         let Some((literal, name)) = tree.key_of(node) else {
             return Ok(None);
         };
@@ -683,7 +695,76 @@ impl Questions {
         };
         let asked = json!({ "type": expected.id, "name": name });
         let property: Option<Symbol> = self.ask("getPropertyOfType", asked).await?;
-        Ok(property.filter(Symbol::is_declared))
+        let property = property.filter(Symbol::is_declared);
+        Ok(property.map(|property| (property, expected, name)))
+    }
+
+    /// Whether a value of the type `of` can have its member `name` from a type
+    /// that has no declaration of it: a mapped type, one with any key, a type
+    /// parameter.
+    async fn is_undeclared_in(&self, of: &Type, name: &str) -> Result<bool, Failure> {
+        let parts = self.members(of).await?;
+        if parts.len() > 1 && self.is_more_than_known(&parts).await? {
+            return Ok(true);
+        }
+        for choice in self.choices(of).await? {
+            let asked = json!({ "type": choice.id, "name": name });
+            let member: Option<Symbol> = self.ask("getPropertyOfType", asked).await?;
+            if member.is_none() {
+                let asked = json!({ "type": choice.id });
+                let keys: Option<Vec<Value>> = self.ask("getIndexInfosOfType", asked).await?;
+                if keys.is_some_and(|keys| !keys.is_empty()) {
+                    return Ok(true);
+                }
+                continue;
+            }
+            for part in self.members(&choice).await? {
+                let asked = json!({ "type": part.id, "name": name });
+                let member: Option<Symbol> = self.ask("getPropertyOfType", asked).await?;
+                if member.is_some_and(|member| !member.is_declared()) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether there can be more in one of `parts` than is known, as in a type
+    /// parameter. Keys such as `data-${string}` are no more than they say.
+    async fn is_more_than_known(&self, parts: &[Type]) -> Result<bool, Failure> {
+        for part in parts {
+            for computed in self.computed_parts(part).await? {
+                let asked = json!({ "type": computed.id });
+                let base: Option<Type> = self.ask("getBaseConstraintOfType", asked).await?;
+                if base.is_none_or(|base| base.id != computed.id) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether `name`, that of a declaration, is something else's as well:
+    /// another declaration's, as that of an overload is, or what `shared` says.
+    async fn is_shared(
+        &self,
+        tree: &Tree,
+        name: NodeId,
+        shared: Option<&Shared<'_>>,
+    ) -> Result<bool, Failure> {
+        let asked = json!({ "location": tree.handle(name) });
+        let symbol: Option<Symbol> = self.ask("getSymbolAtLocation", asked).await?;
+        let declarations = symbol.and_then(|symbol| symbol.declarations);
+        if declarations.is_some_and(|declarations| declarations.len() > 1) {
+            return Ok(true);
+        }
+        match shared {
+            Some(Shared::Key { key, element }) => self.fills_property(tree, *key, element).await,
+            Some(Shared::Member { name, beside }) => {
+                self.is_declared_beside(tree, name, beside).await
+            }
+            None => Ok(false),
+        }
     }
 
     /// Whether `key`, which is that of `element` in an object literal, can be
@@ -745,16 +826,9 @@ impl Questions {
             let Some(found) = found.filter(|found| found.flags & ANY_OR_UNKNOWN == 0) else {
                 return Ok(true);
             };
-            // Nor is all known that is in a type parameter. Keys such as
-            // `data-${string}` are no more than they say.
-            for part in self.members(&found).await? {
-                for computed in self.computed_parts(&part).await? {
-                    let asked = json!({ "type": computed.id });
-                    let base: Option<Type> = self.ask("getBaseConstraintOfType", asked).await?;
-                    if base.is_none_or(|base| base.id != computed.id) {
-                        return Ok(true);
-                    }
-                }
+            let parts = self.members(&found).await?;
+            if self.is_more_than_known(&parts).await? {
+                return Ok(true);
             }
             for choice in self.choices(&found).await? {
                 let asked = json!({ "type": choice.id, "name": name });
@@ -1451,11 +1525,7 @@ impl Questions {
         Ok(Some(Selected {
             text: one_line(&text.unwrap_or_default()),
             declaration: signature.declaration.filter(written),
-            tag: if component {
-                self.definitions(tree, node).await?
-            } else {
-                Vec::new()
-            },
+            named: self.definitions(tree, node).await?,
         }))
     }
 

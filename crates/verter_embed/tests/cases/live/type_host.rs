@@ -291,6 +291,34 @@ export type Frozen = Row & Readonly<{ part: 114; more: 115 }>
 export type With<T, U extends Row> = [T & { more: 116 }, U & { more: 117 }, Row & { more: 118 }]
 export type Within<T> = [Partial<T> & { more: 119 }, (T | Row) & { more: 120 }, Partial<Row> & { more: 121 }]
 ";
+/// Members that a value has from one of several types, and names that are declared
+/// more than once.
+const UNITED: &str = "\
+interface Left { value: 122; run(): 1; only: 123 }
+interface Right { value: 124; run(): 2 }
+interface Box<T> { held: T }
+interface Twice { go(by: 1): 1; go(by: 2): 2; get tone(): 1; set tone(to: 1) }
+export declare const row: Left | Right
+declare const loose: Left | Record<string, unknown>, mapped: Left & { [K in 'only']: 123 }
+declare const boxes: Box<1> | Box<'1'>, maybe: Left | undefined, beside: Left & { more: 1 }, twice: Twice
+declare const indexed: Left & Record<string, unknown>, frozen: Readonly<Left>
+void row.value; row.run(); row['value']; loose.value; mapped.only; loose['only']
+boxes.held; maybe?.value; beside.only; indexed.value; frozen.value
+export const { value: shown } = row, { only: sole } = mapped, { only: apart } = beside
+export const both: Left | Right = { value: 122, run: () => 1, only: 123 }
+export const given: Left | Record<string, unknown> = { value: 125 }
+export type Of = [(Left | Right)['value'], typeof mapped['only'], typeof beside['only'], typeof loose.value]
+export function part<T>(of: T & Left, own: Left) { return [of.value, own.value] }
+const taken = twice.go
+taken(1); twice.tone; beside.run()
+";
+const ROWS: &str = "\
+<script setup lang=\"ts\">
+import { row } from './united'
+</script>
+<template>{{ row.value }} {{ row.run() }}</template>
+";
+
 const VIEW: &str = "\
 declare function View<T extends { go: unknown }>(props: { value: T }): null
 export const view = <View value={{ go: () => 1 }} />
@@ -360,6 +388,8 @@ impl Project {
                 ("noted.js", NOTED),
                 ("members.ts", MEMBERS),
                 ("view.tsx", VIEW),
+                ("united.ts", UNITED),
+                ("Rows.vue", ROWS),
                 ("Hidden.vue", HIDDEN),
                 ("Hidden.vue.ts", "export default {}\n"),
                 ("Other.svelte", "<script>let a = 1</script>"),
@@ -645,6 +675,37 @@ const SPOTS: &[(QueryKind, &str, &str)] = {
         (Definition, "members.ts", "|more: 120"),
         (Definition, "members.ts", "|more: 121"),
         (Definition, "view.tsx", "value={{ |go"),
+        // One place alone does not say what such a member is called.
+        (Definition, "united.ts", "void row.|value"),
+        (Definition, "united.ts", "row.|run()"),
+        (Signature, "united.ts", "row.|run()"),
+        (Definition, "united.ts", "row['|value']"),
+        (Definition, "united.ts", "loose.|value;"),
+        (Definition, "united.ts", "mapped.|only"),
+        (Definition, "united.ts", "loose['|only']"),
+        (Definition, "united.ts", "{ |value: shown"),
+        (Definition, "united.ts", "{ |only: sole"),
+        (Definition, "united.ts", "= { |value: 122"),
+        (Definition, "united.ts", "= { |value: 125"),
+        (Definition, "united.ts", "Right)['|value"),
+        (Definition, "united.ts", "typeof mapped['|only"),
+        (Definition, "united.ts", "typeof loose.|value"),
+        (Definition, "united.ts", "[of.|value"),
+        (Signature, "united.ts", "|taken(1)"),
+        (Definition, "united.ts", "|go(by: 2)"),
+        (Definition, "united.ts", "twice.|tone"),
+        (Definition, "Rows.vue", "row.|value"),
+        (Signature, "Rows.vue", "row.|run()"),
+        // It does of these.
+        (Definition, "united.ts", "boxes.|held"),
+        (Definition, "united.ts", "maybe?.|value"),
+        (Definition, "united.ts", "beside.|only"),
+        (Definition, "united.ts", "indexed.|value"),
+        (Definition, "united.ts", "frozen.|value"),
+        (Definition, "united.ts", "{ |only: apart"),
+        (Definition, "united.ts", "typeof beside['|only"),
+        (Definition, "united.ts", ", own.|value"),
+        (Signature, "united.ts", "beside.|run()"),
         // Nothing is there.
         (Definition, "App.vue", "|<p"),
         (Type, "App.vue", "|<p"),
@@ -662,9 +723,9 @@ const EXPECTED: &str = r#"
         Definition user.gree|t -> models.ts:4 greet in greet(to: string): string { return to + this.name }
         Signature user.|greet -> (to: string): string @ models.ts:4 greet in greet(to: string): string { return to + this.name }
         Type user.|greet -> (to: string) => string
-        Signature |pick(2) -> (n: number): number @ models.ts:6 pick in export function pick(n: number): number
-        Signature |pick('two') -> (s: string): string @ models.ts:7 pick in export function pick(s: string): string
-        Definition |pick(2) -> models.ts:6 pick in export function pick(n: number): number; models.ts:7 pick in export function pick(s: string): string; models.ts:8 pick in export function pick(value: any): any { return value }
+        Signature |pick(2) -> (n: number): number @ models.ts:6 pick (not exact) in export function pick(n: number): number
+        Signature |pick('two') -> (s: string): string @ models.ts:7 pick (not exact) in export function pick(s: string): string
+        Definition |pick(2) -> models.ts:6 pick (not exact) in export function pick(n: number): number; models.ts:7 pick (not exact) in export function pick(s: string): string; models.ts:8 pick (not exact) in export function pick(value: any): any { return value }
         Definition <|Child -> Child.vue:1  (not exact) in <script setup lang="ts">
         Signature <|Child -> - @ Child.vue:1  (not exact) in <script setup lang="ts">
         Definition :|label -> Child.vue:2 label in label: string
@@ -723,7 +784,7 @@ const EXPECTED: &str = r#"
         Signature |deep() -> (): number @ keys.ts:1 deep (not exact) in () => 2
         Signature |loose() -> (): number @ keys.ts:2 loose in () => 3
         Signature |inferred() -> (): 4 @ keys.ts:4 inferred in () => 4
-        Definition items.value[0].|first -> keys.ts:7 first in first: () => 5; keys.ts:7 first in first: () => 6
+        Definition items.value[0].|first -> keys.ts:7 first (not exact) in first: () => 5; keys.ts:7 first (not exact) in first: () => 6
         Signature |needed() -> (): number @ keys.ts:8 needed (not exact) in () => 7
         Signature |enter() -> (): number @ keys.ts:9 enter (not exact) in () => 8
         Signature |one() -> (): 9 @ keys.ts:11 one (not exact) in () => 9
@@ -736,7 +797,7 @@ const EXPECTED: &str = r#"
         Signature wanted.|go() -> (): 16 @ keys.ts:20 go (not exact) in () => 16
         Signature wanted.|find() -> (): 17 @ keys.ts:20 find in () => 17
         Signature frozen.|go() -> (): 18 @ keys.ts:21 go (not exact) in () => 18
-        Definition both.value[0].|next -> keys.ts:22 next in next: 1; keys.ts:23 next (not exact) in next: 2
+        Definition both.value[0].|next -> keys.ts:22 next (not exact) in next: 1; keys.ts:23 next (not exact) in next: 2
         Definition kind: 9, |last -> keys.ts:29 last in last: 19
         Signature opts.|half() -> (): number @ calls.ts:3 half (not exact) in () => 20
         Signature o.|base() -> (): number @ calls.ts:5 base (not exact) in () => 21
@@ -860,6 +921,35 @@ const EXPECTED: &str = r#"
         Definition |more: 120 -> members.ts:21 more (not exact) in more: 120
         Definition |more: 121 -> members.ts:21 more in more: 121
         Definition value={{ |go -> view.tsx:2 go (not exact) in go: () => 1
+        Definition void row.|value -> united.ts:1 value (not exact) in value: 122;; united.ts:2 value (not exact) in value: 124;
+        Definition row.|run() -> united.ts:1 run (not exact) in run(): 1;; united.ts:2 run (not exact) in run(): 2
+        Signature row.|run() -> (): 1 | 2 @ united.ts:1 run (not exact) in run(): 1;
+        Definition row['|value'] -> united.ts:1 value (not exact) in value: 122;; united.ts:2 value (not exact) in value: 124;
+        Definition loose.|value; -> united.ts:1 value (not exact) in value: 122;
+        Definition mapped.|only -> united.ts:1 only (not exact) in only: 123
+        Definition loose['|only'] -> united.ts:1 only (not exact) in only: 123
+        Definition { |value: shown -> united.ts:1 value (not exact) in value: 122;; united.ts:2 value (not exact) in value: 124;
+        Definition { |only: sole -> united.ts:1 only (not exact) in only: 123
+        Definition = { |value: 122 -> united.ts:1 value (not exact) in value: 122;; united.ts:2 value (not exact) in value: 124;
+        Definition = { |value: 125 -> united.ts:1 value (not exact) in value: 122;
+        Definition Right)['|value -> united.ts:1 value (not exact) in value: 122;; united.ts:2 value (not exact) in value: 124;
+        Definition typeof mapped['|only -> united.ts:1 only (not exact) in only: 123
+        Definition typeof loose.|value -> united.ts:1 value (not exact) in value: 122;
+        Definition [of.|value -> united.ts:1 value (not exact) in value: 122;
+        Signature |taken(1) -> (by: 1): 1 @ united.ts:4 go (not exact) in go(by: 1): 1;
+        Definition |go(by: 2) -> united.ts:4 go (not exact) in go(by: 1): 1;; united.ts:4 go (not exact) in go(by: 2): 2;
+        Definition twice.|tone -> united.ts:4 tone (not exact) in get tone(): 1;; united.ts:4 tone (not exact) in set tone(to: 1)
+        Definition row.|value -> united.ts:1 value (not exact) in value: 122;; united.ts:2 value (not exact) in value: 124;
+        Signature row.|run() -> (): 1 | 2 @ united.ts:1 run (not exact) in run(): 1;
+        Definition boxes.|held -> united.ts:3 held in held: T
+        Definition maybe?.|value -> united.ts:1 value in value: 122;
+        Definition beside.|only -> united.ts:1 only in only: 123
+        Definition indexed.|value -> united.ts:1 value in value: 122;
+        Definition frozen.|value -> united.ts:1 value in value: 122;
+        Definition { |only: apart -> united.ts:1 only in only: 123
+        Definition typeof beside['|only -> united.ts:1 only in only: 123
+        Definition , own.|value -> united.ts:1 value in value: 122;
+        Signature beside.|run() -> (): 1 @ united.ts:1 run in run(): 1;
         Definition |<p -> 
         Type |<p -> no type
         Signature {{ |count -> no signature

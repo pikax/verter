@@ -78,7 +78,8 @@ pub enum QueryKind {
 pub enum Answer {
     /// To [`QueryKind::Definition`]. Empty when TypeScript knows no
     /// declaration of what is at the position. A name declared in several
-    /// places, such as an overloaded function, has them all.
+    /// places, such as an overloaded function or a member of a union, has them
+    /// all, and none of them is [`exact`](crate::OriginalLocation::exact).
     Definition(Vec<Declaration>),
     /// To [`QueryKind::Type`]: the type as TypeScript prints it, or `None`
     /// when no name or literal is at the position.
@@ -209,9 +210,8 @@ pub(super) struct RawDeclaration {
 pub(super) struct RawSignature {
     pub(super) text: String,
     pub(super) declaration: Option<RawDeclaration>,
-    /// What a component's tag names.
-    #[serde(default)]
-    pub(super) tag: Vec<RawDeclaration>,
+    /// What the name that is called, or a component's tag, stands for.
+    pub(super) named: Vec<RawDeclaration>,
 }
 
 /// A query on its way to a compiler.
@@ -401,6 +401,23 @@ impl Declaration {
     fn is_original(&self) -> bool {
         self.name.original().is_some()
     }
+
+    fn is_exact(&self) -> bool {
+        self.name.original().is_some_and(|name| name.exact)
+    }
+
+    /// Whether both have their name at the same place of a file.
+    fn is_named_at(&self, other: &Self) -> bool {
+        let place = |of: &Self| of.name.original().map(|at| (at.path.clone(), at.range));
+        place(self).is_some_and(|at| Some(at) == place(other))
+    }
+
+    fn exact_if(mut self, whole: bool) -> Self {
+        if !whole {
+            self.name = self.name.inexact();
+        }
+        self
+    }
 }
 
 fn signature(
@@ -409,10 +426,17 @@ fn signature(
     sources: &Sources,
 ) -> Result<SelectedSignature, TypeHostError> {
     let own = raw.declaration.iter();
-    let own = own
+    let mut own = own
         .map(|declaration| declaration_of(declaration, sources))
         .next()
         .transpose()?;
+    let named = declarations(&raw.named, sources)?;
+    // The signature is of one declaration, its name may be that of several.
+    own = own.map(|own| {
+        let shared = |named: &Declaration| named.is_named_at(&own) && !named.is_exact();
+        let whole = named.len() < 2 && !named.iter().any(shared);
+        own.exact_if(whole)
+    });
     if !component || own.as_ref().is_some_and(Declaration::is_original) {
         return Ok(SelectedSignature {
             text: Some(raw.text),
@@ -420,14 +444,14 @@ fn signature(
         });
     }
     // The signature is Verter's own, of the component as its importers see it.
-    let tag = declarations(&raw.tag, sources)?;
     Ok(SelectedSignature {
         text: None,
-        declaration: tag.into_iter().next().or(own),
+        declaration: named.into_iter().next().or(own),
     })
 }
 
-/// `raw` as it was written, each once.
+/// `raw` as it was written, each once. Of several, none alone says what the name
+/// is.
 fn declarations(
     raw: &[RawDeclaration],
     sources: &Sources,
@@ -448,7 +472,8 @@ fn declarations(
             }
         }
     }
-    Ok(found)
+    let whole = found.len() < 2;
+    Ok(found.into_iter().map(|one| one.exact_if(whole)).collect())
 }
 
 fn declaration_of(raw: &RawDeclaration, sources: &Sources) -> Result<Declaration, TypeHostError> {

@@ -32,6 +32,7 @@ mod kind {
     pub(super) const ASTERISK: u32 = 41;
     /// `,` and `&&`, which leave no object of what is on their left.
     pub(super) const RIGHT_ONLY: &[u32] = &[27, 55];
+    pub(super) const QUALIFIED_NAME: u32 = 168;
     pub(super) const COMPUTED_NAME: u32 = 169;
     pub(super) const PARAMETER: u32 = 171;
     pub(super) const PROPERTY: u32 = 174;
@@ -43,6 +44,8 @@ mod kind {
     pub(super) const UNION_TYPE: u32 = 194;
     pub(super) const INTERSECTION_TYPE: u32 = 195;
     pub(super) const PARENTHESIZED_TYPE: u32 = 198;
+    pub(super) const INDEXED_ACCESS_TYPE: u32 = 201;
+    pub(super) const LITERAL_TYPE: u32 = 203;
     pub(super) const OBJECT_PATTERN: u32 = 208;
     pub(super) const ARRAY_PATTERN: u32 = 209;
     pub(super) const BINDING_ELEMENT: u32 = 210;
@@ -274,6 +277,28 @@ impl Tree {
             return None;
         }
         Some((literal, self.key_text(node)?))
+    }
+
+    /// What `node` names a member of, and the name.
+    pub(super) fn member_of(&self, node: NodeId) -> Option<(NodeId, &str)> {
+        let parent = self.table.parent(node)?;
+        let first = |node| self.table.children(node).next();
+        let owner = match self.table.kind(parent) {
+            kind::PROPERTY_ACCESS | kind::ELEMENT_ACCESS | kind::QUALIFIED_NAME => first(parent),
+            kind::BINDING_ELEMENT if self.table.part(parent, 1) == Some(node) => {
+                self.table.parent(parent)
+            }
+            kind::LITERAL_TYPE => {
+                let indexed = self.table.parent(parent)?;
+                (self.table.kind(indexed) == kind::INDEXED_ACCESS_TYPE)
+                    .then(|| first(indexed))
+                    .flatten()
+                    .filter(|owner| *owner != parent)
+            }
+            _ => None,
+        };
+        let owner = owner.filter(|owner| *owner != node)?;
+        Some((owner, self.key_text(node)?))
     }
 
     /// The name of the property the key `node` stands for.
@@ -665,6 +690,13 @@ impl Tree {
         declared.file == self.file
             && kind::OBJECT_ELEMENTS.contains(&declared.kind)
             && part.is_some_and(|part| self.is_in(part, node))
+    }
+
+    /// The name of the declaration at `index`, if it is one that could be its
+    /// own.
+    pub(super) fn own_name_at(&self, index: u32) -> Option<NodeId> {
+        let name = self.name_of(self.table.node(index)?)?;
+        self.is_own_name(name).then_some(name)
     }
 
     /// The name of the declaration at `index`, if a type may have it as well.

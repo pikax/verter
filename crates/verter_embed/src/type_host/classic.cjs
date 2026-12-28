@@ -361,8 +361,17 @@ function describe(checker, declaration) {
     file: source.fileName,
     range: range(declaration),
     name: range(name ?? declaration),
-    exact: isOwnName(name) && !fillsProperty(checker, name) && !isInherited(checker, name),
+    exact:
+      isOwnName(name) &&
+      !isDeclaredAgain(checker, name) &&
+      !fillsProperty(checker, name) &&
+      !isInherited(checker, name),
   };
+}
+
+/** Whether `name` has another declaration, as that of an overload does. */
+function isDeclaredAgain(checker, name) {
+  return (checker.getSymbolAtLocation(name)?.declarations?.length ?? 0) > 1;
 }
 
 /**
@@ -1114,10 +1123,56 @@ function isObjectOf(node, symbol) {
 }
 
 function definitions(checker, node) {
-  const symbol = expectedProperty(checker, node) ?? checker.getSymbolAtLocation(node);
+  const expected = expectedProperty(checker, node);
+  const symbol = expected ?? checker.getSymbolAtLocation(node);
   const found = declarations(checker, symbol);
-  if (isObjectOf(node, symbol)) for (const declared of found) declared.exact = false;
+  const member = expected
+    ? { type: checker.getContextualType(node.parent.parent), name: keyText(node) }
+    : memberOf(checker, node);
+  if (isObjectOf(node, symbol) || (member && isUndeclaredIn(checker, member))) {
+    for (const declared of found) declared.exact = false;
+  }
   return found;
+}
+
+/** What `node` names a member of, and the name. */
+function memberOf(checker, node) {
+  if (!ts.isIdentifier(node) && !ts.isStringLiteralLike(node)) return;
+  const { parent } = node;
+  const owner =
+    (ts.isPropertyAccessExpression(parent) && parent.name === node && parent.expression) ||
+    (ts.isElementAccessExpression(parent) &&
+      parent.argumentExpression === node &&
+      parent.expression) ||
+    (ts.isQualifiedName(parent) && parent.right === node && parent.left) ||
+    (ts.isBindingElement(parent) && parent.propertyName === node && parent.parent) ||
+    (ts.isLiteralTypeNode(parent) &&
+      ts.isIndexedAccessTypeNode(parent.parent) &&
+      parent.parent.indexType === parent &&
+      parent.parent.objectType);
+  return owner ? { type: checker.getTypeAtLocation(owner), name: node.text } : undefined;
+}
+
+/**
+ * Whether a value of `type` can have its member `name` from a type that has no
+ * declaration of it: a mapped type, one with any key, a type parameter.
+ */
+function isUndeclaredIn(checker, { type, name }) {
+  if (!type) return false;
+  const parts = membersOf(type);
+  const computed = parts.flatMap((part) => computedParts(checker, part));
+  if (parts.length > 1 && computed.some((part) => checker.getBaseConstraintOfType(part) !== part)) {
+    return true;
+  }
+  return choices(checker, type).some((choice) => {
+    if (!checker.getPropertyOfType(choice, name)) {
+      return checker.getIndexInfosOfType(choice).length > 0;
+    }
+    return membersOf(choice).some((part) => {
+      const property = checker.getPropertyOfType(part, name);
+      return property !== undefined && !property.declarations?.length;
+    });
+  });
 }
 
 function typeText(checker, node) {
@@ -1185,8 +1240,7 @@ function selected(checker, node, component) {
     text,
     declaration:
       declaration && !ts.isJSDocSignature(declaration) ? describe(checker, declaration) : null,
-    // What the tag names, for a component whose signature nobody wrote.
-    tag: component ? definitions(checker, node) : [],
+    named: definitions(checker, node),
   };
 }
 

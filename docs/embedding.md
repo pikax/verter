@@ -196,11 +196,15 @@ as in `const row: { ready: boolean } = other`, or of a type in another file:
 it again. What a component itself is made of is compared across files, though:
 with `defineProps<Row & Entry>()`, or an imported `Props` that extends both,
 `part` is not `exact` where `navigate` or the surface names it, whichever files
-declare the two. Nor is it in `let { part: shown }: Row | Entry = $props()`. A
-type host follows no type that way: it answers `part` of `Row` as `exact` even
-with `Entry` in the same file, and each `kind` of a union too. Asked for the
-definition of a use, it answers all of these places. What another file adds to
-an interface, as with `declare module './row'`, is known to a type host alone.
+declare the two, and neither is `value` of an imported `Props` beside a
+`defineModel('value')`. Nor is it in `let { part: shown }: Row | Entry = $props()`.
+
+A type host compares the places it answers. Where it finds several, as for the
+`kind` of a union, for a function with overloads or for a getter with its setter,
+none is `exact`, and neither is one that a part of the type has without declaring
+it. It does not look for a declaration that the use has no part in: `part` of
+`Row` is `exact` there even with `Entry` in the same file. What another file adds
+to an interface, as with `declare module './row'`, is known to a type host alone.
 
 To change a name everywhere, pass the locations to `edit_targets`:
 
