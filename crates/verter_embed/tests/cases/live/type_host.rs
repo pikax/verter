@@ -5,7 +5,7 @@
 //! installed in the workspace.
 
 use verter_embed::{
-    Answer, CompilerKind, Declaration, Location, Query, QueryKind, RequestOptions,
+    edit_targets, Answer, CompilerKind, Declaration, Location, Query, QueryKind, RequestOptions,
     SelectedSignature, TypeHost, Unavailable,
 };
 
@@ -53,7 +53,7 @@ const FAR: &str = "export const far = { deep: true }\n";
 const CONFIGURATION: &str = r#"{
   // As a project has it.
   "compilerOptions": {
-    "strict": true, "target": "es2022", "module": "MODULE", "types": [],
+    "strict": true, "target": "es2022", "module": "MODULE", "types": [], "allowJs": true,
     "paths": { "@/*": ["./*"] },
     "plugins": [{ "name": "no-such-plugin" }],
   },
@@ -62,6 +62,33 @@ const CONFIGURATION: &str = r#"{
 /// A function written as the default of a name taken out of an object.
 const HOOKS: &str = "export function use({ onDone = () => {}, end: onEnd = () => {} } = {}) \
     { onDone(); onEnd() }\n";
+
+/// Functions without a name of their own, some assigned to a name and some only
+/// written after one.
+const FUNCTIONS: &str = "\
+declare const enabled: true
+declare const held: { none: undefined, kept: () => number }
+const guarded = enabled && function () { return 1 }
+const fallback = held.none || function () { return 2 }
+const missing = held.none ?? (enabled, function () { return 3 })
+let later: () => number
+const assigned = (later = function () { return 4 })
+const filled = (held.none ??= function () { return 5 })
+const member = (held.kept = function () { return 6 })
+const element = (held['kept'] = function () { return 7 })
+guarded(); fallback(); missing(); assigned(); filled(); member(); element()
+";
+
+/// Names that belong to the language.
+const NAMES: &str = "\
+function bound(this: { id: number }) { return this.id }
+declare global { interface Everywhere { id: number } }
+export { nowhere as default }
+";
+
+/// What a module of Node.js exports as a whole, and one name of another.
+const WHOLE: &str = "module.exports = function () { return 1 }\nmodule.exports()\n";
+const NAMED: &str = "exports.run = function () { return 1 }\nexports.run()\n";
 
 const HIDDEN: &str = "<script setup lang=\"ts\">const own = 1</script>\n";
 
@@ -87,6 +114,13 @@ impl Project {
                     "Hooks.vue",
                     &format!("<script lang=\"ts\">\n{HOOKS}</script>\n"),
                 ),
+                ("names.ts", &format!("{FUNCTIONS}{NAMES}")),
+                (
+                    "Names.vue",
+                    &format!("<script lang=\"ts\">\n{}</script>\n", FUNCTIONS),
+                ),
+                ("whole.js", WHOLE),
+                ("named.js", NAMED),
                 ("Hidden.vue", HIDDEN),
                 ("Hidden.vue.ts", "export default {}\n"),
                 ("Other.svelte", "<script>let a = 1</script>"),
@@ -128,7 +162,9 @@ impl Project {
                 let line = text[..range.start].matches('\n').count() + 1;
                 let whole = declaration.range.map(|range| range.slice(text));
                 let whole = whole.map_or("-", |whole| whole.lines().next().unwrap_or(""));
-                let mark = if at.exact { "" } else { " (not exact)" };
+                let editable = edit_targets([&declaration.name]).refused.is_empty();
+                assert_eq!(editable, at.exact, "{at:?}");
+                let mark = if editable { "" } else { " (not exact)" };
                 format!("{name}:{line} {}{mark} in {whole}", range.slice(text))
             }
             Location::Generated(at) => format!("generated for {}", at.component),
@@ -198,6 +234,22 @@ const SPOTS: &[(QueryKind, &str, &str)] = {
         (Signature, "hooks.ts", "|onEnd()"),
         (Signature, "Hooks.vue", "|onDone()"),
         (Signature, "Hooks.vue", "|onEnd()"),
+        // Only an assignment gives a function the name on its left.
+        (Signature, "names.ts", "|guarded()"),
+        (Signature, "names.ts", "|fallback()"),
+        (Signature, "names.ts", "|missing()"),
+        (Signature, "names.ts", "|assigned()"),
+        (Signature, "names.ts", "|filled()"),
+        (Signature, "names.ts", "|member()"),
+        (Signature, "names.ts", "|element()"),
+        (Signature, "Names.vue", "|guarded()"),
+        (Signature, "Names.vue", "|assigned()"),
+        // Names of the language, which nothing else can be called.
+        (Definition, "names.ts", "return |this"),
+        (Definition, "names.ts", "declare |global"),
+        (Definition, "names.ts", "as |default"),
+        (Signature, "whole.js", "|exports()"),
+        (Signature, "named.js", "|run()"),
         // Nothing is there.
         (Definition, "App.vue", "|<p"),
         (Type, "App.vue", "|<p"),
@@ -238,6 +290,20 @@ const EXPECTED: &str = r#"
         Signature |onEnd() -> (): void @ hooks.ts:1 onEnd in () => {}
         Signature |onDone() -> (): void @ Hooks.vue:2 onDone (not exact) in () => {}
         Signature |onEnd() -> (): void @ Hooks.vue:2 onEnd in () => {}
+        Signature |guarded() -> (): number @ names.ts:3 function () { return 1 } (not exact) in function () { return 1 }
+        Signature |fallback() -> (): number @ names.ts:4 function () { return 2 } (not exact) in function () { return 2 }
+        Signature |missing() -> (): number @ names.ts:5 function () { return 3 } (not exact) in function () { return 3 }
+        Signature |assigned() -> (): number @ names.ts:7 later in function () { return 4 }
+        Signature |filled() -> (): number @ names.ts:8 none in function () { return 5 }
+        Signature |member() -> (): number @ names.ts:9 kept in function () { return 6 }
+        Signature |element() -> (): number @ names.ts:10 'kept' (not exact) in function () { return 7 }
+        Signature |guarded() -> (): number @ Names.vue:4 function () { return 1 } (not exact) in function () { return 1 }
+        Signature |assigned() -> (): number @ Names.vue:8 later in function () { return 4 }
+        Definition return |this -> names.ts:12 this (not exact) in this: { id: number }
+        Definition declare |global -> names.ts:13 global (not exact) in declare global { interface Everywhere { id: number } }
+        Definition as |default -> names.ts:14 default (not exact) in nowhere as default
+        Signature |exports() -> (): number @ whole.js:1 exports (not exact) in function () { return 1 }
+        Signature |run() -> (): number @ named.js:1 run in function () { return 1 }
         Definition |<p -> 
         Type |<p -> no type
         Signature {{ |count -> no signature

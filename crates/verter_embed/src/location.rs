@@ -42,9 +42,10 @@ pub struct OriginalLocation {
     ///
     /// `false` where the name is spelled differently (`item-id` for `itemId`),
     /// where it names two things at once (`:count`, `{ title }`,
-    /// `constructor(readonly title)`), where the range is part of a name
-    /// (`size` of `max-size`) or that of a larger construct, such as a
-    /// `defineModel` call, and where it is empty.
+    /// `constructor(readonly title)`), where the language gives the name (the
+    /// parameter `this`, `export { title as default }`), where the range is
+    /// part of a name (`size` of `max-size`) or that of a larger construct,
+    /// such as a `defineModel` call, and where it is empty.
     pub exact: bool,
 }
 

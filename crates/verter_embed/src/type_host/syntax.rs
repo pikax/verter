@@ -20,6 +20,8 @@ mod kind {
     pub(super) const JSX_TEXT: u32 = 11;
     /// From a number to a template without substitutions.
     pub(super) const LITERALS: RangeInclusive<u32> = 8..=14;
+    /// `=`, `||=`, `&&=` and `??=`.
+    pub(super) const ASSIGNMENTS: &[u32] = &[63, 75, 76, 77];
     pub(super) const IDENTIFIER: u32 = 79;
     pub(super) const PRIVATE_IDENTIFIER: u32 = 80;
     pub(super) const SUPER: u32 = 107;
@@ -36,6 +38,7 @@ mod kind {
     pub(super) const BINDING_ELEMENT: u32 = 210;
     pub(super) const OBJECT_LITERAL: u32 = 212;
     pub(super) const PROPERTY_ACCESS: u32 = 213;
+    pub(super) const ELEMENT_ACCESS: u32 = 214;
     pub(super) const CALL: u32 = 215;
     pub(super) const NEW: u32 = 216;
     pub(super) const TAGGED_TEMPLATE: u32 = 217;
@@ -45,8 +48,10 @@ mod kind {
     pub(super) const TEMPLATE: u32 = 230;
     pub(super) const CLASS_EXPRESSION: u32 = 233;
     pub(super) const VARIABLE: u32 = 262;
+    pub(super) const MODULE: u32 = 269;
     pub(super) const IMPORT_SPECIFIER: u32 = 278;
     pub(super) const EXPORT_ASSIGNMENT: u32 = 279;
+    pub(super) const NAMESPACE_EXPORT: u32 = 282;
     pub(super) const EXPORT_SPECIFIER: u32 = 283;
     pub(super) const JSX_SELF_CLOSING: u32 = 287;
     pub(super) const JSX_OPENING: u32 = 288;
@@ -245,6 +250,7 @@ impl Tree {
             kind::IDENTIFIER | kind::PRIVATE_IDENTIFIER
         );
         identifier
+            && !self.is_given_name(name, node)
             && match self.table.kind(node) {
                 // `{ title }` names a property as well, `{ ...rest }` and
                 // `[first]` do not.
@@ -270,6 +276,23 @@ impl Tree {
             }
     }
 
+    /// Whether `name`, a part of `node`, is one that the language gives and
+    /// nobody can change.
+    fn is_given_name(&self, name: NodeId, node: NodeId) -> bool {
+        let found = self.table.kind(node);
+        match self.text(name) {
+            Some("this") => found == kind::PARAMETER,
+            Some("global") => found == kind::MODULE,
+            Some("default") => matches!(found, kind::EXPORT_SPECIFIER | kind::NAMESPACE_EXPORT),
+            Some("exports") => {
+                let object = self.table.part(node, 0);
+                found == kind::PROPERTY_ACCESS
+                    && object.and_then(|object| self.text(object)) == Some("module")
+            }
+            _ => false,
+        }
+    }
+
     /// The name the declaration `node` declares.
     fn name_of(&self, node: NodeId) -> Option<NodeId> {
         let last = |node| self.table.children(node).last();
@@ -282,10 +305,19 @@ impl Tree {
             kind::IMPORT_SPECIFIER | kind::EXPORT_SPECIFIER | kind::PROPERTY_ACCESS => last(node),
             kind::EXPORT_ASSIGNMENT => self.child_of(node, &[kind::IDENTIFIER]),
             kind::BINARY => {
-                let target = self.table.children(node).next()?;
+                let target = self.table.part(node, 1)?;
                 match self.table.kind(target) {
+                    kind::IDENTIFIER => Some(target),
                     kind::PROPERTY_ACCESS => last(target),
-                    _ => Some(target),
+                    kind::ELEMENT_ACCESS => {
+                        let key = last(target)?;
+                        let literal = matches!(
+                            self.table.kind(key),
+                            kind::STRING_LITERAL | kind::NUMERIC_LITERAL
+                        );
+                        Some(if literal { key } else { target })
+                    }
+                    _ => None,
                 }
             }
             _ => self.child_of(
@@ -306,12 +338,17 @@ impl Tree {
     /// The name of what the function or class `node` is the value of.
     fn assigned_name(&self, node: NodeId) -> Option<NodeId> {
         let parent = self.table.parent(node)?;
-        match self.table.kind(parent) {
-            kind::VARIABLE | kind::PROPERTY_ASSIGNMENT | kind::BINDING_ELEMENT | kind::BINARY => {
-                self.name_of(parent).filter(|name| *name != node)
-            }
-            _ => None,
-        }
+        let named = match self.table.kind(parent) {
+            kind::PROPERTY_ASSIGNMENT | kind::BINDING_ELEMENT => true,
+            kind::VARIABLE => self.child_of(parent, &[kind::IDENTIFIER]).is_some(),
+            // `ready` in `ready && function () {}` is no name of the function.
+            kind::BINARY => self
+                .table
+                .part(parent, 3)
+                .is_some_and(|operator| kind::ASSIGNMENTS.contains(&self.table.kind(operator))),
+            _ => false,
+        };
+        named.then(|| self.name_of(parent)).flatten()
     }
 
     /// The first part of `node` itself that is of one of `kinds`.

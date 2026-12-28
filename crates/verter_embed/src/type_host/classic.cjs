@@ -326,13 +326,37 @@ const isNamed = (node) =>
   ts.isTemplateExpression(node) ||
   [ts.SyntaxKind.ThisKeyword, ts.SyntaxKind.SuperKeyword].includes(node.kind);
 
+/** Whether `operator` gives what is left of it the value on its right. */
+const assigns = (operator) =>
+  [
+    ts.SyntaxKind.EqualsToken,
+    ts.SyntaxKind.BarBarEqualsToken,
+    ts.SyntaxKind.AmpersandAmpersandEqualsToken,
+    ts.SyntaxKind.QuestionQuestionEqualsToken,
+  ].includes(operator.kind);
+
+/** The name `declaration` declares, or that of what it is the value of. */
+function nameOf(declaration) {
+  const { parent } = declaration;
+  const operand =
+    (ts.isFunctionExpression(declaration) ||
+      ts.isArrowFunction(declaration) ||
+      ts.isClassExpression(declaration)) &&
+    ts.isBinaryExpression(parent);
+  // TypeScript takes what is left of any operator for the name, as `ready` in
+  // `ready && function () {}`.
+  return operand && !assigns(parent.operatorToken)
+    ? declaration.name
+    : ts.getNameOfDeclaration(declaration);
+}
+
 function describe(declaration) {
   const source = declaration.getSourceFile();
   const range = (node) => [node.getStart(source), node.end];
   if (ts.isSourceFile(declaration)) {
     return { file: source.fileName, range: [0, source.end], name: [0, 0], exact: false };
   }
-  const name = ts.getNameOfDeclaration(declaration);
+  const name = nameOf(declaration);
   return {
     file: source.fileName,
     range: range(declaration),
@@ -350,6 +374,7 @@ function describe(declaration) {
 function isOwnName(name) {
   if (!name || !(ts.isIdentifier(name) || ts.isPrivateIdentifier(name))) return false;
   const declaration = name.parent;
+  if (isGivenName(name, declaration)) return false;
   if (ts.isShorthandPropertyAssignment(declaration) || ts.isExportAssignment(declaration)) {
     return false;
   }
@@ -365,6 +390,26 @@ function isOwnName(name) {
     !declaration.propertyName &&
     !declaration.dotDotDotToken
   );
+}
+
+/** Whether `name` is one that the language gives and nobody can change. */
+function isGivenName(name, declaration) {
+  switch (name.text) {
+    case "this":
+      return ts.isParameter(declaration);
+    case "global":
+      return ts.isModuleDeclaration(declaration);
+    case "default":
+      return ts.isExportSpecifier(declaration) || ts.isNamespaceExport(declaration);
+    case "exports":
+      return (
+        ts.isPropertyAccessExpression(declaration) &&
+        ts.isIdentifier(declaration.expression) &&
+        declaration.expression.text === "module"
+      );
+    default:
+      return false;
+  }
 }
 
 /** The symbol an import stands for in the end, if that can be found. */
