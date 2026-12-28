@@ -713,9 +713,13 @@ hosts share nothing and can run side by side.
   `Unresolved`. So is a component that is registered globally.
 - While a script has a syntax error its bindings are unknown, so template
   references to them are `Unresolved`.
-- `analyze` resolves the imports of each file with the configuration nearest to
-  that file. A virtual program resolves all of them with its own configuration,
-  as TypeScript does, so the two can differ for a file of another project.
+- `analyze` and `navigate` resolve every import with the configuration of the
+  component you ask about, also in a file that another configuration covers, as
+  a virtual program does. Only the files of a project in its `references` keep
+  their own there, and in a virtual program they do not. An editor has one
+  project for each file: Verter's language server resolves the imports of a file
+  that a configuration covers with that one, whichever component leads to it, so
+  it can name another file.
 - A compiler that lies in the root, or is reached through it, is kept out.
   Whoever can write outside the root, where the compiler lies, could replace it
   before the check as well: a swap by them is not something the check protects

@@ -521,3 +521,204 @@ async fn only_the_editor_leads_to_a_slot_of_another_spelling() {
 async fn a_svelte_position_leads_to_the_same_places_as_in_the_library() {
     assert_same_targets(SVELTE, "src/App.svelte", SVELTE_SPOTS, &[]).await;
 }
+
+const FIRST: &str = "app/First.vue";
+const SECOND: &str = "app/deep/Second.vue";
+/// Of the nested configuration, which is another program.
+const OTHER: &str = "app/deep/Other.vue";
+const HELPER: &str =
+    "export { default as Body } from '@/Body.vue'\nexport { default as Part } from './Part.vue'\n";
+const PART: &str = r#"<script setup lang="ts">
+import type { Dep } from 'dep'
+import type { Leaf } from '@/leaf'
+defineProps<Leaf & Dep>()
+</script>
+<template><p /></template>
+"#;
+const DEP: &str = "node_modules/dep/index.d.ts";
+const BODY: &str = "<template><p /></template>\n";
+const LEAF: &str =
+    "import type { Next } from '@/next'\nexport interface Leaf extends Next { leaf?: string }\n";
+const NEXT: &str = "export interface Next { next?: string }\n";
+const GIVEN: &str = "export interface Given { given?: string }\n";
+/// A component that reaches everything by two barrels, both lying where given.
+macro_rules! component {
+    ($far:literal, $near:literal) => {
+        concat!(
+            "<script setup lang=\"ts\">\nimport { Body as FarBody, Part as FarPart } from '",
+            $far,
+            "'\nimport { Body, Part } from '",
+            $near,
+            r#"'
+</script>
+<template>
+  <FarBody />
+  <FarPart leaf="far" next="far" given="far" />
+  <Body />
+  <Part leaf="near" next="near" given="near" />
+</template>
+"#
+        )
+    };
+}
+const IN_FIRST: (&str, &str, &str) = (FIRST, "vue", component!("../lib/helper", "./deep/helper"));
+const IN_SECOND: (&str, &str, &str) = (SECOND, "vue", component!("../../lib/helper", "./helper"));
+const IN_OTHER: (&str, &str, &str) = (
+    OTHER,
+    "vue",
+    "<script setup lang=\"ts\">\nimport Body from '@/Body.vue'\n</script>\n<template><Body /></template>\n",
+);
+
+/// Two components of `app/tsconfig.json` share two helpers, which no
+/// configuration lists. Another one lies beside the second helper and gives `@`
+/// a directory of its own.
+const fn sharing(
+    opened: [(&'static str, &'static str, &'static str); 3],
+) -> [(&'static str, &'static str, &'static str); 18] {
+    [
+        opened[0],
+        opened[1],
+        opened[2],
+        (
+            "app/tsconfig.json",
+            "json",
+            r#"{ "files": ["First.vue", "deep/Second.vue"], "compilerOptions": { "paths": { "@/*": ["./right/*"] } } }"#,
+        ),
+        (
+            "app/deep/tsconfig.json",
+            "json",
+            r#"{ "files": ["Other.vue"], "compilerOptions": { "paths": { "@/*": ["./wrong/*"] } } }"#,
+        ),
+        ("lib/helper.ts", "typescript", HELPER),
+        ("lib/Part.vue", "vue", PART),
+        ("app/deep/helper.ts", "typescript", HELPER),
+        ("app/deep/Part.vue", "vue", PART),
+        ("app/right/Body.vue", "vue", BODY),
+        ("app/right/leaf.ts", "typescript", LEAF),
+        ("app/right/next.ts", "typescript", NEXT),
+        ("app/right/given.ts", "typescript", GIVEN),
+        ("app/deep/wrong/Body.vue", "vue", BODY),
+        ("app/deep/wrong/leaf.ts", "typescript", LEAF),
+        ("app/deep/wrong/next.ts", "typescript", NEXT),
+        ("app/deep/wrong/given.ts", "typescript", GIVEN),
+        (
+            DEP,
+            "typescript",
+            "import type { Given } from '@/given'\nexport interface Dep extends Given { dep?: string }\n",
+        ),
+    ]
+}
+
+/// The configuration that lists each component and the directory it gives `@`.
+const PROGRAMS: [(&str, &str, &str); 3] = [
+    (FIRST, "app/tsconfig.json", "app/right"),
+    (SECOND, "app/tsconfig.json", "app/right"),
+    (OTHER, "app/deep/tsconfig.json", "app/deep/wrong"),
+];
+
+/// Each spot of a component, the import its answer hangs on and the file that
+/// names. `@` is the directory of the program.
+const SHARING_SPOTS: [(&str, &str, &str, &str); 8] = [
+    ("<|FarBody", "lib/helper.ts", "@/Body.vue", "@/Body.vue"),
+    ("|leaf=\"far", "lib/Part.vue", "@/leaf", "@/leaf.ts"),
+    ("|next=\"far", "@/leaf.ts", "@/next", "@/next.ts"),
+    ("|given=\"far", DEP, "@/given", "@/given.ts"),
+    ("<|Body", "app/deep/helper.ts", "@/Body.vue", "@/Body.vue"),
+    ("|leaf=\"near", "app/deep/Part.vue", "@/leaf", "@/leaf.ts"),
+    ("|next=\"near", "@/leaf.ts", "@/next", "@/next.ts"),
+    ("|given=\"near", DEP, "@/given", "@/given.ts"),
+];
+const OTHER_SPOTS: [(&str, &str, &str, &str); 1] = [("<|Body", OTHER, "@/Body.vue", "@/Body.vue")];
+
+/// Every answer is held to the file written above, so two that agree on a wrong
+/// one fail as well.
+async fn assert_leads_through_the_program(files: Fixture) {
+    let opened = &files[..3];
+    let inputs = opened.iter();
+    let inputs = inputs.map(|(path, _, text)| verter_embed::ComponentInput::new(path, *text));
+    let inputs: Vec<_> = inputs.collect();
+    let projects = verter_embed::virtual_projects(&inputs, Given(files)).expect("projects");
+    assert_eq!(projects.len(), 2);
+
+    let (_temp, service, drain_handle, _provider, workspace_id) =
+        make_definition_test_server_with_projects(
+            files,
+            crate::TypeProviderKind::Tsserver,
+            HostConfig::default(),
+            true,
+            TestProjects::Discovered,
+        )
+        .await;
+    let server = service.inner();
+    for (path, ..) in opened {
+        let uri = workspace_uri(&workspace_id, path);
+        settle_child_contracts(server, &uri, &workspace_id, &[]).await;
+    }
+    let mut wrong = Vec::new();
+    for (path, configuration, directory) in PROGRAMS {
+        let source = opened.iter().find(|(name, ..)| *name == path);
+        let source = source.expect(path).2;
+        let project = projects
+            .iter()
+            .find(|project| project.configuration.as_deref() == Some(configuration))
+            .expect(configuration);
+        let spelled = |path: &str| match path.strip_prefix('@') {
+            Some(rest) => format!("{directory}{rest}"),
+            None => path.to_owned(),
+        };
+        let spots = if path == OTHER {
+            &OTHER_SPOTS[..]
+        } else {
+            &SHARING_SPOTS[..]
+        };
+        for (spot, importer, specifier, expected) in spots {
+            let (importer, expected) = (spelled(importer), spelled(expected));
+            let what = format!("{configuration} {importer} {specifier}, from {path}");
+            let document = if importer.ends_with(".vue") {
+                format!("{importer}.ts")
+            } else {
+                importer
+            };
+            let mut named = project
+                .imports
+                .iter()
+                .filter(|import| import.importer == document && import.specifier == *specifier);
+            let target = named.next().and_then(|import| import.target.as_ref());
+            let target = target.map(|target| &*target.path);
+            if target != Some(&*expected) {
+                wrong.push(format!("project: {what}: {target:?}, not {expected}"));
+            }
+            let (before, after) = spot.split_once('|').expect("a mark");
+            let start = source.find(&format!("{before}{after}")).expect(spot);
+            let offset = start + before.len();
+            let library = library_targets(Given(files), path, source, offset);
+            let served = server_targets(server, &workspace_id, files, path, offset).await;
+            for (who, places) in [("library", &library), ("server", &served)] {
+                let leads: Vec<_> = places
+                    .iter()
+                    .map(|place| place.rsplit_once(':').expect("a place").0)
+                    .collect();
+                if leads != [&*expected] {
+                    wrong.push(format!("{who}: {what}: {places:?}, not {expected}"));
+                }
+            }
+            if library != served {
+                wrong.push(format!("{path} {spot}: {library:?} is not {served:?}"));
+            }
+        }
+    }
+    drain_handle.abort();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shared_files_lead_through_the_configuration_of_their_program() {
+    const FILES: Fixture = &sharing([IN_FIRST, IN_SECOND, IN_OTHER]);
+    assert_leads_through_the_program(FILES).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shared_files_lead_through_their_program_when_another_is_opened_first() {
+    const FILES: Fixture = &sharing([IN_OTHER, IN_SECOND, IN_FIRST]);
+    assert_leads_through_the_program(FILES).await;
+}

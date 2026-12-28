@@ -525,58 +525,9 @@ impl TestSessionBuilder {
         // tests, while provider-only behavior remains observable in dedicated tests.
         server.enable_native_hover_semantics_for_tests();
 
-        // Build a project registry from the workspace root so verter-internal
-        // definition handlers can resolve path aliases (e.g. "@/*" → "./src/*").
+        install_discovered_projects(server, &host, &workspace_id);
         let root_uri = crate::uri::path_to_file_uri_string(&workspace_id);
         let tsconfig_path_str = format!("{workspace_id}/tsconfig.json");
-        let vite_opts = verter_workspace::ViteConfigOptions::default();
-        let registry_ws = verter_workspace::FilesystemWorkspace::new(
-            verter_workspace::FilesystemOptions::default(),
-        );
-        let build_result = crate::config::ProjectRegistry::from_workspace_roots(
-            &registry_ws,
-            &[root_uri.clone()],
-            &vite_opts,
-        );
-        // Sync resolver to host's VFS so resolve_import_transient works
-        host.configure_projects(
-            build_result
-                .registry
-                .projects()
-                .iter()
-                .map(|p| p.to_ide_project_config())
-                .collect(),
-        );
-
-        // Build and install VFS workspace with published snapshot (replaces old resolver_snapshot + project_registry)
-        {
-            let vfs_ws = Arc::new(verter_workspace::FilesystemWorkspace::new(
-                verter_workspace::FilesystemOptions::default(),
-            ));
-            let vfs_vite_opts = verter_workspace::ViteConfigOptions {
-                enabled: false,
-                trusted_files: Vec::new(),
-                node_path: None,
-            };
-            let vfs_build = verter_workspace::ProjectGraph::from_workspace_roots(
-                &*vfs_ws,
-                &[workspace_id.clone()],
-                &vfs_vite_opts,
-            );
-            vfs_ws.set_project_graph(vfs_build.graph);
-            if let Some(published) = vfs_ws.load_published() {
-                let snapshot_arc = Arc::clone(&published.snapshot);
-                let views =
-                    crate::workspace_state::build_lsp_views(&*vfs_ws, &snapshot_arc, vec![]);
-                vfs_ws.publish_snapshot(verter_workspace::PublishedRoot::with_ext(
-                    snapshot_arc,
-                    Box::new(views),
-                ));
-            }
-            // This harness models completed `background_init`, including the
-            // host-side authority the rename admission gate reads.
-            server.swap_vfs_workspace_for_test(vfs_ws);
-        }
 
         // Replicate the lifecycle from `initialized()`:
         // 1. Notify the type provider about workspace folders
@@ -1747,6 +1698,52 @@ fn language_id_for(path: &str) -> String {
 // ---------------------------------------------------------------------------
 // Macro
 // ---------------------------------------------------------------------------
+
+/// Find every configuration of a workspace and publish its project to the server
+/// and the host, as a finished `background_init` leaves them.
+pub(crate) fn install_discovered_projects(
+    server: &VerterLanguageServer,
+    host: &VerterHost,
+    workspace_id: &str,
+) {
+    // A registry of the workspace root, so verter-internal definition handlers
+    // can resolve path aliases (e.g. "@/*" → "./src/*").
+    let registry_ws =
+        verter_workspace::FilesystemWorkspace::new(verter_workspace::FilesystemOptions::default());
+    let build_result = crate::config::ProjectRegistry::from_workspace_roots(
+        &registry_ws,
+        &[crate::uri::path_to_file_uri_string(workspace_id)],
+        &verter_workspace::ViteConfigOptions::default(),
+    );
+    // Sync resolver to host's VFS so resolve_import_transient works
+    let projects = build_result.registry.projects().iter();
+    host.configure_projects(projects.map(|p| p.to_ide_project_config()).collect());
+
+    let vfs_ws = Arc::new(verter_workspace::FilesystemWorkspace::new(
+        verter_workspace::FilesystemOptions::default(),
+    ));
+    let vfs_vite_opts = verter_workspace::ViteConfigOptions {
+        enabled: false,
+        trusted_files: Vec::new(),
+        node_path: None,
+    };
+    let vfs_build = verter_workspace::ProjectGraph::from_workspace_roots(
+        &*vfs_ws,
+        &[workspace_id.to_owned()],
+        &vfs_vite_opts,
+    );
+    vfs_ws.set_project_graph(vfs_build.graph);
+    if let Some(published) = vfs_ws.load_published() {
+        let snapshot_arc = Arc::clone(&published.snapshot);
+        let views = crate::workspace_state::build_lsp_views(&*vfs_ws, &snapshot_arc, vec![]);
+        vfs_ws.publish_snapshot(verter_workspace::PublishedRoot::with_ext(
+            snapshot_arc,
+            Box::new(views),
+        ));
+    }
+    // The host's rename admission gate reads the authority installed here.
+    server.swap_vfs_workspace_for_test(vfs_ws);
+}
 
 /// `file:start..end`, in bytes.
 pub(crate) fn place(path: &str, start: usize, end: usize) -> String {

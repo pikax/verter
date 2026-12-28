@@ -949,7 +949,8 @@ fn an_offset_that_starts_no_character_is_refused() {
     }
 }
 
-/// Files below a root, and a linked package beside it.
+/// Files below a root, and a linked package beside it that imports from the
+/// program around it.
 struct Linked;
 
 impl FileAccess for Linked {
@@ -958,6 +959,13 @@ impl FileAccess for Linked {
             "/kit/Button.vue" | "/work/app/node_modules/kit/Button.vue" => {
                 "<script setup>\ndefineProps(['label'])\n</script>\n"
             }
+            "/kit/Typed.vue" | "/work/app/node_modules/kit/Typed.vue" => {
+                "<script setup lang=\"ts\">\nimport type { Shape } from '@/shape'\ndefineProps<Shape>()\n</script>\n"
+            }
+            "/work/app/tsconfig.json" => {
+                r#"{ "compilerOptions": { "paths": { "@/*": ["./right/*"] } } }"#
+            }
+            "/work/app/right/shape.ts" => "export interface Shape { size?: string }\n",
             "/work/app/node_modules/kit/package.json" | "/kit/package.json" => {
                 r#"{ "name": "kit" }"#
             }
@@ -970,6 +978,122 @@ impl FileAccess for Linked {
         let rest = path.strip_prefix("/work/app/node_modules/kit/");
         Some(rest.map_or_else(|| path.to_owned(), |rest| format!("/kit/{rest}")))
     }
+}
+
+/// The component reaches everything by two barrels, which the configuration
+/// beside it or around it covers while its own does not name them. A program has
+/// one set of options, so those of the component decide for every file that is
+/// reached from it. Only a project its configuration refers to keeps its own.
+#[test]
+fn a_component_leads_through_the_configuration_of_its_program() {
+    const COVERS_ALL: &str = r#"{ "compilerOptions": { "paths": { "@/*": ["./wrong/*"] } } }"#;
+    const BARREL: &str =
+        "export { default as Body } from '@/Body.vue'\nexport { default as Part } from './Part.vue'\n";
+    const PART: &str = "<script setup lang=\"ts\">\nimport type { Dep } from 'dep'\nimport type { Leaf } from '@/leaf'\ndefineProps<Leaf & Dep>()\n</script>\n<template><p /></template>\n";
+    const LEAF: &str = "import type { Next } from '@/next'\nexport interface Leaf extends Next { leaf?: string }\n";
+    const NEXT: &str = "export interface Next { next?: string }\n";
+    const GIVEN: &str = "export interface Given { given?: string }\n";
+    const BODY: &str = "<template><p /></template>\n";
+    let files = Files::new([
+        (
+            "app/tsconfig.json",
+            r#"{ "files": ["A.vue", "deep/B.vue"], "references": [{ "path": "../ref" }], "compilerOptions": { "paths": { "@/*": ["./right/*"] } } }"#,
+        ),
+        (
+            "app/deep/tsconfig.json",
+            r#"{ "files": ["Other.vue"], "compilerOptions": { "paths": { "@/*": ["./wrong/*"] } } }"#,
+        ),
+        (
+            "app/deep/Other.vue",
+            "<script setup>\nimport './barrel'\nimport '../../lib/barrel'\n</script>",
+        ),
+        ("tsconfig.json", COVERS_ALL),
+        ("lib/tsconfig.json", COVERS_ALL),
+        ("ref/tsconfig.json", COVERS_ALL),
+        ("lib/barrel.ts", BARREL),
+        ("lib/Part.vue", PART),
+        ("app/deep/barrel.ts", BARREL),
+        ("app/deep/Part.vue", PART),
+        ("ref/Part.vue", PART),
+        (
+            "node_modules/dep/index.d.ts",
+            "import type { Given } from '@/given'\nexport interface Dep extends Given { dep?: string }\n",
+        ),
+        ("app/right/Body.vue", BODY),
+        ("app/right/leaf.ts", LEAF),
+        ("app/right/next.ts", NEXT),
+        ("app/right/given.ts", GIVEN),
+        ("app/deep/wrong/Body.vue", BODY),
+        ("app/deep/wrong/leaf.ts", LEAF),
+        ("app/deep/wrong/next.ts", NEXT),
+        ("app/deep/wrong/given.ts", GIVEN),
+        ("lib/wrong/Body.vue", BODY),
+        ("lib/wrong/leaf.ts", LEAF),
+        ("lib/wrong/next.ts", NEXT),
+        ("wrong/Body.vue", BODY),
+        ("wrong/leaf.ts", LEAF),
+        ("wrong/next.ts", NEXT),
+        ("wrong/given.ts", GIVEN),
+        ("ref/wrong/leaf.ts", LEAF),
+        ("ref/wrong/next.ts", NEXT),
+    ]);
+    // The directory of `@`: for the component, and behind the reference.
+    let programs = [
+        ("app/A.vue", "..", "./deep", "app/right"),
+        ("app/deep/B.vue", "../..", ".", "app/right"),
+        ("app/deep/Other.vue", "../..", ".", "app/deep/wrong"),
+    ];
+    let mut wrong = Vec::new();
+    for (path, up, near, program) in programs {
+        let source = format!(
+            r#"<script setup lang="ts">
+import {{ Body as FarBody, Part as FarPart }} from '{up}/lib/barrel'
+import {{ Body, Part }} from '{near}/barrel'
+import RefPart from '{up}/ref/Part.vue'
+</script>
+<template>
+  <FarBody />
+  <FarPart leaf="far" next="far" dep="far" given="far" />
+  <Body />
+  <Part leaf="near" next="near" dep="near" given="near" />
+  <RefPart leaf="ref" next="ref" />
+</template>
+"#
+        );
+        let input = ComponentInput::new(path, &source);
+        let behind = if program == "app/right" {
+            "ref/wrong"
+        } else {
+            program
+        };
+        for (spot, expected) in [
+            ("<|FarBody", format!("{program}/Body.vue")),
+            ("<|FarPart", "lib/Part.vue".to_owned()),
+            ("|leaf=\"far", format!("{program}/leaf.ts")),
+            ("|next=\"far", format!("{program}/next.ts")),
+            ("|dep=\"far", "node_modules/dep/index.d.ts".to_owned()),
+            ("|given=\"far", format!("{program}/given.ts")),
+            ("<|Body", format!("{program}/Body.vue")),
+            ("|leaf=\"near", format!("{program}/leaf.ts")),
+            ("|next=\"near", format!("{program}/next.ts")),
+            ("|given=\"near", format!("{program}/given.ts")),
+            ("|leaf=\"ref", format!("{behind}/leaf.ts")),
+            ("|next=\"ref", format!("{behind}/next.ts")),
+        ] {
+            let at = offset(&source, spot);
+            let found = navigate(&input, at, files.clone(), &NavigateOptions::new());
+            let found = found.expect("an answer");
+            let places = found.targets.iter().map(|target| {
+                let place = target.location.original();
+                place.expect("an original place").path.as_str()
+            });
+            let places: Vec<_> = places.filter(|place| *place != path).collect();
+            if places != [expected.as_str()] {
+                wrong.push(format!("{path} {spot}: {places:?}, not {expected}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[test]
@@ -986,4 +1110,16 @@ fn a_component_outside_the_root_is_read_where_it_is_stored() {
         .collect();
     assert_eq!(places, [("/kit/Button.vue", 28)]);
     assert!(matches!(found.targets[0].location, Location::Original(_)));
+}
+
+#[test]
+fn a_component_outside_the_root_leads_through_the_configuration_of_the_program() {
+    let source = "<script setup>\nimport Typed from 'kit/Typed.vue'\n</script>\n<template><Typed size=\"x\" /></template>\n";
+    let input = ComponentInput::new("/work/app/App.vue", source).with_root("/work/app");
+    let at = offset(source, "|size");
+    let found = navigate(&input, at, Linked, &NavigateOptions::new()).expect("a navigation");
+    let places = found.targets.iter().map(|target| &target.location);
+    let places: Vec<_> = places.filter_map(Location::original).collect();
+    let places: Vec<_> = places.iter().map(|at| at.path.as_str()).collect();
+    assert_eq!(places, ["/work/app/right/shape.ts"]);
 }

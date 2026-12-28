@@ -259,7 +259,7 @@ fn by_configuration(
     let supplied = ProjectFiles::new(Arc::new(files), first, given.clone());
     let mut groups: Vec<Group> = Vec::new();
     for root in roots {
-        let configuration = supplied.projects(&root).followed;
+        let configuration = supplied.followed(&root);
         let followed = |project: &Option<IdeProjectConfig>| {
             let project = project.as_ref()?;
             project.tsconfig_path.clone()

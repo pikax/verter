@@ -52,6 +52,8 @@ pub(crate) struct Session {
     /// What parsing the component reported.
     pub(crate) parse_diagnostics: Vec<HostDiagnostic>,
     files: ProjectFiles,
+    /// The configuration of the program the component was reached in.
+    program: Option<IdeProjectConfig>,
     /// The names of each file that are not only what stands there; `None` for a
     /// file whose script was not read.
     shared_names: RefCell<HashMap<String, Option<HashSet<Span>>>>,
@@ -65,11 +67,13 @@ impl Session {
         let paths = ProjectPaths::new(input.path, input.root)?;
         let source: Arc<str> = input.text()?.into();
         let files = ProjectFiles::new(files, &paths, BTreeMap::new());
-        let workspace = files.workspace(&paths, &source);
-        Self::load(files, workspace, paths, source)
+        let program = files.followed(&paths);
+        let workspace = files.workspace(&paths, &source, program.as_ref());
+        Self::load(files, workspace, program, paths, source)
     }
 
-    /// The component at `canonical_id`, over the files this one has.
+    /// The component at `canonical_id`, over the files this one has and in the
+    /// same program: which configuration lies nearest to it says nothing here.
     pub(crate) fn neighbour(&self, canonical_id: &str) -> Option<Self> {
         let path = self.paths.external(canonical_id)?;
         let paths = self.paths.around(path).or_else(|_| {
@@ -78,14 +82,16 @@ impl Session {
         });
         let paths = paths.ok()?;
         let source = self.text_of(canonical_id)?;
-        let workspace = self.files.workspace(&paths, &source);
+        let program = self.program.clone();
+        let workspace = self.files.workspace(&paths, &source, program.as_ref());
         workspace.inject_file(self.paths.file.clone(), Arc::clone(&self.source));
-        Self::load(self.files.clone(), workspace, paths, source).ok()
+        Self::load(self.files.clone(), workspace, program, paths, source).ok()
     }
 
     fn load(
         files: ProjectFiles,
         workspace: MemoryWorkspace,
+        program: Option<IdeProjectConfig>,
         paths: ProjectPaths,
         source: Arc<str>,
     ) -> Result<Self, AnalyzeError> {
@@ -131,6 +137,7 @@ impl Session {
             svelte,
             parse_diagnostics: update.diagnostics.diagnostics.clone(),
             files,
+            program,
             shared_names: RefCell::default(),
         })
     }
@@ -264,17 +271,23 @@ impl ProjectFiles {
         }
     }
 
-    /// A workspace over the project around the file `paths` names, holding
-    /// `source`.
-    pub(crate) fn workspace(&self, paths: &ProjectPaths, source: &Arc<str>) -> MemoryWorkspace {
-        let workspace = self.workspace_of(&paths.root, self.projects(paths).resolver);
+    /// A workspace of the program with the configuration `program`, holding
+    /// `source` as the file `paths` names.
+    fn workspace(
+        &self,
+        paths: &ProjectPaths,
+        source: &Arc<str>,
+        program: Option<&IdeProjectConfig>,
+    ) -> MemoryWorkspace {
+        let projects = projects_of(&self.unconfigured(&paths.root), program, &paths.root);
+        let workspace = self.workspace_of(&paths.root, projects);
         workspace.inject_file(paths.file.clone(), Arc::clone(source));
         workspace
     }
 
-    /// The projects around the file `paths` names.
-    pub(crate) fn projects(&self, paths: &ProjectPaths) -> Projects {
-        projects(&self.unconfigured(&paths.root), paths)
+    /// The configuration the file `paths` names follows.
+    pub(crate) fn followed(&self, paths: &ProjectPaths) -> Option<IdeProjectConfig> {
+        followed(&self.unconfigured(&paths.root), paths)
     }
 
     /// A workspace over `projects`, in which nothing above `root` is looked up.
@@ -350,7 +363,7 @@ impl ProjectFiles {
 
     /// The configuration that decides the options of the file `paths` names.
     pub(crate) fn configuration(&self, paths: &ProjectPaths) -> Option<String> {
-        self.projects(paths).followed?.tsconfig_path
+        self.followed(paths)?.tsconfig_path
     }
 
     /// What `configuration` brings into its programs without an import.
@@ -699,25 +712,16 @@ impl SuppliedFileSource for CallerFiles {
     }
 }
 
-/// The projects around one file.
-pub(crate) struct Projects {
-    /// Those imports are resolved with: every configuration looked at, and a
-    /// project without configuration for the files none of them covers.
-    resolver: Vec<IdeProjectConfig>,
-    /// The configuration the file follows.
-    pub(crate) followed: Option<IdeProjectConfig>,
-}
-
-/// The projects around the file `paths` names. The configurations are the
+/// The configuration that the file `paths` names follows. Looked at are the
 /// nearest one and those it references, then the ones in the directories above
 /// until one of them owns the file.
 ///
 /// Which one owns it is the workspace's own decision, the one an editor makes.
 /// A file none of them owns has no project there; here it follows the nearest
 /// configuration, since the caller asked about this very file.
-fn projects(workspace: &MemoryWorkspace, paths: &ProjectPaths) -> Projects {
+fn followed(workspace: &MemoryWorkspace, paths: &ProjectPaths) -> Option<IdeProjectConfig> {
     let file = CanonicalPath::new(&paths.file);
-    let mut resolver: Vec<IdeProjectConfig> = Vec::new();
+    let mut seen: Vec<IdeProjectConfig> = Vec::new();
     let mut owner = None;
     for directory in paths.directories() {
         let Some(config) = ["tsconfig.json", "jsconfig.json"]
@@ -727,8 +731,8 @@ fn projects(workspace: &MemoryWorkspace, paths: &ProjectPaths) -> Projects {
         else {
             continue;
         };
-        add_with_references(workspace, &config, &paths.root, &mut resolver);
-        let configurations: Vec<_> = resolver
+        add_with_references(workspace, &config, &paths.root, &mut seen);
+        let configurations: Vec<_> = seen
             .iter()
             .filter_map(|project| project.tsconfig_path.clone())
             .collect();
@@ -745,7 +749,7 @@ fn projects(workspace: &MemoryWorkspace, paths: &ProjectPaths) -> Projects {
                 .map(|path| path.as_str().to_owned());
             break;
         }
-        let ends_search = resolver.iter().any(|project| {
+        let ends_search = seen.iter().any(|project| {
             project.tsconfig_path.as_ref() == Some(&config)
                 && project.compiler_options.disable_solution_searching
         });
@@ -753,22 +757,33 @@ fn projects(workspace: &MemoryWorkspace, paths: &ProjectPaths) -> Projects {
             break;
         }
     }
-    let mut uncovered = ide_project_config(paths.root.clone(), paths.root.clone(), None);
-    let followed = match owner {
-        Some(owner) => resolver
-            .iter()
-            .find(|project| project.tsconfig_path.as_ref() == Some(&owner))
-            .cloned(),
-        None => {
-            let nearest = resolver.first().cloned();
-            if let Some(nearest) = &nearest {
-                uncovered.compiler_options = nearest.compiler_options.clone();
-            }
-            nearest
+    match owner {
+        Some(owner) => seen
+            .into_iter()
+            .find(|project| project.tsconfig_path.as_ref() == Some(&owner)),
+        None => seen.into_iter().next(),
+    }
+}
+
+/// What a program with the configuration `followed` resolves its imports with.
+/// TypeScript gives a program one set of options, for whatever file it reaches,
+/// also one that another configuration covers. Only the files of a project it
+/// refers to keep the options of that project.
+fn projects_of(
+    workspace: &MemoryWorkspace,
+    followed: Option<&IdeProjectConfig>,
+    root: &str,
+) -> Vec<IdeProjectConfig> {
+    let mut projects = Vec::new();
+    let mut uncovered = ide_project_config(root.to_owned(), root.to_owned(), None);
+    if let Some(followed) = followed {
+        uncovered.compiler_options = followed.compiler_options.clone();
+        if let Some(config) = &followed.tsconfig_path {
+            add_with_references(workspace, config, root, &mut projects);
         }
-    };
-    resolver.push(uncovered);
-    Projects { resolver, followed }
+    }
+    projects.push(uncovered);
+    projects
 }
 
 /// The project of `config` alone.

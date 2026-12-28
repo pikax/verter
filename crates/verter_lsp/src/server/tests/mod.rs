@@ -2095,10 +2095,45 @@ pub(super) async fn make_definition_test_server_with_config(
     Arc<MockTypeProvider>,
     String,
 ) {
+    make_definition_test_server_with_projects(
+        files,
+        kind,
+        host_config,
+        enable_semantic_analysis,
+        TestProjects::OfTheRoot,
+    )
+    .await
+}
+
+/// The projects a definition test server works with.
+enum TestProjects {
+    /// One, which holds every file of the workspace and has no options.
+    OfTheRoot,
+    /// Those the server finds: one for each `tsconfig.json` of the fixture.
+    Discovered,
+}
+
+/// Build a definition test server that opens `files`, the configurations among
+/// them aside, in the order they are given.
+async fn make_definition_test_server_with_projects(
+    files: &[(&str, &str, &str)],
+    kind: crate::TypeProviderKind,
+    host_config: HostConfig,
+    enable_semantic_analysis: bool,
+    projects: TestProjects,
+) -> (
+    tempfile::TempDir,
+    tower_lsp_server::LspService<VerterLanguageServer>,
+    tokio::task::JoinHandle<()>,
+    Arc<MockTypeProvider>,
+    String,
+) {
     let temp = tempfile::tempdir().expect("temp dir");
     let workspace = temp.path().join("workspace");
     std::fs::create_dir_all(&workspace).expect("workspace dir");
-    std::fs::write(workspace.join("tsconfig.json"), "{}").expect("write tsconfig");
+    if matches!(projects, TestProjects::OfTheRoot) {
+        std::fs::write(workspace.join("tsconfig.json"), "{}").expect("write tsconfig");
+    }
 
     // The harness models a real workspace: Svelte fixtures reference the
     // `svelte` package (statement imports AND binding-less inline
@@ -2169,22 +2204,30 @@ pub(super) async fn make_definition_test_server_with_config(
     if enable_semantic_analysis {
         server.documents.set_semantic_analysis_enabled(true);
     }
-    let ide_project = verter_workspace::ide_project_config(
-        workspace_id.clone(),
-        workspace_id.clone(),
-        Some(format!("{workspace_id}/tsconfig.json")),
-    );
-    // Sync resolver to host's VFS so resolve_import_transient works
-    host.configure_projects(vec![ide_project]);
-    install_test_resolver_for_root(
-        server,
-        &workspace_id,
-        Some(&format!("{workspace_id}/tsconfig.json")),
-    );
+    match projects {
+        TestProjects::OfTheRoot => {
+            let ide_project = verter_workspace::ide_project_config(
+                workspace_id.clone(),
+                workspace_id.clone(),
+                Some(format!("{workspace_id}/tsconfig.json")),
+            );
+            // Sync resolver to host's VFS so resolve_import_transient works
+            host.configure_projects(vec![ide_project]);
+            install_test_resolver_for_root(
+                server,
+                &workspace_id,
+                Some(&format!("{workspace_id}/tsconfig.json")),
+            );
+        }
+        TestProjects::Discovered => {
+            crate::test_harness::install_discovered_projects(server, &host, &workspace_id);
+        }
+    }
 
     let mut semantic_ready = server.documents.subscribe_semantic_ready();
     let mut scheduled_semantic = 0usize;
-    for (relative_path, language_id, source) in files {
+    let opened = files.iter().filter(|(_, language, _)| *language != "json");
+    for (relative_path, language_id, source) in opened {
         let canonical_id = format!("{workspace_id}/{relative_path}");
         let uri = crate::uri::path_to_file_uri(&canonical_id).expect("file uri");
         let _ = server.documents.did_open(&TextDocumentItem {
