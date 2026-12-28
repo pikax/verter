@@ -141,6 +141,10 @@ that name and nothing else. It is `false` where
   is passed on through a function called on the spot, a member, a
   spread or a class, as in `need((() => ({ ready }))())` or
   `[{ ready }].forEach(need)`, if anything is asked there;
+- the name is that of a member that a type which the class or the interface
+  extends or implements has as well, such as `part` in
+  `class Entry implements Row { part = 1 }`, or may have, as nobody knows what is
+  in it;
 - the range is part of a name, such as `size` of `max-size`;
 - the range is that of a larger construct, such as a `defineModel` call that
   names no model, or a component, which is its whole file.
@@ -154,8 +158,17 @@ one. In
 a variable with a type, a JSDoc `@type` included, `ready` is not, and neither is
 any key in the template. A name like `default` or `prototype` never is.
 
+In the same way a member is `exact` there only in a class or an interface that
+neither extends nor implements anything, a JSDoc `@implements` included. In one
+that does, no member is but a private one like `#part`, and no key of a type
+written in a member either. Of a class that is an expression the members count
+as the keys of an object do.
+
 What becomes of an object after a variable has it is not followed: with
 `const state = { ready }`, the key is `exact` even if `need(state)` asks for it.
+Nor is what becomes of the instances of a class, of a type that is written out as
+in `const row: { ready: boolean } = other`, or of an interface that is declared
+once more elsewhere.
 
 To change a name everywhere, pass the locations to `edit_targets`:
 
@@ -258,8 +271,8 @@ let place = compiled.script.locate(ByteRange::new(start, start + "total".len()))
 
 A place is `exact` only where the output is a copy of one whole name. A word in a
 comment, in text or in a longer string, such as `total` in `'billing.total'`, is
-no name, and the key of an object that a type may ask for is
-[not `exact` either](#locations).
+no name, and the key of an object or the member of a class that another type may
+have as well is [not `exact` either](#locations).
 
 ### What does not compile
 

@@ -7,21 +7,27 @@
 //! among them is not one.
 //!
 //! Neither is a name that something else decides: one that the language gives,
-//! and the key of an object that a type may ask for. No type is known here, so
-//! a key counts only where the syntax shows that nothing asks for it: in an
-//! object that a variable without a type is made with.
+//! the key of an object that a type may ask for, and a member that another
+//! type may declare as well. No type is known here, so a key counts only where
+//! the syntax shows that nothing asks for it: in an object that a variable
+//! without a type is made with, and in a class or an interface that neither
+//! extends nor implements anything.
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    AssignmentTargetPropertyIdentifier, BindingIdentifier, BindingPattern, BindingProperty,
-    ComputedMemberExpression, Declaration, ExportDeclaration, ExportSpecifier, Expression,
-    FormalParameter, IdentifierName, IdentifierReference, ImportAttribute, ImportSpecifier,
-    JSXIdentifier, JSXNamespacedName, LabelIdentifier, ObjectProperty, PrivateIdentifier, Program,
-    PropertyKey, StaticMemberExpression, StringLiteral, TSTypeAnnotation, TemplateLiteral,
-    VariableDeclaration, VariableDeclarationKind,
+    AccessorProperty, AssignmentTargetPropertyIdentifier, BindingIdentifier, BindingPattern,
+    BindingProperty, Class, ComputedMemberExpression, Declaration, ExportDeclaration,
+    ExportDefaultDeclaration, ExportDefaultDeclarationKind, ExportSpecifier, Expression,
+    FormalParameter, FunctionBody, IdentifierName, IdentifierReference, ImportAttribute,
+    ImportSpecifier, JSXIdentifier, JSXNamespacedName, LabelIdentifier, MethodDefinition,
+    ObjectProperty, PrivateIdentifier, Program, PropertyDefinition, PropertyKey,
+    StaticMemberExpression, StringLiteral, TSInterfaceDeclaration, TSMethodSignature,
+    TSPropertySignature, TSTypeAnnotation, TemplateLiteral, VariableDeclaration,
+    VariableDeclarationKind,
 };
 use oxc_ast_visit::{walk, Visit};
 use oxc_span::{GetSpan, SourceType};
+use oxc_syntax::scope::ScopeFlags;
 use verter_span::Span;
 
 use super::vue::parse_generic;
@@ -147,6 +153,8 @@ pub struct NameVisitor<'s> {
     exported: Option<u32>,
     /// Whether nothing asks for the keys of an object that comes next.
     unasked: bool,
+    /// Whether another type may declare the members that come next as well.
+    inherited: bool,
     pub names: Names,
 }
 
@@ -160,6 +168,7 @@ impl<'s> NameVisitor<'s> {
             typing_comments: None,
             exported: None,
             unasked: false,
+            inherited: false,
             names: Names::default(),
         }
     }
@@ -196,6 +205,15 @@ impl<'s> NameVisitor<'s> {
         let span = self.absolute(span);
         self.names.shared.push(span);
     }
+
+    /// Add the key of a member, unless another type may declare the member as
+    /// well. A private name is of its class alone.
+    fn add_member_key(&mut self, key: &PropertyKey<'_>) {
+        let own = matches!(key, PropertyKey::PrivateIdentifier(_)) || !is_written_key(key);
+        if own || !self.inherited {
+            self.visit_property_key(key);
+        }
+    }
 }
 
 fn is_module_exports(object: &Expression<'_>, member: &str) -> bool {
@@ -220,24 +238,37 @@ struct TypingComments {
     starts: Vec<u32>,
     /// Where the token starts that each stands before, in source order.
     before: Vec<u32>,
+    /// The same of those that say what a class implements.
+    before_class: Vec<u32>,
 }
 
 impl TypingComments {
     fn of(program: &Program<'_>) -> Self {
-        let typing = program.comments.iter().filter(|comment| {
+        let mut found = Self {
+            starts: Vec::new(),
+            before: Vec::new(),
+            before_class: Vec::new(),
+        };
+        for comment in &program.comments {
             let text = comment.content_span().source_text(program.source_text);
-            ["@type", "@satisfies", "@enum"].iter().any(|tag| {
+            let has = |tag: &str| {
                 text.match_indices(tag).any(|(at, _)| {
                     // `@typedef` is another one.
                     !text[at + tag.len()..].starts_with(|next: char| next.is_ascii_alphanumeric())
                 })
-            })
-        });
-        let (starts, mut before): (Vec<_>, Vec<_>) = typing
-            .map(|comment| (comment.span.start, comment.attached_to))
-            .unzip();
-        before.sort_unstable();
-        Self { starts, before }
+            };
+            let implements = has("@implements");
+            if implements {
+                found.before_class.push(comment.attached_to);
+            }
+            if implements || ["@type", "@satisfies", "@enum"].into_iter().any(has) {
+                found.starts.push(comment.span.start);
+                found.before.push(comment.attached_to);
+            }
+        }
+        found.before.sort_unstable();
+        found.before_class.sort_unstable();
+        found
     }
 
     /// Whether one stands before or in the statement from `start` to `end`.
@@ -245,6 +276,12 @@ impl TypingComments {
         let next = self.starts.partition_point(|&at| at < start);
         self.starts.get(next).is_some_and(|&at| at < end)
             || self.before.binary_search(&start).is_ok()
+    }
+
+    /// Whether one before the class that starts at `start` names a type that
+    /// the class implements.
+    fn may_implement(&self, start: u32) -> bool {
+        self.before_class.binary_search(&start).is_ok()
     }
 }
 
@@ -318,10 +355,113 @@ impl<'a> Visit<'a> for NameVisitor<'_> {
     fn visit_import_attribute(&mut self, _: &ImportAttribute<'a>) {}
 
     fn visit_export_declaration(&mut self, it: &ExportDeclaration<'a>) {
-        if let Declaration::VariableDeclaration(_) = &it.declaration {
+        if let Declaration::VariableDeclaration(_) | Declaration::ClassDeclaration(_) =
+            &it.declaration
+        {
             self.exported = Some(it.span.start);
         }
         walk::walk_export_declaration(self, it);
+    }
+
+    fn visit_export_default_declaration(&mut self, it: &ExportDefaultDeclaration<'a>) {
+        if let ExportDefaultDeclarationKind::ClassDeclaration(_) = &it.declaration {
+            self.exported = Some(it.span.start);
+        }
+        walk::walk_export_default_declaration(self, it);
+    }
+
+    fn visit_class(&mut self, it: &Class<'a>) {
+        let start = self.exported.take().unwrap_or(it.span.start);
+        let noted = self.typing_comments.as_ref().is_none_or(|comments| {
+            comments.may_implement(start) || comments.may_implement(it.span.start)
+        });
+        // A type can ask for the class that an expression makes.
+        let asked = it.is_expression() && !self.unasked;
+        let unasked = std::mem::replace(&mut self.unasked, false);
+        let inherited = std::mem::replace(&mut self.inherited, false);
+        self.visit_decorators(&it.decorators);
+        if let Some(name) = &it.id {
+            self.visit_binding_identifier(name);
+        }
+        if let Some(parameters) = &it.type_parameters {
+            self.visit_ts_type_parameter_declaration(parameters);
+        }
+        if let Some(heritage) = &it.heritage {
+            self.visit_class_heritage(heritage);
+        }
+        self.visit_ts_class_implements_list(&it.implements);
+        self.inherited = it.heritage.is_some() || !it.implements.is_empty() || noted || asked;
+        self.visit_class_body(&it.body);
+        self.inherited = inherited;
+        self.unasked = unasked;
+    }
+
+    fn visit_ts_interface_declaration(&mut self, it: &TSInterfaceDeclaration<'a>) {
+        let inherited = std::mem::replace(&mut self.inherited, false);
+        self.visit_binding_identifier(&it.id);
+        if let Some(parameters) = &it.type_parameters {
+            self.visit_ts_type_parameter_declaration(parameters);
+        }
+        self.visit_ts_interface_heritages(&it.extends);
+        self.inherited = !it.extends.is_empty();
+        self.visit_ts_interface_body(&it.body);
+        self.inherited = inherited;
+    }
+
+    /// What a member does is its own.
+    fn visit_function_body(&mut self, it: &FunctionBody<'a>) {
+        let inherited = std::mem::replace(&mut self.inherited, false);
+        walk::walk_function_body(self, it);
+        self.inherited = inherited;
+    }
+
+    fn visit_property_definition(&mut self, it: &PropertyDefinition<'a>) {
+        self.visit_decorators(&it.decorators);
+        self.add_member_key(&it.key);
+        if let Some(annotation) = &it.type_annotation {
+            self.visit_ts_type_annotation(annotation);
+        }
+        if let Some(value) = &it.value {
+            self.visit_expression(value);
+        }
+    }
+
+    fn visit_accessor_property(&mut self, it: &AccessorProperty<'a>) {
+        self.visit_decorators(&it.decorators);
+        self.add_member_key(&it.key);
+        if let Some(annotation) = &it.type_annotation {
+            self.visit_ts_type_annotation(annotation);
+        }
+        if let Some(value) = &it.value {
+            self.visit_expression(value);
+        }
+    }
+
+    fn visit_method_definition(&mut self, it: &MethodDefinition<'a>) {
+        self.visit_decorators(&it.decorators);
+        self.add_member_key(&it.key);
+        self.visit_function(&it.value, ScopeFlags::Function);
+    }
+
+    fn visit_ts_property_signature(&mut self, it: &TSPropertySignature<'a>) {
+        self.add_member_key(&it.key);
+        if let Some(annotation) = &it.type_annotation {
+            self.visit_ts_type_annotation(annotation);
+        }
+    }
+
+    fn visit_ts_method_signature(&mut self, it: &TSMethodSignature<'a>) {
+        self.add_member_key(&it.key);
+        if let Some(parameters) = &it.type_parameters {
+            self.visit_ts_type_parameter_declaration(parameters);
+        }
+        if let Some(this) = &it.this_param {
+            self.visit_ts_this_parameter(this);
+        }
+        self.visit_formal_parameters(&it.params);
+        if let Some(annotation) = &it.return_type {
+            self.visit_ts_type_annotation(annotation);
+        }
     }
 
     fn visit_variable_declaration(&mut self, it: &VariableDeclaration<'a>) {
@@ -349,6 +489,7 @@ impl<'a> Visit<'a> for NameVisitor<'_> {
         self.unasked &= match it {
             Expression::ObjectExpression(_)
             | Expression::ArrayExpression(_)
+            | Expression::ClassExpression(_)
             | Expression::ParenthesizedExpression(_) => true,
             Expression::TSAsExpression(cast) => cast.type_annotation.is_const_type_reference(),
             Expression::TSTypeAssertion(cast) => cast.type_annotation.is_const_type_reference(),

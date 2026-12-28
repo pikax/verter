@@ -385,7 +385,7 @@ const fixed = { fixed: [({ nested: 1 })], ['quoted']: { more: 2 } } as const
 need({ given: 1 }), (state.later = { later: 1 })
 const made = ref({ made: 1 }), { taken } = { taken: 1 }
 const run = () => ({ result: 1 }), picked = fixed ? { picked: 1 } : null
-class Entry implements Row { part = { part: 1 } }
+class Entry { part = { part: 1 } }
 const linked = { __proto__: null, [fixed.length]: 1, plain() { return { local: 1 } } }
 </script>
 <template>
@@ -410,7 +410,7 @@ const linked = { __proto__: null, [fixed.length]: 1, plain() { return { local: 1
         ("{ |taken|: 1 }", false),
         ("{ |result|: 1 }", false),
         ("{ |picked|: 1 }", false),
-        ("Row { |part| =", true),
+        ("Entry { |part| =", true),
         ("{ |part|: 1 }", false),
         ("{ |__proto__|: null", false),
         ("[|fixed|.length]: 1", true),
@@ -443,6 +443,95 @@ const said = { seventh: 1 }
         ("{ |fifth|: 1", false),
         ("{ |sixth|: 1", true),
         ("{ |seventh|: 1", true),
+    ];
+    assert_names("src/Panel.vue", source, &names);
+}
+
+/// A member of a class or an interface can be the one that the class implements
+/// or that either of them overrides, and then that one has the name as well. The
+/// same goes for the types written in it.
+#[test]
+fn a_member_that_another_type_may_declare_is_no_edit_target() {
+    let source = r#"<script lang="ts">
+interface Row { part: number; size: { wide: number }; run(by: { times: number }): void }
+interface Long extends Row { length: number; stretch(by: { amount: number }): void }
+const kept = 'kept'
+class Entry<T extends { id: number }> implements Row {
+  part = 1; #own = 2; ['quoted'] = 3; [kept] = 4
+  size = { wide: 5 } as { wide: number }
+  get total() { return this.part + this.#own }
+  run(by: { times: number }) { const local: { inner: number } = { inner: by.times }; return local }
+}
+abstract class Late extends Entry<Row & { id: 1 }> {
+  abstract open: { deep: number }; accessor late = 1; static made = 2
+  constructor(readonly given: number) { super(); class Free { free = given } }
+  nested = class { below = 1 }
+}
+class Plain { alone = 1; act(by: { count: number }) {} }
+export const written = class { fresh = 1 }, listed = [class { second = 2 }]
+export const typed: new () => Row = class { third = 3 }, handed = need(class { fourth = 4 })
+</script>
+<template><p>{{ kept }}</p></template>
+"#;
+    let names = [
+        ("Row { |part|: number", true),
+        ("|size|: { wide: number }; run", true),
+        ("size: { |wide|: number }; run", true),
+        ("|run|(by: { times: number }): void", true),
+        ("run(by: { |times|: number }): void", true),
+        ("Row { |length|: number", false),
+        ("|stretch|(by", false),
+        ("stretch(|by|", true),
+        ("{ |amount|: number }", false),
+        ("extends { |id|: number }", true),
+        ("  |part| = 1", false),
+        ("|#own| = 2", true),
+        ("['|quoted|'] =", false),
+        ("[|kept|] =", true),
+        ("|size| = { wide", false),
+        ("as { |wide|: number }", false),
+        ("get |total|()", false),
+        ("this.|part| +", true),
+        ("|run|(by: { times: number }) {", false),
+        ("run(by: { |times|: number }) {", false),
+        ("const local: { |inner|: number }", true),
+        ("abstract |open|:", false),
+        ("open: { |deep|:", false),
+        ("accessor |late| =", false),
+        ("static |made| =", false),
+        ("Free { |free| =", true),
+        ("|nested| = class", false),
+        ("class { |below| = 1", false),
+        ("Plain { |alone| =", true),
+        ("|act|(by", true),
+        ("{ |count|: number }", true),
+        ("class { |fresh| =", true),
+        ("[class { |second| =", true),
+        ("class { |third| =", false),
+        ("class { |fourth| =", false),
+    ];
+    assert_names("src/Panel.vue", source, &names);
+
+    // In JavaScript a comment can say what a class implements.
+    let source = r#"<script>
+/** @implements {Row} */
+class First { first = 1 }
+/** @implements {Row} */
+export class Second { second = 1 }
+/** A plain one, unlike what @implementsRow says. */
+export class Third { /** @type {number} */ third = 1 }
+export const made = /** @implements {Row} */ (class { fourth = 1 })
+/** @implements {Row} */
+export default class { fifth = 1 }
+</script>
+<template><p>{{ 1 }}</p></template>
+"#;
+    let names = [
+        ("First { |first| =", false),
+        ("Second { |second| =", false),
+        ("*/ |third| =", true),
+        ("class { |fourth| =", false),
+        ("class { |fifth| =", false),
     ];
     assert_names("src/Panel.vue", source, &names);
 }

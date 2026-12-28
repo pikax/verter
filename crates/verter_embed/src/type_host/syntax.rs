@@ -28,6 +28,7 @@ mod kind {
     pub(super) const THIS: u32 = 109;
     /// `private`, `protected`, `public`, `readonly` and `override`.
     pub(super) const PROPERTY_MODIFIERS: &[u32] = &[122, 123, 124, 148, 164];
+    pub(super) const STATIC: u32 = 125;
     pub(super) const ASTERISK: u32 = 41;
     /// `,` and `&&`, which leave no object of what is on their left.
     pub(super) const RIGHT_ONLY: &[u32] = &[27, 55];
@@ -69,6 +70,7 @@ mod kind {
     pub(super) const VARIABLES: u32 = 263;
     pub(super) const FUNCTION: u32 = 264;
     pub(super) const CLASS: u32 = 265;
+    pub(super) const INTERFACE: u32 = 266;
     pub(super) const MODULE: u32 = 269;
     pub(super) const IMPORT_SPECIFIER: u32 = 278;
     pub(super) const EXPORT_ASSIGNMENT: u32 = 279;
@@ -96,6 +98,8 @@ mod kind {
     pub(super) const SOURCE_FILE: u32 = 308;
     pub(super) const JSDOC: RangeInclusive<u32> = 309..=344;
     pub(super) const JSDOC_SIGNATURE: u32 = 319;
+    /// What a class or an interface has: properties, methods, accessors.
+    pub(super) const MEMBERS: RangeInclusive<u32> = 173..=180;
     /// Methods, constructors, accessors, signatures, function types,
     /// functions.
     pub(super) const FUNCTIONS: &[RangeInclusive<u32>] =
@@ -146,6 +150,18 @@ pub(super) enum Given {
     Value(NodeId),
     /// By the type written for a parameter of a function.
     Parameter(NodeId),
+}
+
+/// A name that a type may have as well.
+pub(super) enum Shared<'a> {
+    /// The key of the element of an object literal with the handle `element`.
+    Key { key: NodeId, element: String },
+    /// That of a member, where `declaring` stand for the types that the class
+    /// or the interface it is in extends or implements.
+    Member {
+        name: &'a str,
+        declaring: Vec<NodeId>,
+    },
 }
 
 /// The syntax tree of one file of a program.
@@ -640,12 +656,50 @@ impl Tree {
             && part.is_some_and(|part| self.is_in(part, node))
     }
 
-    /// The key of an object literal that names the declaration at `index`, and
-    /// the handle of the element it is of.
-    pub(super) fn key_at(&self, index: u32) -> Option<(NodeId, String)> {
-        let name = self.name_of(self.table.node(index)?)?;
-        self.key_of(name)?;
-        Some((name, self.handle(self.table.parent(name)?)))
+    /// The name of the declaration at `index`, if a type may have it as well.
+    pub(super) fn shared_at(&self, index: u32) -> Option<Shared<'_>> {
+        let declared = self.table.node(index)?;
+        let key = self.name_of(declared)?;
+        if self.key_of(key).is_some() {
+            let element = self.handle(self.table.parent(key)?);
+            return Some(Shared::Key { key, element });
+        }
+        let name = self.key_text(key)?;
+        let declaring = self.inherited_by(declared)?;
+        Some(Shared::Member { name, declaring })
+    }
+
+    /// What stands for the types that `member` may have its name from: those
+    /// that the class or the interface it is in extends or implements, and for
+    /// a static member the class that is extended.
+    fn inherited_by(&self, member: NodeId) -> Option<Vec<NodeId>> {
+        let around = self.table.parent(member)?;
+        let inherits = matches!(
+            self.table.kind(around),
+            kind::CLASS | kind::CLASS_EXPRESSION | kind::INTERFACE
+        );
+        if !inherits || !kind::MEMBERS.contains(&self.table.kind(member)) {
+            return None;
+        }
+        let is_static = self
+            .parts_of(member)
+            .any(|part| self.table.kind(part) == kind::STATIC);
+        let clauses = self
+            .parts_of(around)
+            .filter(|part| self.table.kind(*part) == kind::HERITAGE);
+        let found = if is_static {
+            clauses
+                .filter(|clause| {
+                    let text = self.text(*clause);
+                    text.is_some_and(|text| text.starts_with("extends"))
+                })
+                .flat_map(|clause| self.parts_of(clause))
+                .filter_map(|extended| self.table.children(extended).next())
+                .collect()
+        } else {
+            clauses.flat_map(|clause| self.parts_of(clause)).collect()
+        };
+        Some(found)
     }
 
     /// The innermost call whose callee is or ends in `node`. A component's tag

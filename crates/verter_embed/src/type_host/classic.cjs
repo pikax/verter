@@ -361,7 +361,7 @@ function describe(checker, declaration) {
     file: source.fileName,
     range: range(declaration),
     name: range(name ?? declaration),
-    exact: isOwnName(name) && !fillsProperty(checker, name),
+    exact: isOwnName(name) && !fillsProperty(checker, name) && !isInherited(checker, name),
   };
 }
 
@@ -421,6 +421,35 @@ function fillsProperty(checker, name) {
     passed.types.some((type) => propertiesOf(checker, type, key).length > 0) ||
     isAskedElsewhere(checker, element.parent)
   );
+}
+
+/**
+ * Whether `name`, that of a member, can be that of one in a type that the class
+ * or the interface around it extends or implements.
+ */
+function isInherited(checker, name) {
+  const member = name.parent;
+  if (member.name !== name || !ts.isIdentifier(name)) return false;
+  if (!ts.isClassElement(member) && !ts.isTypeElement(member)) return false;
+  const around = member.parent;
+  if (!ts.isClassLike(around) && !ts.isInterfaceDeclaration(around)) return false;
+  const clauses = around.heritageClauses ?? [];
+  const isStatic = ts.getCombinedModifierFlags(member) & ts.ModifierFlags.Static;
+  // The class that is extended has the static members, its type the others.
+  const declaring = isStatic
+    ? clauses
+        .filter((clause) => clause.token === ts.SyntaxKind.ExtendsKeyword)
+        .flatMap((clause) => clause.types.map((type) => type.expression))
+    : [
+        ...clauses.flatMap((clause) => clause.types),
+        ...ts.getJSDocImplementsTags(around).map((tag) => tag.class),
+      ];
+  return declaring.some((node) => {
+    const type = checker.getTypeAtLocation(node);
+    // Nobody knows what is in some.
+    const unknown = type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown);
+    return unknown || checker.getPropertyOfType(type, name.text) !== undefined;
+  });
 }
 
 /**

@@ -288,7 +288,7 @@ impl CompiledText {
     /// Where the text at `range` of [`code`](Self::code) was written.
     ///
     /// The answer is exact where the text is a copy of one whole name that no
-    /// type may ask for (see [`OriginalLocation::exact`](crate::OriginalLocation::exact)).
+    /// other type may have as well (see [`OriginalLocation::exact`](crate::OriginalLocation::exact)).
     /// Otherwise it is the place the text stands for, empty and not exact, or
     /// a generated one where it stands for nothing written. The document of
     /// that is the specifier of a style, and the component's path for the

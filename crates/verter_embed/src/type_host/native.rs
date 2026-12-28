@@ -24,7 +24,7 @@ use verter_tsgo_api::{AccessibleEntries, EngineFiles, ReadFileResult, TsgoApiErr
 
 use super::query::{Ask, QueryKind, RawDeclaration, RawSignature, Said};
 use super::sources::Sources;
-use super::syntax::{Argument, Given, Handle, Step, Taken, Tree};
+use super::syntax::{Argument, Given, Handle, Shared, Step, Taken, Tree};
 use super::worker::{Engine, Failure, Start};
 use super::TypeHostError;
 
@@ -215,13 +215,20 @@ impl Engine for Native {
             .filter_map(|handle| {
                 let declared = Handle::parse(handle)?;
                 let tree = program.trees.get(declared.file)?.as_ref()?;
-                Some((handle, tree, tree.key_at(declared.index)?))
+                Some((handle, tree, tree.shared_at(declared.index)?))
             })
             .collect();
         let work: Vec<Work<'_, Result<bool, Failure>>> = keys
             .iter()
-            .map(|(_, tree, (key, element))| -> Work<'_, _> {
-                Box::pin(questions.fills_property(tree, *key, element))
+            .map(|(_, tree, shared)| -> Work<'_, _> {
+                match shared {
+                    Shared::Key { key, element } => {
+                        Box::pin(questions.fills_property(tree, *key, element))
+                    }
+                    Shared::Member { name, declaring } => {
+                        Box::pin(questions.is_inherited(tree, name, declaring))
+                    }
+                }
             })
             .collect();
         let fills = questions
@@ -486,7 +493,7 @@ impl Found {
     }
 
     /// The answer, where the names of the declarations `filling` are those of
-    /// a property expected there.
+    /// a property expected there or of a member inherited.
     fn said(self, trees: &Trees, filling: &BTreeSet<String>) -> Result<Said, Failure> {
         let one = |handle: &String| -> Result<RawDeclaration, Failure> {
             let found = Handle::parse(handle).and_then(|handle| {
@@ -722,6 +729,29 @@ impl Questions {
             }
         }
         self.is_asked_elsewhere(tree, literal).await
+    }
+
+    /// Whether a type that one of `declaring` stands for has a member `name`, or
+    /// may have one, as nobody knows what is in it.
+    async fn is_inherited(
+        &self,
+        tree: &Tree,
+        name: &str,
+        declaring: &[NodeId],
+    ) -> Result<bool, Failure> {
+        for node in declaring {
+            let asked = json!({ "location": tree.handle(*node) });
+            let found: Option<Type> = self.ask("getTypeAtLocation", asked).await?;
+            let Some(found) = found.filter(|found| found.flags & ANY_OR_UNKNOWN == 0) else {
+                return Ok(true);
+            };
+            let asked = json!({ "type": found.id, "name": name });
+            let member: Option<Symbol> = self.ask("getPropertyOfType", asked).await?;
+            if member.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Whether a type may ask something of `literal` in a place the compiler

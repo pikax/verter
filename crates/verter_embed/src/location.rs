@@ -45,13 +45,16 @@ pub struct OriginalLocation {
     /// `constructor(readonly title)`), where the language gives the name (the
     /// parameter `this`, `export { title as default }`, `module.exports`),
     /// where it is a key that the type expected of an object asks for or may
-    /// ask for (`value` in the descriptor of a property), where the range is
-    /// part of a name (`size` of `max-size`) or that of a larger construct,
-    /// such as a `defineModel` call, and where it is empty.
+    /// ask for (`value` in the descriptor of a property), where it is a member
+    /// that a type which the class or the interface extends or implements has
+    /// or may have as well, where the range is part of a name (`size` of
+    /// `max-size`) or that of a larger construct, such as a `defineModel` call,
+    /// and where it is empty.
     ///
-    /// Of the keys of objects only the type host knows what a type asks for.
-    /// Where a mapped place is answered, a key is exact only in an object that
-    /// a `const` or `let` of the script without a type is made with.
+    /// Only the type host knows what is in a type. Where a mapped place is
+    /// answered, a key is exact only in an object that a `const` or `let` of
+    /// the script without a type is made with, and a member only in a class or
+    /// an interface that neither extends nor implements anything.
     pub exact: bool,
 }
 

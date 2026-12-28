@@ -260,6 +260,20 @@ store({ state: { go: 79 }, view: /** @type {(state: Go) => void} */ ((state) => 
 store({ state: { go: 80 }, view: /** @this {Go} */ function () {} })
 store({ state: { go: 81 }, view: /** @param {Go} state */ (state) => {} })
 store({ state: { own: 82 }, view: ((state) => {}) })
+/** @implements {Go} */
+export class Noted { go = 83; own = 83.5 }
+";
+/// Members that a class or an interface has from another type, beside its own.
+const MEMBERS: &str = "\
+interface Row { part: number; run(): void }
+export interface Long extends Row { part: 84; length: number }
+export class Entry implements Row { part = 85; run() { return 86 } own = 87; static part = 88 }
+export class Late extends Entry { own = 89; static part = 90; static own = 91; late = 92; name = 93; #hidden = 94 }
+export class Named implements Record<'given' | 'part', unknown> { given = 95; part = 96; more = 97 }
+declare const base: any
+export class Loose extends base { loose = 98 }
+export class Open implements Record<string, unknown> { [key: string]: unknown; open = 99 }
+export class Plain { part = 100 }
 ";
 const VIEW: &str = "\
 declare function View<T extends { go: unknown }>(props: { value: T }): null
@@ -328,6 +342,7 @@ impl Project {
                 ("held.ts", HELD),
                 ("beside.ts", BESIDE),
                 ("noted.js", NOTED),
+                ("members.ts", MEMBERS),
                 ("view.tsx", VIEW),
                 ("Hidden.vue", HIDDEN),
                 ("Hidden.vue.ts", "export default {}\n"),
@@ -571,6 +586,26 @@ const SPOTS: &[(QueryKind, &str, &str)] = {
         (Definition, "noted.js", "|go: 80"),
         (Definition, "noted.js", "|go: 81"),
         (Definition, "noted.js", "|own: 82"),
+        (Definition, "noted.js", "|go = 83"),
+        (Definition, "noted.js", "|own = 83.5"),
+        (Definition, "members.ts", "|part: 84"),
+        (Definition, "members.ts", "|length: number"),
+        (Definition, "members.ts", "|part = 85"),
+        (Definition, "members.ts", "|run() { return 86"),
+        (Definition, "members.ts", "|own = 87"),
+        (Definition, "members.ts", "|part = 88"),
+        (Definition, "members.ts", "|own = 89"),
+        (Definition, "members.ts", "|part = 90"),
+        (Definition, "members.ts", "|own = 91"),
+        (Definition, "members.ts", "|late = 92"),
+        (Definition, "members.ts", "|name = 93"),
+        (Definition, "members.ts", "|#hidden = 94"),
+        (Definition, "members.ts", "|given = 95"),
+        (Definition, "members.ts", "|part = 96"),
+        (Definition, "members.ts", "|more = 97"),
+        (Definition, "members.ts", "|loose = 98"),
+        (Definition, "members.ts", "|open = 99"),
+        (Definition, "members.ts", "|part = 100"),
         (Definition, "view.tsx", "value={{ |go"),
         // Nothing is there.
         (Definition, "App.vue", "|<p"),
@@ -744,6 +779,26 @@ const EXPECTED: &str = r#"
         Definition |go: 80 -> noted.js:5 go (not exact) in go: 80
         Definition |go: 81 -> noted.js:6 go (not exact) in go: 81
         Definition |own: 82 -> noted.js:7 own in own: 82
+        Definition |go = 83 -> noted.js:9 go (not exact) in go = 83;
+        Definition |own = 83.5 -> noted.js:9 own in own = 83.5
+        Definition |part: 84 -> members.ts:2 part (not exact) in part: 84;
+        Definition |length: number -> members.ts:2 length in length: number
+        Definition |part = 85 -> members.ts:3 part (not exact) in part = 85;
+        Definition |run() { return 86 -> members.ts:3 run (not exact) in run() { return 86 }
+        Definition |own = 87 -> members.ts:3 own in own = 87;
+        Definition |part = 88 -> members.ts:3 part in static part = 88
+        Definition |own = 89 -> members.ts:4 own (not exact) in own = 89;
+        Definition |part = 90 -> members.ts:4 part (not exact) in static part = 90;
+        Definition |own = 91 -> members.ts:4 own in static own = 91;
+        Definition |late = 92 -> members.ts:4 late in late = 92;
+        Definition |name = 93 -> members.ts:4 name in name = 93;
+        Definition |#hidden = 94 -> members.ts:4 #hidden in #hidden = 94
+        Definition |given = 95 -> members.ts:5 given (not exact) in given = 95;
+        Definition |part = 96 -> members.ts:5 part (not exact) in part = 96;
+        Definition |more = 97 -> members.ts:5 more in more = 97
+        Definition |loose = 98 -> members.ts:7 loose (not exact) in loose = 98
+        Definition |open = 99 -> members.ts:8 open in open = 99
+        Definition |part = 100 -> members.ts:9 part in part = 100
         Definition value={{ |go -> view.tsx:2 go (not exact) in go: () => 1
         Definition |<p -> 
         Type |<p -> no type
