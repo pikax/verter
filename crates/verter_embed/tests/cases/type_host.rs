@@ -701,19 +701,27 @@ fn a_start_that_fails_leaves_no_process() {
             options = options.start_timeout(timeout);
         }
         let error = TypeHost::start(options, files()).expect_err("nothing answers");
-        assert_eq!((watch.started().len(), watch.left()), (1, 0));
-        error
+        assert_eq!(watch.left(), 0);
+        (error, watch.started().len())
     };
-    let ends = start(&["-e", ""], None);
+    let (ends, started) = start(&["-e", ""], None);
     assert!(
         matches!(ends, TypeHostError::StartFailed { .. }),
         "{ends:?}"
     );
-    let silent = start(
-        &["-e", "setInterval(() => {}, 1e6)"],
-        Some(Duration::from_millis(20)),
-    );
-    assert_eq!(silent, TypeHostError::Timeout);
+    assert_eq!(started, 1);
+    // A timeout may pass before there is a process, and then none is started.
+    // It grows until one was: every length has to end the same way.
+    let mut timeout = Duration::from_millis(20);
+    loop {
+        let (silent, started) = start(&["-e", "setInterval(() => {}, 1e6)"], Some(timeout));
+        assert_eq!(silent, TypeHostError::Timeout);
+        if started == 1 {
+            break;
+        }
+        assert_eq!(started, 0);
+        timeout *= 2;
+    }
 
     let refuse = |_: &ProcessSpec| -> io::Result<Box<dyn HostProcess>> {
         Err(io::Error::other("not in this sandbox"))
