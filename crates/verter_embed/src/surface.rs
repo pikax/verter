@@ -379,18 +379,22 @@ impl Sites {
                 add(&mut sites.events, &event.name, site);
             }
         }
-        // A model declares its prop and event at its call.
+        // A model declares its prop and event at its call, beside a declaration
+        // that the props or the emits have for them.
         for call in facts.macros.iter() {
             if call.kind == AnalyzedMacroKind::DefineModel {
                 let name = model_name(call);
                 let type_text = call.prop_fields.first().and_then(prop_type);
-                let site = |type_text| Site {
-                    location: Some(session.written(call.span, false)),
-                    type_text,
-                    is_shared: false,
+                let declare = |sites: &mut SiteMap, name: &str, type_text| {
+                    let site = Site {
+                        location: Some(session.written(call.span, false)),
+                        type_text,
+                        is_shared: sites.contains_key(name),
+                    };
+                    add(sites, name, site);
                 };
-                add(&mut sites.props, name, site(type_text));
-                add(&mut sites.events, &format!("update:{name}"), site(None));
+                declare(&mut sites.props, name, type_text);
+                declare(&mut sites.events, &format!("update:{name}"), None);
             }
         }
         for outlet in outlets {

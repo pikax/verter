@@ -663,6 +663,19 @@ fn a_member_that_two_imported_types_declare_is_no_edit_target() {
         ),
         ("let { value: v }: One | Two = $props()", "value~"),
         ("let { value: v } = $props()", "value"),
+        // A model declares its prop beside the one of the props.
+        (
+            "defineProps<One>()\ndefineModel<string>('value')",
+            "first value~",
+        ),
+        (
+            "defineProps<{ value: string }>()\ndefineModel<string>('value')",
+            "value~",
+        ),
+        (
+            "defineProps<One>()\ndefineModel<string>('second')",
+            "defineModel<string>('second')~ first value",
+        ),
     ] {
         let svelte = declared.contains("$props");
         let (path, script) = if svelte {
@@ -682,6 +695,7 @@ fn a_member_that_two_imported_types_declare_is_no_edit_target() {
         let events = surface
             .events
             .iter()
+            .filter(|event| !event.name.starts_with("update:"))
             .map(|event| event.declaration.as_ref());
         let slots = surface.slots.iter().map(|slot| slot.declaration.as_ref());
         let texts = Texts {
