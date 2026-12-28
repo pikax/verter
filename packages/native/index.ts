@@ -147,6 +147,13 @@ export declare function parseRequestId(
 
 export declare function hashBlockContent(code: string | Buffer): BlockContentHashToken;
 
+/**
+ * What the imports, exports, `import(...)` and `require(...)` of a TypeScript
+ * source name, in source order. `null` when the source does not parse cleanly:
+ * its modules are not known then.
+ */
+export declare function collectModuleSpecifiers(code: string | Buffer): string[] | null;
+
 // =============================================================================
 // Runtime-gated deep memory audit (instrumented binding only)
 //

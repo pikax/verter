@@ -1028,6 +1028,19 @@ pub fn analyze_style(css: Buffer, options: AnalyzeStyleOptions) -> Result<Analyz
     })
 }
 
+/// What the imports, exports, `import(...)` and `require(...)` of a TypeScript
+/// source name, in source order. `null` when the source does not parse cleanly:
+/// its modules are not known then.
+#[napi]
+pub fn collect_module_specifiers(code: Buffer) -> Result<Option<Vec<String>>> {
+    let code = buffer_to_string(code)?;
+    let spans = catch_panic(std::panic::AssertUnwindSafe(|| {
+        verter_compiler::tsc::collect_module_specifier_spans(&code)
+    }))?
+    .map_err(|error| Error::new(Status::GenericFailure, error.to_string()))?;
+    Ok(spans.map(|spans| spans.into_iter().map(|span| span.text).collect()))
+}
+
 /// Per-thread count of `parse_selector` executions.
 /// `matchCssSelectors` must not increment this.
 #[napi]

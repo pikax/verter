@@ -119,6 +119,14 @@ its `rootDir`, and Verter takes that from the tsconfig you name, the one `tsc`
 runs with. `declarations: true` reads `tsconfig.json`. A tsconfig that states no
 `rootDir` stops the build, because the two layouts could differ.
 
+A declaration keeps the imports of its component as they are written, and the
+host has neither your `paths` nor your bundler's aliases. A type that a component
+publishes therefore has to come from a relative path, from a package under
+`dependencies` or `peerDependencies`, or from the `imports` of your
+`package.json`. In a package that is `private`, `devDependencies` count too. Any
+other import in a declaration stops the build. `tsc` does not check this for the
+`.ts` files it declares.
+
 ### Using the package
 
 The host installs the package and Vue. It imports the style itself:
@@ -187,6 +195,7 @@ column. These are the known ones:
 | `v-bind()` in scoped Less or Stylus, outside Vite              | Error naming the component                                                                         |
 | Declaration files for Svelte components                        | None are written                                                                                   |
 | Declaration files for components outside `rootDir`             | Error naming the component                                                                         |
+| Declaration files that import through an alias                 | Error naming the component and the import                                                          |
 | Updating a mounted component in development                    | Not offered; the page reloads                                                                      |
 
 Every other `template` option of `@vitejs/plugin-vue` is accepted and has no

@@ -256,6 +256,35 @@ describe("a component package whose entry is below the root of its sources", () 
     expect(status, output).not.toBe(0);
     expect(output).toMatch(/shared\/Field\.vue.*outside "rootDir"/);
   }, 60_000);
+
+  it("is not built with an import that a user of the package cannot resolve", async () => {
+    const { compilerOptions, include } = JSON.parse(read(componentPackage, "tsconfig.json"));
+    writeFileSync(
+      join(nested, "tsconfig.json"),
+      JSON.stringify({
+        compilerOptions: { ...compilerOptions, paths: { "@/*": ["./src/*"] } },
+        include,
+      }),
+    );
+    writeFileSync(
+      join(nested, "src/ui/Aliased.vue"),
+      `<script setup lang="ts">
+import type { NumberFieldChange } from "@/ui/types";
+defineProps<{ change: NumberFieldChange }>();
+</script>
+<template><p>{{ change.next }}</p></template>
+`,
+    );
+    writeFileSync(
+      join(nested, "src/aliased.ts"),
+      'export { default as Aliased } from "./ui/Aliased.vue";\n',
+    );
+    declare('{ tsconfig: "tsconfig.build.json" }', "src/aliased.ts");
+
+    const { status, output } = await run(nested, "node node_modules/vite/bin/vite.js build");
+    expect(status, output).not.toBe(0);
+    expect(output).toMatch(/Aliased\.vue: cannot write a declaration file: .*"@\/ui\/types"/);
+  }, 60_000);
 });
 
 describe("type checking in the build", () => {

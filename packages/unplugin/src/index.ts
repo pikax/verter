@@ -32,6 +32,7 @@ import {
   declarationName,
   declarationRoot,
   isDeclaredByTsc,
+  publishedImports,
 } from "./core/declarations";
 import { locatedError } from "./core/diagnostics";
 import { checkTypes } from "./core/type-check";
@@ -199,6 +200,7 @@ function createFrameworkFactory(
       const authored = (file: string): boolean =>
         isAbsolute(file) && !file.includes("/node_modules/");
 
+      const isPublished = publishedImports(active.binding.root);
       const declarations = new Map<HostCanonicalId, string>();
       const pending: Array<{ carrier: HostCanonicalId; rawPath: string }> = [];
       const declaredByTsc = new Set<string>();
@@ -216,7 +218,7 @@ function createFrameworkFactory(
         if (declarations.has(carrier) || !authored(carrier)) continue;
         if (active.frameworkFor(rawPath) !== "vue") continue;
         const record = await pipeline.demand({ carrier, rawPath, graph }, { kind: "disk" }, ctx);
-        declarations.set(carrier, componentDeclaration(active.host(), rawPath));
+        declarations.set(carrier, componentDeclaration(active.host(), rawPath, isPublished));
         // A component only imported for a type is in no bundle, and the
         // declaration of its importer still names it.
         for (const file of record.closure) {

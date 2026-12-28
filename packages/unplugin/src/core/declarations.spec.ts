@@ -2,17 +2,20 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import type { VerterHost } from "@verter/native";
+import { VerterHost } from "@verter/native";
 import {
   commonDirectory,
   componentDeclaration,
   declarationName,
   declarationRoot,
+  publishedImports,
 } from "./declarations";
 
 function hostAnswering(value: unknown, error: unknown = null): VerterHost {
   return { getPublicApi: () => ({ value, error }) } as unknown as VerterHost;
 }
+
+const everything = () => true;
 
 describe("declaration files", () => {
   it("take the name TypeScript looks up for an import of the component", () => {
@@ -63,11 +66,69 @@ describe("declaration files", () => {
 
   it("do not publish the map, which names paths of this machine", () => {
     const code = "export default X;\n//# sourceMappingURL=data:application/json;base64,e30=";
-    expect(componentDeclaration(hostAnswering({ code }), "/p/A.vue")).toBe("export default X;\n");
+    expect(componentDeclaration(hostAnswering({ code }), "/p/A.vue", everything)).toBe(
+      "export default X;\n",
+    );
   });
 
   it("stop the build for a component the host cannot declare", () => {
     const host = hostAnswering(null, { detailCode: "noDeclaration" });
-    expect(() => componentDeclaration(host, "/p/A.vue")).toThrow(/\/p\/A\.vue.*noDeclaration/);
+    expect(() => componentDeclaration(host, "/p/A.vue", everything)).toThrow(
+      /\/p\/A\.vue.*noDeclaration/,
+    );
+  });
+
+  describe("import only what a user of the package can resolve", () => {
+    const root = mkdtempSync(join(tmpdir(), "verter-published-imports-"));
+    afterAll(() => rmSync(root, { recursive: true, force: true }));
+    const directory = join(root, "src");
+    mkdirSync(directory);
+    const manifest = (fields: object) => {
+      writeFileSync(join(root, "package.json"), JSON.stringify({ name: "@me/ui", ...fields }));
+      return publishedImports(directory);
+    };
+
+    it("by the package.json it is installed with", () => {
+      const isPublished = manifest({
+        imports: { "#types": "./dist/types.js", "#parts/*.js": "./dist/parts/*.js" },
+        dependencies: { "@scope/rows": "1", "@types/lodash": "4", "@types/babel__core": "7" },
+        peerDependencies: { vue: "3" },
+        optionalDependencies: { maybe: "1" },
+        devDependencies: { tool: "1" },
+      });
+      const specifiers = (text: string) => text.trim().split(/\s+/);
+      const resolved = specifiers(`. .. ./types ../a/b.vue node:fs path/posix #types #parts/a/b.js
+        @scope/rows @scope/rows/deep lodash/map @babel/core vue vue/jsx-runtime maybe @me/ui/types`);
+      const unresolved =
+        specifiers(`@/types ~/types ~types src/types /src/types C:/src/types .hidden
+        #other #parts/.js #parts/a.ts @scope/other @scope virtual:rows https://a.b/c.js
+        tool constructor`);
+      expect(resolved.filter((specifier) => !isPublished(specifier))).toEqual([]);
+      expect(unresolved.filter(isPublished)).toEqual([]);
+    });
+
+    it("with the development dependencies of a package that is used in place", () => {
+      const isPublished = manifest({ private: true, devDependencies: { tool: "1" } });
+      expect(["tool/types", "other", "@/types"].filter(isPublished)).toEqual(["tool/types"]);
+    });
+
+    it("and stop the build at any other, unless the declaration leaves it out", () => {
+      const host = new VerterHost();
+      const file = join(directory, "Rows.vue");
+      const source = `<script setup lang="ts">
+import type { Row } from "@/types";
+import { size } from "@/size";
+import type { Other } from "@/other";
+defineProps<{ row: Row }>();
+</script>
+<template><p>{{ row }} {{ size }}</p></template>
+`;
+      host.upsert({ inputId: file, source });
+      const isPublished = manifest({ peerDependencies: { vue: "3" } });
+      expect(() => componentDeclaration(host, file, isPublished)).toThrow(
+        /^\[verter\] .*Rows\.vue: cannot write a declaration file: it would import "@\/types"[^\n]*$/,
+      );
+      expect(componentDeclaration(host, file, everything)).toContain("from '@/types'");
+    });
   });
 });

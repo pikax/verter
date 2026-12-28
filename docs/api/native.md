@@ -214,6 +214,18 @@ Returns the host's content token (`sha256:<hex>`) for a block's code: the
 `codeHash` a block override carries. `code` is a string or a Buffer of UTF-8
 bytes.
 
+### `collectModuleSpecifiers(code)`
+
+Lists what the imports, exports, `import(...)` and `require(...)` of a
+TypeScript source name, in source order. `code` is a string or a Buffer of UTF-8
+bytes. Returns `null` when the source does not parse cleanly.
+
+```ts
+import { collectModuleSpecifiers } from "@verter/native";
+
+collectModuleSpecifiers('import type { Row } from "./types";'); // ["./types"]
+```
+
 ### `VerterHost`
 
 In-memory virtual file host for multi-file compilation with caching and dependency tracking. This is the primary API for build tools that need to compile multiple `.vue` files with cross-file awareness.

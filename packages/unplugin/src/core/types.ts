@@ -76,7 +76,7 @@ export interface VerterPluginOptions {
    * TypeScript looks up for `import … from "./Field.vue"`. Offered under Vite,
    * Rollup and Rolldown, for Vue components. The files keep the layout of the
    * sources below the `rootDir` of the tsconfig; the build fails when it states
-   * none.
+   * none, and at an import that a user of the package cannot resolve.
    * @default false
    */
   declarations?: boolean | DeclarationOptions;

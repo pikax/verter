@@ -14,6 +14,7 @@ import {
   canonicalizeId,
   parseRequestId,
   hashBlockContent,
+  collectModuleSpecifiers,
   transformVueStyle,
   prepareStyleForPreprocessor,
   analyzeStyle,
@@ -1688,6 +1689,21 @@ function mappingAt(mappings: string, line: number, column: number): [number, num
   }
   return covering;
 }
+
+describe("collectModuleSpecifiers", () => {
+  it("lists what the source names, and nothing from its text", () => {
+    const source = `import type { A } from "@/a";
+export * from './b';
+declare const c: typeof import("c/d")["default"];
+declare const text: 'import("e")'; // from "f"
+`;
+    for (const code of [source, Buffer.from(source)]) {
+      expect(collectModuleSpecifiers(code)).toEqual(["@/a", "./b", "c/d"]);
+    }
+    expect(collectModuleSpecifiers("export {}")).toEqual([]);
+    expect(collectModuleSpecifiers('import { from "a"')).toBeNull();
+  });
+});
 
 describe("host identity exports", () => {
   it("canonicalizeId answers the host canonical id", () => {

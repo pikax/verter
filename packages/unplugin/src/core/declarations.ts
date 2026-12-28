@@ -1,6 +1,7 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { isBuiltin } from "node:module";
 import { dirname, join, resolve } from "node:path";
-import type { VerterHost } from "@verter/native";
+import { collectModuleSpecifiers, type VerterHost } from "@verter/native";
 import { locatedError } from "./diagnostics";
 import { installedPackage, runNode } from "./type-check";
 import type { DeclarationOptions } from "./types";
@@ -10,17 +11,88 @@ const INLINE_MAP = "//# sourceMappingURL=";
 
 /**
  * The declaration text of one component. Rejects a component the host cannot
- * declare: a package without the declaration would type-check as `any`.
+ * declare, and one whose declaration imports what no user of the package has:
+ * either would type-check as `any`.
  */
-export function componentDeclaration(host: VerterHost, file: string): string {
+export function componentDeclaration(
+  host: VerterHost,
+  file: string,
+  isPublished: (specifier: string) => boolean,
+): string {
+  const refuse = (reasons: readonly string[]) =>
+    locatedError(
+      reasons.map((reason) => ({ file, message: `cannot write a declaration file: ${reason}` })),
+    );
   const { value, error } = host.getPublicApi(file, "declaration");
   if (value === null) {
-    const reason = error ? describe(error) : "the compiler has no declaration for it";
-    throw locatedError([{ file, message: `cannot write a declaration file: ${reason}` }]);
+    throw refuse([error ? describe(error) : "the compiler has no declaration for it"]);
+  }
+  const imported = collectModuleSpecifiers(value.code);
+  if (imported === null) throw refuse(["the one the compiler has is not valid TypeScript"]);
+  const missing = [...new Set(imported)].filter((specifier) => !isPublished(specifier));
+  if (missing.length > 0) {
+    throw refuse(
+      missing.map(
+        (specifier) =>
+          `it would import "${specifier}", which a user of the package cannot resolve. ` +
+          "Import a file of the package by its relative path, and list another package in " +
+          '"dependencies" or "peerDependencies"',
+      ),
+    );
   }
   // The map names the source by its path on this machine; it is not published.
   const map = value.code.lastIndexOf(INLINE_MAP);
   return map === -1 ? value.code : value.code.slice(0, map);
+}
+
+interface Manifest {
+  name?: string;
+  private?: boolean;
+  imports?: Record<string, unknown>;
+  dependencies?: Record<string, string>;
+  peerDependencies?: Record<string, string>;
+  optionalDependencies?: Record<string, string>;
+  devDependencies?: Record<string, string>;
+}
+
+/**
+ * Whether an import still resolves in the package built from `root` once it is
+ * installed: by its files and its package.json alone, without the aliases of a
+ * bundler or a tsconfig. A private package is used in place, where its
+ * development dependencies are installed too.
+ */
+export function publishedImports(root: string): (specifier: string) => boolean {
+  const manifest = nearestManifest(resolve(root));
+  const installed = Object.keys({
+    ...manifest.dependencies,
+    ...manifest.peerDependencies,
+    ...manifest.optionalDependencies,
+    ...(manifest.private ? manifest.devDependencies : undefined),
+  });
+  const own = Object.keys(manifest.imports ?? {});
+  return (specifier) => {
+    if (/^\.\.?(\/|$)/.test(specifier) || isBuiltin(specifier)) return true;
+    if (specifier.startsWith("#")) return own.some((key) => matches(key, specifier));
+    const name = specifier.split("/", specifier.startsWith("@") ? 2 : 1).join("/");
+    const types = `@types/${name.replace(/^@(.*)\//, "$1__")}`;
+    return name === manifest.name || installed.includes(name) || installed.includes(types);
+  };
+}
+
+/** Whether `specifier` is the key of a package.json's `imports`, which can have one `*`. */
+function matches(key: string, specifier: string): boolean {
+  const [before, after] = key.split("*");
+  if (after === undefined) return key === specifier;
+  return (
+    specifier.length >= key.length && specifier.startsWith(before) && specifier.endsWith(after)
+  );
+}
+
+function nearestManifest(directory: string): Manifest {
+  const file = join(directory, "package.json");
+  if (existsSync(file)) return JSON.parse(readFileSync(file, "utf8")) as Manifest;
+  const above = dirname(directory);
+  return above === directory ? {} : nearestManifest(above);
 }
 
 function describe(error: { detailCode: string; declarationShapeReason?: string | null }): string {

@@ -38,6 +38,7 @@ const {
   canonicalizeId,
   parseRequestId,
   hashBlockContent: _hashBlockContent,
+  collectModuleSpecifiers: _collectModuleSpecifiers,
   VerterHost,
   Workspace,
   MetaProject,
@@ -55,6 +56,10 @@ const ComponentMetaSession = MetaSession;
 
 function prepareStyleForPreprocessor(css, options) {
   return _prepareStyleForPreprocessor(toBuffer(css), options);
+}
+
+function collectModuleSpecifiers(code) {
+  return _collectModuleSpecifiers(toBuffer(code));
 }
 
 function transformVueStyle(css, options) {
@@ -121,6 +126,7 @@ module.exports.analyzeStyle = analyzeStyle;
 module.exports.canonicalizeId = canonicalizeId;
 module.exports.parseRequestId = parseRequestId;
 module.exports.hashBlockContent = hashBlockContent;
+module.exports.collectModuleSpecifiers = collectModuleSpecifiers;
 module.exports.VerterHost = VerterHost;
 module.exports.Workspace = Workspace;
 module.exports.ComponentMetaHost = ComponentMetaHost;
