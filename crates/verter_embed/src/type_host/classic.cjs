@@ -410,7 +410,7 @@ function fillsProperty(checker, name) {
     .flatMap((property) => property.declarations)
     .filter((declaration) => declaration !== element);
   const passed = passedTo(checker, element.parent);
-  if (!passed) return others.length > 0;
+  if (!passed) return others.length > 0 || isAskedElsewhere(checker, element.parent);
   // What is inferred from the call has the properties of the literals in it.
   const inferred = (declaration) =>
     ts.isObjectLiteralElementLike(declaration) &&
@@ -418,7 +418,134 @@ function fillsProperty(checker, name) {
   return (
     !others.every(inferred) ||
     passed.open ||
-    passed.types.some((type) => propertiesOf(checker, type, key).length > 0)
+    passed.types.some((type) => propertiesOf(checker, type, key).length > 0) ||
+    isAskedElsewhere(checker, element.parent)
+  );
+}
+
+/**
+ * Whether a type may ask something of `literal` in a place the compiler expects
+ * nothing of it for, as `need` does in `need((() => ({ ready }))())`. Which part
+ * of the type would be for the literal is not known there.
+ */
+function isAskedElsewhere(checker, literal) {
+  for (let node = takenFrom(literal); node; node = takenFrom(node)) {
+    if (node === HELD || isHandedOn(checker, node)) return true;
+    const passed = passedTo(checker, node);
+    if (passed?.open) return true;
+    const types = passed ? passed.types : [checker.getContextualType(node) ?? []].flat();
+    if (types.flatMap(membersOf).some((type) => asks(checker, type))) return true;
+  }
+  return false;
+}
+
+/** Instead of an expression: something the compiler does not name asks. */
+const HELD = Symbol("held");
+
+/**
+ * The innermost expression that has its value from a part of `node`, or from
+ * calling it, and not from all of it: `[node][0]`, `[...node]`,
+ * `(() => node)()`, `((it) => it)(node)`, a class with a `node` in it, a
+ * function where `node` is the default of a parameter.
+ */
+function takenFrom(node) {
+  let taken = false;
+  for (;;) {
+    const { parent } = node;
+    if (isHeld(node)) return HELD;
+    // A name keeps what a statement has, unless the function returns it.
+    if (!parent || ts.isBlock(parent)) return;
+    if (ts.isReturnStatement(parent) || ts.isYieldExpression(parent)) {
+      node = ts.findAncestor(parent, ts.isFunctionLike);
+      if (!node) return;
+      continue;
+    }
+    taken ||=
+      ts.isClassExpression(parent) ||
+      ts.isSpreadElement(parent) ||
+      ts.isSpreadElement(node) ||
+      ts.isParameter(node) ||
+      (ts.isTaggedTemplateExpression(parent) && parent.tag === node) ||
+      ((ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) &&
+        parent.expression === node) ||
+      ((ts.isCallExpression(parent) || ts.isNewExpression(parent)) &&
+        (parent.expression === node || writtenOut(parent.expression)));
+    node = parent;
+    if (taken && ts.isExpression(node)) return node;
+  }
+}
+
+/**
+ * Whether something beside `node` says what it has to be, and the compiler
+ * expects nothing of it for that: the parameters that arguments are spread over,
+ * the variable a loop assigns to, what a class extends or implements, and the
+ * overloads of a function.
+ */
+function isHeld(node) {
+  const { parent } = node;
+  if (!parent) return false;
+  if (ts.isSpreadElement(node)) return !ts.isArrayLiteralExpression(parent);
+  if (ts.isForOfStatement(parent) && parent.expression === node) {
+    return !ts.isVariableDeclarationList(parent.initializer);
+  }
+  const member =
+    ts.isPropertyDeclaration(node) || ts.isGetAccessor(node) || ts.isMethodDeclaration(node);
+  if (member && parent.heritageClauses?.length) return true;
+  if (!ts.isFunctionDeclaration(node) && !ts.isMethodDeclaration(node)) return false;
+  const beside = parent.statements ?? parent.members;
+  const before = beside?.[beside.indexOf(node) - 1];
+  return (
+    before?.kind === node.kind && !before.body && before.name?.getText() === node.name?.getText()
+  );
+}
+
+/**
+ * Whether `node` is a call of a member that hands what it is a member of to
+ * something that asks for more than any value, as in `[value].forEach(need)`.
+ */
+function isHandedOn(checker, node) {
+  if (!ts.isCallExpression(node) || writtenOut(node.expression)) return false;
+  return node.arguments
+    .flatMap((argument) => {
+      const written = writtenOut(argument);
+      if (written) {
+        return written.parameters
+          .filter((parameter) => ts.getEffectiveTypeAnnotationNode(parameter))
+          .map((parameter) => checker.getTypeAtLocation(parameter));
+      }
+      const value = ts.isSpreadElement(argument) ? argument.expression : argument;
+      return membersOf(checker.getTypeAtLocation(value)).flatMap((type) => {
+        const calls = checker.getSignaturesOfType(type, ts.SignatureKind.Call);
+        if (!calls.length) return type;
+        return calls.flatMap((call) =>
+          call.parameters.map((_, index) => checker.getParameterType(call, index)),
+        );
+      });
+    })
+    .flatMap(membersOf)
+    .some((type) => asks(checker, type));
+}
+
+/** The function that `callee` is, if it is written out there. */
+function writtenOut(callee) {
+  while (ts.isParenthesizedExpression(callee)) callee = callee.expression;
+  return ts.isArrowFunction(callee) || ts.isFunctionExpression(callee) ? callee : undefined;
+}
+
+/** Whether `type`, which is no union, says anything of the objects it is for. */
+function asks(checker, type) {
+  const { AnyOrUnknown, NonPrimitive, Object, Primitive, TypeParameter } = ts.TypeFlags;
+  if (type.flags & TypeParameter) {
+    const known = checker.getBaseConstraintOfType(type);
+    return known !== undefined && membersOf(known).some((type) => asks(checker, type));
+  }
+  if (type.flags & (AnyOrUnknown | Primitive)) return false;
+  return (
+    !(type.flags & (NonPrimitive | Object)) ||
+    checker.getPropertiesOfType(type).length > 0 ||
+    checker.getIndexInfosOfType(type).length > 0 ||
+    checker.getSignaturesOfType(type, ts.SignatureKind.Call).length > 0 ||
+    checker.getSignaturesOfType(type, ts.SignatureKind.Construct).length > 0
   );
 }
 

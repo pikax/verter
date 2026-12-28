@@ -31,6 +31,7 @@ mod kind {
     pub(super) const ASTERISK: u32 = 41;
     pub(super) const COMPUTED_NAME: u32 = 169;
     pub(super) const PARAMETER: u32 = 171;
+    pub(super) const PROPERTY: u32 = 174;
     pub(super) const METHOD: u32 = 176;
     pub(super) const GET_ACCESSOR: u32 = 179;
     pub(super) const SET_ACCESSOR: u32 = 180;
@@ -57,8 +58,15 @@ mod kind {
     /// `await`, an operator, a condition, `as`, `!` and `satisfies`.
     pub(super) const TRANSPARENT: &[u32] =
         &[218, PARENTHESES, 225, BINARY, CONDITIONAL, 236, 237, 240];
+    /// From an array literal to `satisfies`.
+    pub(super) const EXPRESSIONS: RangeInclusive<u32> = 211..=240;
+    pub(super) const BLOCK: u32 = 243;
+    pub(super) const FOR_OF: u32 = 252;
     pub(super) const RETURN: u32 = 255;
     pub(super) const VARIABLE: u32 = 262;
+    pub(super) const VARIABLES: u32 = 263;
+    pub(super) const FUNCTION: u32 = 264;
+    pub(super) const CLASS: u32 = 265;
     pub(super) const MODULE: u32 = 269;
     pub(super) const IMPORT_SPECIFIER: u32 = 278;
     pub(super) const EXPORT_ASSIGNMENT: u32 = 279;
@@ -71,6 +79,7 @@ mod kind {
     pub(super) const JSX_ATTRIBUTE: u32 = 293;
     pub(super) const JSX_SPREAD_ATTRIBUTE: u32 = 295;
     pub(super) const JSX_EXPRESSION: u32 = 296;
+    pub(super) const HERITAGE: u32 = 300;
     pub(super) const PROPERTY_ASSIGNMENT: u32 = 304;
     pub(super) const SHORTHAND_PROPERTY: u32 = 305;
     pub(super) const SPREAD_PROPERTY: u32 = 306;
@@ -117,6 +126,22 @@ pub(super) enum Step<'a> {
     Result,
     /// What a generator yields or returns.
     Iterated,
+}
+
+/// Where an object literal has its value taken from it.
+pub(super) enum Taken {
+    /// The expression that does so.
+    By(NodeId),
+    /// Something the compiler does not name asks for the value.
+    Held,
+}
+
+/// What an argument says of the values it is given.
+pub(super) enum Given {
+    /// By its own type.
+    Value(NodeId),
+    /// By the type written for a parameter of a function.
+    Parameter(NodeId),
 }
 
 /// The syntax tree of one file of a program.
@@ -256,10 +281,7 @@ impl Tree {
                     node = parent;
                 }
                 kind::ARROW_FUNCTION | kind::RETURN | kind::YIELD => {
-                    node = parent;
-                    while !any(kind::FUNCTIONS, self.table.kind(node)) {
-                        node = self.table.parent(node)?;
-                    }
+                    node = self.function_at(parent)?;
                     let made = self.table.kind(node);
                     let mut parts = self.table.children(node);
                     if parts.any(|part| self.table.kind(part) == kind::ASTERISK) {
@@ -292,6 +314,145 @@ impl Tree {
             steps,
             all: arguments,
         })
+    }
+
+    /// The innermost function that `node` is or stands in.
+    fn function_at(&self, mut node: NodeId) -> Option<NodeId> {
+        while !any(kind::FUNCTIONS, self.table.kind(node)) {
+            node = self.table.parent(node)?;
+        }
+        Some(node)
+    }
+
+    /// The innermost expression that has its value from a part of `node`, or
+    /// from calling it, and not from all of it: `[node][0]`, `[...node]`,
+    /// `(() => node)()`, `((it) => it)(node)`, a class with a `node` in it, a
+    /// function where `node` is the default of a parameter.
+    pub(super) fn taken_from(&self, mut node: NodeId) -> Option<Taken> {
+        let mut taken = false;
+        loop {
+            let parent = self.table.parent(node)?;
+            if self.is_held(node, parent) {
+                return Some(Taken::Held);
+            }
+            taken |= match self.table.kind(parent) {
+                // A name keeps what a statement has, unless the function returns
+                // it.
+                kind::BLOCK => return None,
+                kind::RETURN | kind::YIELD => {
+                    node = self.function_at(parent)?;
+                    continue;
+                }
+                kind::PROPERTY_ACCESS | kind::ELEMENT_ACCESS | kind::TAGGED_TEMPLATE => {
+                    self.table.part(parent, 0) == Some(node)
+                }
+                kind::CALL | kind::NEW => {
+                    let callee = self.table.part(parent, 0)?;
+                    callee == node || self.written_out(callee).is_some()
+                }
+                kind::CLASS_EXPRESSION | kind::SPREAD => true,
+                _ => matches!(self.table.kind(node), kind::PARAMETER | kind::SPREAD),
+            };
+            node = parent;
+            if taken && kind::EXPRESSIONS.contains(&self.table.kind(node)) {
+                return Some(Taken::By(node));
+            }
+        }
+    }
+
+    /// Whether something beside `node`, a part of `parent`, says what it has to
+    /// be, and the compiler expects nothing of it for that: the parameters that
+    /// arguments are spread over, the variable a loop assigns to, what a class
+    /// extends or implements, and the overloads of a function.
+    fn is_held(&self, node: NodeId, parent: NodeId) -> bool {
+        let around = self.table.kind(parent);
+        match self.table.kind(node) {
+            kind::SPREAD => around != kind::ARRAY_LITERAL,
+            kind::PROPERTY | kind::GET_ACCESSOR
+                if matches!(around, kind::CLASS | kind::CLASS_EXPRESSION) =>
+            {
+                self.has_heritage(parent)
+            }
+            kind::METHOD | kind::FUNCTION => {
+                self.has_heritage(parent) || self.has_overloads(node, parent)
+            }
+            _ if around == kind::FOR_OF && self.table.part(parent, 2) == Some(node) => {
+                let assigned = self.table.part(parent, 1);
+                assigned.is_some_and(|assigned| self.table.kind(assigned) != kind::VARIABLES)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `node` is a class that extends or implements something.
+    fn has_heritage(&self, node: NodeId) -> bool {
+        self.parts_of(node)
+            .any(|part| self.table.kind(part) == kind::HERITAGE)
+    }
+
+    /// Whether signatures without a body stand before the function `node`, a
+    /// part of `parent`.
+    fn has_overloads(&self, node: NodeId, parent: NodeId) -> bool {
+        let before = self.parts_of(parent).take_while(|part| *part != node);
+        let Some(before) = before.last() else {
+            return false;
+        };
+        let name = |node| self.name_of(node).and_then(|name| self.text(name));
+        self.table.kind(before) == self.table.kind(node)
+            && self.child_of(before, &[kind::BLOCK]).is_none()
+            && name(before) == name(node)
+    }
+
+    /// The parts of `node`, those of its lists among them.
+    fn parts_of(&self, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        self.table.children(node).flat_map(|part| {
+            let list = self.table.is_list(part);
+            let own = (!list).then_some(part);
+            let listed = list.then(|| self.table.children(part));
+            own.into_iter().chain(listed.into_iter().flatten())
+        })
+    }
+
+    /// What says something of the value that `node` is a member of, if `node`
+    /// is a call of that member, as `need` does in `[value].forEach(need)`.
+    pub(super) fn given_with(&self, node: NodeId) -> Vec<Given> {
+        let callee = self.table.part(node, 0);
+        if self.table.kind(node) != kind::CALL
+            || callee.is_none_or(|callee| self.written_out(callee).is_some())
+        {
+            return Vec::new();
+        }
+        let lists = self.table.children(node);
+        // Types stand before the arguments.
+        let arguments = lists.filter(|part| self.table.is_list(*part)).last();
+        let arguments = arguments.map(|list| self.table.children(list));
+        let mut given = Vec::new();
+        for argument in arguments.into_iter().flatten() {
+            if let Some(function) = self.written_out(argument) {
+                let parameters = self.parts_of(function).filter(|part| {
+                    let kind = self.table.kind(*part);
+                    kind == kind::PARAMETER && self.table.part(*part, 4).is_some()
+                });
+                given.extend(parameters.map(Given::Parameter));
+            } else if self.table.kind(argument) == kind::SPREAD {
+                given.extend(self.table.children(argument).next().map(Given::Value));
+            } else {
+                given.push(Given::Value(argument));
+            }
+        }
+        given
+    }
+
+    /// The function that `callee` is, if it is written out there.
+    fn written_out(&self, mut callee: NodeId) -> Option<NodeId> {
+        while self.table.kind(callee) == kind::PARENTHESES {
+            callee = self.table.children(callee).next()?;
+        }
+        matches!(
+            self.table.kind(callee),
+            kind::ARROW_FUNCTION | kind::FUNCTION_EXPRESSION
+        )
+        .then_some(callee)
     }
 
     /// The JSX element or the tagged template that `node` holds a value for.

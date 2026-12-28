@@ -140,6 +140,50 @@ const typed: Go = load(() => ({ go: () => 26 }))
 const loaded = load(async () => ({ mine: () => 27 }))
 const some = load(() => { if (typed) { return { text: 1, more: () => 28 } } return { text: 2 } })
 parted.opts.half(); picked.o.base(); coded[200].go(); yielded.go(); tagged.go(); used.go(); loaded.mine(); some.more?.()
+declare function run<T extends Go>(value: T): T
+declare function box<T>(value: T): { held: T }
+declare function keep<T extends object>(value: T): T
+declare function shape<T extends new () => { opts: Go }>(made: T): T
+declare function back<T extends () => Go>(make: T): T
+const called = run((() => ({ go: () => 29 }))())
+const indexed = run([{ go: () => 30 }][0])
+const inner = run({ inner: { go: () => 31 } }.inner)
+const held = run(box({ go: () => 32 }).held)
+const shaped = shape(class { opts = { go: () => 33 } })
+const backed = back((made = { go: () => 34 }) => made)
+const noted: Go = [{ go: () => 35 }][0]
+const alone = (() => ({ own: () => 36 }))()
+const boxed = box((() => ({ own: () => 37 }))()).held
+const kept = keep([{ own: () => 38 }][0])
+const rows = box([1].map((id) => ({ own: () => id })).filter(Boolean))
+const given = run(((it) => it)({ go: () => 39 }))
+called.go(); given.go(); indexed.go(); inner.go(); held.go(); new shaped().opts.go(); backed().go()
+alone.own(); boxed.own(); kept.own(); rows.held[0].own()
+";
+/// Keys of objects that something the compiler does not name asks for, and of
+/// ones that stand in the same places and are nobody else's.
+const HELD: &str = "\
+export type Go = { go: unknown }
+declare function need(value: Go): void
+declare const ids: number[], list: Go[]
+let one: Go
+list.push(...ids.map((id) => ({ go: () => id + 17 })))
+export const all: Go[] = [...list, ...ids.map((id) => ({ go: () => id + 2 }))]
+ids.map((id) => ({ go: () => id + 3 })).forEach(need)
+Promise.resolve({ go: () => 4 }).then((value: Go) => need(value))
+export const joined = [{ go: 5 as unknown }].concat(...[list])
+export class Holder implements Record<'opts' | 'make', unknown> { opts = { go: () => 6 }; make() { return { go: () => 7 } } }
+for (one of [{ go: () => 8 }]) need(one)
+export function made(): Go
+export function made() { return { go: () => 9 } }
+export const copied = [...ids.map((id) => ({ own: () => id + 10 }))]
+export const kept = ids.map((id) => ({ own: () => id + 11 })).filter(Boolean).filter((it) => it.own)
+export class Plain { opts = { own: () => 12 }; constructor(readonly none = 0) {} }
+for (const it of [{ own: () => 13 }]) it.own()
+declare function other(): Go
+export function plain() { return { own: () => 14 } }
+export class Late extends Plain { constructor(own = { own: () => 15 }) { super(own.own()) } }
+for (one of list) void { own: () => 16 }
 ";
 const VIEW: &str = "\
 declare function View<T extends { go: unknown }>(props: { value: T }): null
@@ -205,6 +249,7 @@ impl Project {
                 ("defined.js", DEFINED),
                 ("keys.ts", KEYS),
                 ("calls.ts", CALLS),
+                ("held.ts", HELD),
                 ("view.tsx", VIEW),
                 ("Hidden.vue", HIDDEN),
                 ("Hidden.vue.ts", "export default {}\n"),
@@ -378,6 +423,34 @@ const SPOTS: &[(QueryKind, &str, &str)] = {
         (Definition, "calls.ts", "load(() => ({ |go"),
         (Signature, "calls.ts", "loaded.|mine()"),
         (Definition, "calls.ts", "some.|more"),
+        (Signature, "calls.ts", "called.|go()"),
+        (Signature, "calls.ts", "given.|go()"),
+        (Signature, "calls.ts", "indexed.|go()"),
+        (Signature, "calls.ts", "inner.|go()"),
+        (Signature, "calls.ts", "held.|go()"),
+        (Signature, "calls.ts", "opts.|go()"),
+        (Signature, "calls.ts", "backed().|go()"),
+        (Definition, "calls.ts", "|go: () => 35"),
+        (Signature, "calls.ts", "alone.|own()"),
+        (Signature, "calls.ts", "boxed.|own()"),
+        (Signature, "calls.ts", "kept.|own()"),
+        (Signature, "calls.ts", "rows.held[0].|own()"),
+        (Definition, "held.ts", "|go: () => id + 17"),
+        (Definition, "held.ts", "|go: () => id + 2"),
+        (Definition, "held.ts", "|go: () => id + 3"),
+        (Definition, "held.ts", "|go: () => 4"),
+        (Definition, "held.ts", "|go: 5 as unknown"),
+        (Definition, "held.ts", "|go: () => 6"),
+        (Definition, "held.ts", "|go: () => 7"),
+        (Definition, "held.ts", "|go: () => 8"),
+        (Definition, "held.ts", "|go: () => 9"),
+        (Definition, "held.ts", "|own: () => id + 10"),
+        (Definition, "held.ts", "|own: () => id + 11"),
+        (Definition, "held.ts", "|own: () => 12"),
+        (Definition, "held.ts", "|own: () => 13"),
+        (Definition, "held.ts", "|own: () => 14"),
+        (Definition, "held.ts", "|own: () => 15"),
+        (Definition, "held.ts", "|own: () => 16"),
         (Definition, "view.tsx", "value={{ |go"),
         // Nothing is there.
         (Definition, "App.vue", "|<p"),
@@ -481,6 +554,34 @@ const EXPECTED: &str = r#"
         Definition load(() => ({ |go -> calls.ts:15 go (not exact) in go: () => 26
         Signature loaded.|mine() -> (): 27 @ calls.ts:16 mine in () => 27
         Definition some.|more -> calls.ts:17 more in more: () => 28
+        Signature called.|go() -> (): 29 @ calls.ts:24 go (not exact) in () => 29
+        Signature given.|go() -> (): 39 @ calls.ts:35 go (not exact) in () => 39
+        Signature indexed.|go() -> (): number @ calls.ts:25 go (not exact) in () => 30
+        Signature inner.|go() -> (): number @ calls.ts:26 go (not exact) in () => 31
+        Signature held.|go() -> (): 32 @ calls.ts:27 go (not exact) in () => 32
+        Signature opts.|go() -> (): number @ calls.ts:28 go (not exact) in () => 33
+        Signature backed().|go() -> (): 34 @ calls.ts:29 go (not exact) in () => 34
+        Definition |go: () => 35 -> calls.ts:30 go (not exact) in go: () => 35
+        Signature alone.|own() -> (): number @ calls.ts:31 own in () => 36
+        Signature boxed.|own() -> (): 37 @ calls.ts:32 own in () => 37
+        Signature kept.|own() -> (): number @ calls.ts:33 own in () => 38
+        Signature rows.held[0].|own() -> (): number @ calls.ts:34 own in () => id
+        Definition |go: () => id + 17 -> held.ts:5 go (not exact) in go: () => id + 17
+        Definition |go: () => id + 2 -> held.ts:6 go (not exact) in go: () => id + 2
+        Definition |go: () => id + 3 -> held.ts:7 go (not exact) in go: () => id + 3
+        Definition |go: () => 4 -> held.ts:8 go (not exact) in go: () => 4
+        Definition |go: 5 as unknown -> held.ts:9 go (not exact) in go: 5 as unknown
+        Definition |go: () => 6 -> held.ts:10 go (not exact) in go: () => 6
+        Definition |go: () => 7 -> held.ts:10 go (not exact) in go: () => 7
+        Definition |go: () => 8 -> held.ts:11 go (not exact) in go: () => 8
+        Definition |go: () => 9 -> held.ts:13 go (not exact) in go: () => 9
+        Definition |own: () => id + 10 -> held.ts:14 own in own: () => id + 10
+        Definition |own: () => id + 11 -> held.ts:15 own in own: () => id + 11
+        Definition |own: () => 12 -> held.ts:16 own in own: () => 12
+        Definition |own: () => 13 -> held.ts:17 own in own: () => 13
+        Definition |own: () => 14 -> held.ts:19 own in own: () => 14
+        Definition |own: () => 15 -> held.ts:20 own in own: () => 15
+        Definition |own: () => 16 -> held.ts:21 own in own: () => 16
         Definition value={{ |go -> view.tsx:2 go (not exact) in go: () => 1
         Definition |<p -> 
         Type |<p -> no type
