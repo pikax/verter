@@ -25,19 +25,16 @@ pub(super) const STATEMENTS_HANDLER_OPEN: &str = ") => { void $event;\n";
 pub(super) const EXPRESSION_HANDLER_OPEN: &str = ") => (void $event, ";
 
 /// Open the inline handler authored as `value`; `open` is what follows its
-/// parameter.
+/// parameter. The read of the parameter in it stands for the handler as well.
 pub(super) fn push_handler_open(
     fragment: &mut CheckingFragment,
     value: &AdmittedExpressionId,
     open: &str,
 ) {
-    fragment
-        .push_synth("(")
-        .push_named(
-            HANDLER_PARAMETER,
-            Named::Expression(ConstructKind::EventHandler, value.clone()),
-        )
-        .push_synth(open);
+    fragment.push_synth("(").push_named(
+        format!("{HANDLER_PARAMETER}{open}"),
+        Named::Expression(ConstructKind::EventHandler, value.clone()),
+    );
 }
 
 /// Which framework-created callback this is. An authored arrow or function

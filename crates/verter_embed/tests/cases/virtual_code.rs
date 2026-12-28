@@ -1227,6 +1227,58 @@ fn every_copy_of_a_declaration_stands_for_the_same() {
     }
 }
 
+/// Equal text at two places is two handlers. Each is written out with a
+/// parameter and a read of it, and both stand for the place of their own.
+#[test]
+fn a_handler_written_twice_stands_for_each_place_it_is_written_at() {
+    let handler = "count++";
+    for element in [
+        "<button @click=\"count++\" />",
+        "<Child @pick=\"count++\" />",
+        "<Child @pick.once=\"count++\" />",
+        "<button v-if=\"count > 1\" @click=\"count++\" />",
+        "<Child v-if=\"count > 1\" @pick=\"count++\" />",
+        "<component :is=\"Child\" @pick=\"count++\" />",
+        "<li v-for=\"n in 3\" @click=\"count++\" />",
+    ] {
+        let source = format!("<script setup lang=\"ts\">\nimport Child from './Child.vue'\nlet count = 0\n</script>\n<template>{element}<p>😀é</p>{element}</template>\n");
+        let made = document("src/Twice.vue", &source);
+        let written: Vec<_> = source
+            .match_indices(handler)
+            .map(|(at, _)| ByteRange::new(at, at + handler.len()))
+            .collect();
+        assert_eq!(written.len(), 2, "{source}");
+
+        let mut from = 0;
+        for place in written {
+            let copies = made.to_generated(place);
+            let exact: Vec<_> = copies.iter().filter(|copy| copy.exact).collect();
+            let [body] = exact[..] else {
+                panic!("{element}: {copies:?}");
+            };
+            assert_eq!(body.range.slice(&made.text), handler, "{element}");
+            let back = original(made.to_original(body.range));
+            assert_eq!(back.range, place, "{element}");
+
+            // What is generated between the two handlers names no event.
+            let before = &made.text[from..body.range.start];
+            let told: Vec<_> = before
+                .match_indices("$event")
+                .map(|(at, name)| {
+                    let start = from + at;
+                    match made.stands_for(ByteRange::new(start, start + name.len())) {
+                        Some(StandsFor::Construct { kind, range, .. }) => (kind, range),
+                        other => panic!("{element}: {other:?}"),
+                    }
+                })
+                .collect();
+            assert_eq!(told, [(ConstructKind::EventHandler, place); 2], "{element}");
+            from = body.range.end;
+        }
+        assert!(!made.text[from..].contains("$event"), "{element}");
+    }
+}
+
 /// A surface no macro declares is the component's own, and a JavaScript
 /// document says the same as a TypeScript one. The rows after these are the
 /// forms of a declaration that take a source of their own.
