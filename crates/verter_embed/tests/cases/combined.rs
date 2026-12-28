@@ -35,6 +35,18 @@ const NESTED: Input = Input {
     root: "/w",
     script: "import '../../lib/helper'\nimport './helper'\nimport 'dep'\nimport '@/leaf'\n",
 };
+/// This one alone leads to `late` inside its own root, and has no `up` there.
+/// `D` leads there as well, by a file that is outside of both roots.
+const C: Input = Input {
+    path: "/w/app/C.vue",
+    root: "/w/app",
+    script: "import './late'\n",
+};
+const D: Input = Input {
+    path: "/w/app/deep/D.vue",
+    root: "/w",
+    script: "import '../../../far/way'\n",
+};
 
 const APP: &str = "/w/app/tsconfig.json";
 const DEEP: &str = "/w/app/deep/tsconfig.json";
@@ -45,8 +57,8 @@ const PART: &str = "import '@/leaf'\n";
 /// The files beside the inputs, a component by its script alone. Each
 /// configuration in the way gives `@` a directory of its own.
 #[rustfmt::skip]
-const FILES: [(&str, &str); 25] = [
-    (APP, r#"{ "files": ["A.vue", "deep/B.vue"], "references": [{ "path": "../ref" }], "compilerOptions": { "paths": { "@/*": ["./right/*"] } } }"#),
+const FILES: [(&str, &str); 29] = [
+    (APP, r#"{ "files": ["A.vue", "deep/B.vue", "C.vue", "deep/D.vue"], "references": [{ "path": "../ref" }], "compilerOptions": { "paths": { "@/*": ["./right/*"] } } }"#),
     (DEEP, r#"{ "files": ["other.ts"], "compilerOptions": { "paths": { "@/*": ["./wrong/*"] } } }"#),
     // Of a project the program refers to, which is another program.
     ("/w/ref/tsconfig.json", r#"{ "compilerOptions": { "composite": true, "paths": { "@ref/*": ["./src/*"] } } }"#),
@@ -73,6 +85,10 @@ const FILES: [(&str, &str); 25] = [
     ("/w/wrong/leaf.ts", "export {}\n"),
     ("/w/wrong/next.ts", "export {}\n"),
     ("/w/app/node_modules/dep/wrong/leaf.ts", "export {}\n"),
+    ("/far/way.ts", "import '../w/app/late'\n"),
+    ("/w/app/late.ts", "import 'up'\nimport '@/next'\nexport {}\n"),
+    ("/w/node_modules/up/index.d.ts", "import './more'\nexport declare const up: 1\n"),
+    ("/w/node_modules/up/more.d.ts", "export {}\n"),
 ];
 const COVERS_ALL: &str = r#"{ "compilerOptions": { "paths": { "@/*": ["./wrong/*"] } } }"#;
 
@@ -120,6 +136,14 @@ const OF_NESTED: &str = "
 /w/lib/helper.ts @/ambient -> -
 /w/lib/helper.ts @/leaf -> /w/app/deep/wrong/leaf.ts
 ";
+const OF_C_AND_D: &str = "
+/far/way.ts ../w/app/late -> /w/app/late.ts
+/w/app/C.vue.ts ./late -> /w/app/late.ts
+/w/app/deep/D.vue.ts ../../../far/way -> /far/way.ts
+/w/app/late.ts @/next -> /w/app/right/next.ts
+/w/app/late.ts up -> /w/node_modules/up/index.d.ts (package)
+/w/node_modules/up/index.d.ts ./more -> /w/node_modules/up/more.d.ts (package)
+";
 
 /// One program: its inputs, and every import it has to have.
 pub(super) struct Program {
@@ -153,9 +177,27 @@ const NESTED_ALONE: Program = Program {
     inputs: &[NESTED],
     imports: &[OF_NESTED],
 };
+const C_AND_D: Program = Program {
+    configuration: APP,
+    inputs: &[C, D],
+    imports: &[OF_C_AND_D],
+};
+const D_AND_C: Program = Program {
+    configuration: APP,
+    inputs: &[D, C],
+    imports: &[OF_C_AND_D],
+};
 
-pub(super) fn programs() -> [Program; 5] {
-    [A_ALONE, B_ALONE, A_AND_B, B_AND_A, NESTED_ALONE]
+pub(super) fn programs() -> [Program; 7] {
+    [
+        A_ALONE,
+        B_ALONE,
+        A_AND_B,
+        B_AND_A,
+        NESTED_ALONE,
+        C_AND_D,
+        D_AND_C,
+    ]
 }
 
 /// The name a program knows the file at `path` by.
@@ -166,7 +208,7 @@ fn name(path: &str) -> String {
 
 /// Every file as a TypeScript program reads it, the inputs among them.
 pub(super) fn typescript_files() -> Vec<(String, &'static str)> {
-    let inputs = [A, B, NESTED].map(|input| (input.path, input.script));
+    let inputs = [A, B, C, D, NESTED].map(|input| (input.path, input.script));
     let files = FILES.into_iter().chain(inputs);
     files.map(|(path, text)| (name(path), text)).collect()
 }
@@ -247,12 +289,56 @@ fn every_import_of_a_program_is_resolved_with_the_configuration_of_the_program()
         };
         program.assert_is(project);
     }
-    let [ab, ba] = [A_AND_B, B_AND_A].map(|program| {
-        let mut project = projects(program.inputs).remove(0);
-        project.roots.sort();
-        project
-    });
-    assert_eq!(ab, ba, "the order of the inputs decides something");
+    for both in [[A_AND_B, B_AND_A], [C_AND_D, D_AND_C]] {
+        let [one, other] = both.map(|program| {
+            let mut project = projects(program.inputs).remove(0);
+            project.roots.sort();
+            project
+        });
+        assert_eq!(one, other, "the order of the inputs decides something");
+    }
+}
+
+/// Which root a file belongs to can turn out only after its imports were looked
+/// up, here without a bound, as `B` leads to `helper` from outside the root of
+/// `A`. Then `A` turns out to lead there too, and in its root is no `dep`. What
+/// the first look found is no part of the project.
+#[test]
+fn a_file_that_moves_to_its_root_keeps_nothing_of_the_look_before() {
+    let texts = [
+        ("/w/a/A.vue", "import '../b/x'\n"),
+        ("/w/b/B.vue", "import '../a/helper'\n"),
+        ("/w/b/x.ts", "import './y'\n"),
+        ("/w/b/y.ts", "import '../a/helper'\n"),
+        ("/w/a/helper.ts", "import 'dep'\nimport './near'\n"),
+        ("/w/a/near.ts", "export {}\n"),
+        ("/w/node_modules/dep/index.d.ts", "import './more'\n"),
+        ("/w/node_modules/dep/more.d.ts", "export {}\n"),
+    ]
+    .map(|(path, script)| (path, text(path, script)));
+    let files = || Files::new(texts.iter().map(|(path, text)| (*path, text.as_str())));
+    let [a, b] = [("/w/a", &texts[0]), ("/w/b", &texts[1])]
+        .map(|(root, (path, text))| ComponentInput::new(path, text).with_root(root));
+    let expected = [
+        "/w/a/A.vue.ts ../b/x -> /w/b/x.ts",
+        "/w/a/helper.ts ./near -> /w/a/near.ts",
+        "/w/a/helper.ts dep -> -",
+        "/w/b/B.vue.ts ../a/helper -> /w/a/helper.ts",
+        "/w/b/x.ts ./y -> /w/b/y.ts",
+        "/w/b/y.ts ../a/helper -> /w/a/helper.ts",
+    ];
+    for inputs in [[a, b], [b, a]] {
+        let project = virtual_project(&inputs, files()).expect("the project");
+        let mut found = imports(&project);
+        found.sort_unstable();
+        assert_eq!(found, expected);
+        let held: Vec<_> = project.files.iter().map(|file| &*file.path).collect();
+        let expected = ["/w/a/helper.ts", "/w/a/near.ts", "/w/b/x.ts", "/w/b/y.ts"];
+        assert_eq!(held, expected);
+        // The first look did find it, and what it asked for stays known.
+        let mut asked = project.requested_files.iter();
+        assert!(asked.any(|asked| asked.path == "/w/node_modules/dep/index.d.ts"));
+    }
 }
 
 /// What a program finds is the same whether or not one of another configuration
