@@ -350,7 +350,7 @@ function nameOf(declaration) {
     : ts.getNameOfDeclaration(declaration);
 }
 
-function describe(declaration) {
+function describe(checker, declaration) {
   const source = declaration.getSourceFile();
   const range = (node) => [node.getStart(source), node.end];
   if (ts.isSourceFile(declaration)) {
@@ -361,7 +361,7 @@ function describe(declaration) {
     file: source.fileName,
     range: range(declaration),
     name: range(name ?? declaration),
-    exact: isOwnName(name),
+    exact: isOwnName(name) && !fillsProperty(checker, name),
   };
 }
 
@@ -392,6 +392,16 @@ function isOwnName(name) {
   );
 }
 
+/**
+ * Whether `name`, a key of an object literal, is that of a property the type
+ * expected there declares, as `value` in the descriptor of a property.
+ */
+function fillsProperty(checker, name) {
+  const { declarations = [] } = expectedProperty(checker, name) ?? {};
+  // A type inferred from the literal has the literal's own properties.
+  return declarations.some((declaration) => declaration !== name.parent);
+}
+
 /** Whether `name` is one that the language gives and nobody can change. */
 function isGivenName(name, declaration) {
   switch (name.text) {
@@ -400,12 +410,24 @@ function isGivenName(name, declaration) {
     case "global":
       return ts.isModuleDeclaration(declaration);
     case "default":
-      return ts.isExportSpecifier(declaration) || ts.isNamespaceExport(declaration);
+      return (
+        ts.isExportSpecifier(declaration) ||
+        ts.isNamespaceExport(declaration) ||
+        ts.isPropertyAccessExpression(declaration)
+      );
+    case "prototype":
+    case "__esModule":
+      return ts.isPropertyAccessExpression(declaration);
+    case "__proto__":
+      return ts.isPropertyAssignment(declaration);
+    // Both names of `module.exports`.
+    case "module":
     case "exports":
       return (
         ts.isPropertyAccessExpression(declaration) &&
         ts.isIdentifier(declaration.expression) &&
-        declaration.expression.text === "module"
+        declaration.expression.text === "module" &&
+        declaration.name.text === "exports"
       );
     default:
       return false;
@@ -421,11 +443,12 @@ function followed(checker, symbol) {
 
 function declarations(checker, symbol) {
   return (followed(checker, symbol)?.declarations ?? []).map((declaration) => {
-    const found = describe(declaration);
+    const found = describe(checker, declaration);
     // `{ count }` declares a property that is another name for `count`.
     if (ts.isShorthandPropertyAssignment(declaration)) {
       const value = checker.getShorthandAssignmentValueSymbol(declaration);
-      found.value = (followed(checker, value)?.declarations ?? []).map(describe);
+      const declared = followed(checker, value)?.declarations ?? [];
+      found.value = declared.map((declaration) => describe(checker, declaration));
     }
     return found;
   });
@@ -442,9 +465,23 @@ function expectedProperty(checker, node) {
   return property?.declarations?.length ? property : undefined;
 }
 
+/**
+ * Whether `symbol` is the member that is assigned to `node` here. TypeScript
+ * takes the `exports` of `exports.title = …` for `title`.
+ */
+function isObjectOf(node, symbol) {
+  const member = node.parent;
+  if (!member || !ts.isPropertyAccessExpression(member) || member.expression !== node) return false;
+  return (symbol?.declarations ?? []).some(
+    (declaration) => declaration === member || declaration === member.parent,
+  );
+}
+
 function definitions(checker, node) {
   const symbol = expectedProperty(checker, node) ?? checker.getSymbolAtLocation(node);
-  return declarations(checker, symbol);
+  const found = declarations(checker, symbol);
+  if (isObjectOf(node, symbol)) for (const declared of found) declared.exact = false;
+  return found;
 }
 
 function typeText(checker, node) {
@@ -510,7 +547,8 @@ function selected(checker, node, component) {
   const { declaration } = signature;
   return {
     text,
-    declaration: declaration && !ts.isJSDocSignature(declaration) ? describe(declaration) : null,
+    declaration:
+      declaration && !ts.isJSDocSignature(declaration) ? describe(checker, declaration) : null,
     // What the tag names, for a component whose signature nobody wrote.
     tag: component ? definitions(checker, node) : [],
   };

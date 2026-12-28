@@ -176,10 +176,33 @@ impl Engine for Native {
             .into_iter()
             .collect::<Result<Vec<Found>, Failure>>()?;
 
-        let mut declaring = BTreeSet::new();
-        found.iter().for_each(|found| found.files(&mut declaring));
-        let declaring: Vec<String> = declaring.into_iter().collect();
+        let handles: BTreeSet<&String> = found.iter().flat_map(Found::handles).collect();
+        let files = handles.iter().filter_map(|handle| Handle::parse(handle));
+        let declaring: BTreeSet<&str> = files.map(|handle| handle.file).collect();
+        let declaring: Vec<String> = declaring.into_iter().map(str::to_owned).collect();
         program.load(client, &declaring, sources)?;
+        let keys: Vec<_> = handles
+            .into_iter()
+            .filter_map(|handle| {
+                let declared = Handle::parse(handle)?;
+                let tree = program.trees.get(declared.file)?.as_ref()?;
+                Some((handle, tree, tree.key_at(declared.index)?))
+            })
+            .collect();
+        let work: Vec<Work<'_, Result<bool, Failure>>> = keys
+            .iter()
+            .map(|(_, tree, (key, element))| -> Work<'_, _> {
+                Box::pin(questions.fills_property(tree, *key, element))
+            })
+            .collect();
+        let fills = questions
+            .rounds
+            .run(work, |asked| exchange(client, asked, sources))?
+            .into_iter()
+            .collect::<Result<Vec<bool>, Failure>>()?;
+        let filling = keys.iter().zip(fills).filter(|(_, fills)| *fills);
+        let filling: BTreeSet<String> =
+            filling.map(|((handle, ..), _)| (*handle).clone()).collect();
         let mut found = found.into_iter();
         asks.iter()
             .map(|ask| {
@@ -187,7 +210,7 @@ impl Engine for Native {
                     return Ok(None);
                 }
                 let said = found.by_ref().take(ask.at.len());
-                said.map(|found| found.said(&program.trees))
+                said.map(|found| found.said(&program.trees, &filling))
                     .collect::<Result<_, _>>()
                     .map(Some)
             })
@@ -418,32 +441,33 @@ struct Selected {
 }
 
 impl Found {
-    /// Add the files of its declarations to `files`.
-    fn files(&self, files: &mut BTreeSet<String>) {
-        let mut add = |handle: &String| {
-            files.extend(Handle::parse(handle).map(|handle| handle.file.to_owned()));
-        };
-        let declared = match self {
-            Self::Definition(declared) => declared,
+    /// All of its declarations.
+    fn handles(&self) -> Vec<&String> {
+        let (signature, declared) = match self {
+            Self::Definition(declared) => (None, declared.as_slice()),
             Self::Signature(Some(selected)) => {
-                selected.declaration.iter().for_each(&mut add);
-                &selected.tag
+                (selected.declaration.as_ref(), selected.tag.as_slice())
             }
-            Self::Type(_) | Self::Signature(None) => return,
+            Self::Type(_) | Self::Signature(None) => (None, [].as_slice()),
         };
-        for declared in declared {
-            add(&declared.handle);
-            declared.value.iter().for_each(&mut add);
-        }
+        let declared = declared
+            .iter()
+            .flat_map(|declared| std::iter::once(&declared.handle).chain(&declared.value));
+        signature.into_iter().chain(declared).collect()
     }
 
-    fn said(self, trees: &Trees) -> Result<Said, Failure> {
-        let one = |handle: &String| {
+    /// The answer, where the names of the declarations `filling` are those of
+    /// a property expected there.
+    fn said(self, trees: &Trees, filling: &BTreeSet<String>) -> Result<Said, Failure> {
+        let one = |handle: &String| -> Result<RawDeclaration, Failure> {
             let found = Handle::parse(handle).and_then(|handle| {
                 let tree = trees.get(handle.file)?.as_ref()?;
                 tree.describe(handle.index)
             });
-            found.ok_or_else(|| Failure::Request(format!("there is no declaration `{handle}`")))
+            let mut found = found
+                .ok_or_else(|| Failure::Request(format!("there is no declaration `{handle}`")))?;
+            found.exact &= !filling.contains(handle);
+            Ok(found)
         };
         let all = |declared: Vec<Declared>| -> Result<Vec<RawDeclaration>, Failure> {
             let described = declared.iter().map(|declared| {
@@ -582,6 +606,21 @@ impl Questions {
         let asked = json!({ "type": expected.id, "name": name });
         let property: Option<Symbol> = self.ask("getPropertyOfType", asked).await?;
         Ok(property.filter(Symbol::is_declared))
+    }
+
+    /// Whether `key`, which is that of `element` in an object literal, is that
+    /// of a property the type expected there declares, as `value` in the
+    /// descriptor of a property.
+    async fn fills_property(
+        &self,
+        tree: &Tree,
+        key: NodeId,
+        element: &str,
+    ) -> Result<bool, Failure> {
+        let property = self.expected_property(tree, key).await?;
+        let declared = property.and_then(|property| property.declarations);
+        // A type inferred from the literal has the literal's own properties.
+        Ok(declared.is_some_and(|handles| handles.iter().any(|handle| handle != element)))
     }
 
     async fn selected(

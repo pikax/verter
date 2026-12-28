@@ -186,6 +186,14 @@ impl Tree {
         Some((literal, name))
     }
 
+    /// The key of an object literal that names the declaration at `index`, and
+    /// the handle of the element it is of.
+    pub(super) fn key_at(&self, index: u32) -> Option<(NodeId, String)> {
+        let name = self.name_of(self.table.node(index)?)?;
+        self.key_of(name)?;
+        Some((name, self.handle(self.table.parent(name)?)))
+    }
+
     /// The innermost call whose callee is or ends in `node`. A component's tag
     /// stands deeper, inside the callee of the `new` that checks its props.
     pub(super) fn call_of(&self, mut node: NodeId, component: bool) -> Option<NodeId> {
@@ -283,11 +291,19 @@ impl Tree {
         match self.text(name) {
             Some("this") => found == kind::PARAMETER,
             Some("global") => found == kind::MODULE,
-            Some("default") => matches!(found, kind::EXPORT_SPECIFIER | kind::NAMESPACE_EXPORT),
-            Some("exports") => {
+            Some("default") => matches!(
+                found,
+                kind::EXPORT_SPECIFIER | kind::NAMESPACE_EXPORT | kind::PROPERTY_ACCESS
+            ),
+            Some("prototype" | "__esModule") => found == kind::PROPERTY_ACCESS,
+            Some("__proto__") => found == kind::PROPERTY_ASSIGNMENT,
+            // Both names of `module.exports`.
+            Some("module" | "exports") => {
                 let object = self.table.part(node, 0);
+                let member = self.table.children(node).last();
                 found == kind::PROPERTY_ACCESS
                     && object.and_then(|object| self.text(object)) == Some("module")
+                    && member.and_then(|member| self.text(member)) == Some("exports")
             }
             _ => false,
         }
@@ -303,20 +319,20 @@ impl Tree {
                 .or_else(|| self.assigned_name(node)),
             kind::BINDING_ELEMENT => self.table.part(node, 2),
             kind::IMPORT_SPECIFIER | kind::EXPORT_SPECIFIER | kind::PROPERTY_ACCESS => last(node),
+            kind::ELEMENT_ACCESS => {
+                let key = last(node)?;
+                let literal = matches!(
+                    self.table.kind(key),
+                    kind::STRING_LITERAL | kind::NUMERIC_LITERAL
+                );
+                Some(if literal { key } else { node })
+            }
             kind::EXPORT_ASSIGNMENT => self.child_of(node, &[kind::IDENTIFIER]),
             kind::BINARY => {
                 let target = self.table.part(node, 1)?;
                 match self.table.kind(target) {
                     kind::IDENTIFIER => Some(target),
-                    kind::PROPERTY_ACCESS => last(target),
-                    kind::ELEMENT_ACCESS => {
-                        let key = last(target)?;
-                        let literal = matches!(
-                            self.table.kind(key),
-                            kind::STRING_LITERAL | kind::NUMERIC_LITERAL
-                        );
-                        Some(if literal { key } else { target })
-                    }
+                    kind::PROPERTY_ACCESS | kind::ELEMENT_ACCESS => self.name_of(target),
                     _ => None,
                 }
             }

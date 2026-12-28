@@ -86,9 +86,39 @@ declare global { interface Everywhere { id: number } }
 export { nowhere as default }
 ";
 
-/// What a module of Node.js exports as a whole, and one name of another.
+/// Objects whose keys a type expects, beside keys only the literal has.
+const KEYS: &str = "\
+const checked = { ready: () => 1, inner: { deep: () => 2 } } satisfies { ready: unknown, inner: { deep: unknown } }
+const record = { loose: () => 3 } satisfies Record<string, unknown>
+declare function same<T extends object>(value: T): T
+const kept = same({ inferred: () => 4 })
+checked.ready(); checked.inner.deep(); record.loose(); kept.inferred()
+";
+
+/// What a module of Node.js exports as a whole, and the names of another.
 const WHOLE: &str = "module.exports = function () { return 1 }\nmodule.exports()\n";
-const NAMED: &str = "exports.run = function () { return 1 }\nexports.run()\n";
+const NAMED: &str = "\
+exports.run = function () { return 1 }
+exports.run()
+exports.default = () => 2
+exports.default()
+exports['quoted'] = () => 3
+exports.quoted()
+";
+
+/// Members a script defines, those of a class of old among them.
+const DEFINED: &str = "\
+Object.defineProperty(exports, 'arrow', { value: () => 1 })
+Object.defineProperty(exports, 'method', { value() { return 2 } })
+Object.defineProperty(exports, 'own', { value: function named() { return 3 } })
+exports.arrow(); exports.method(); exports.own()
+function Old() {}
+Old.prototype = { go() { return 4 } }
+Old['quoted'] = () => 5
+Old.quoted()
+const based = { __proto__: null }
+based.__proto__
+";
 
 const HIDDEN: &str = "<script setup lang=\"ts\">const own = 1</script>\n";
 
@@ -121,6 +151,8 @@ impl Project {
                 ),
                 ("whole.js", WHOLE),
                 ("named.js", NAMED),
+                ("defined.js", DEFINED),
+                ("keys.ts", KEYS),
                 ("Hidden.vue", HIDDEN),
                 ("Hidden.vue.ts", "export default {}\n"),
                 ("Other.svelte", "<script>let a = 1</script>"),
@@ -249,7 +281,26 @@ const SPOTS: &[(QueryKind, &str, &str)] = {
         (Definition, "names.ts", "declare |global"),
         (Definition, "names.ts", "as |default"),
         (Signature, "whole.js", "|exports()"),
+        (Definition, "whole.js", "|module.exports()"),
         (Signature, "named.js", "|run()"),
+        (Signature, "named.js", "|default()"),
+        (Definition, "named.js", ".|default ="),
+        (Definition, "named.js", "exports.|quoted()"),
+        (Definition, "defined.js", "Old.|prototype"),
+        (Definition, "defined.js", "Old.|quoted"),
+        (Definition, "defined.js", "based.|__proto__"),
+        // An object is not called what its member is.
+        (Definition, "named.js", "|exports.run ="),
+        // The type expected of an object gives its keys, unless that type is
+        // made from the object.
+        (Signature, "defined.js", "|arrow()"),
+        (Signature, "defined.js", "|method()"),
+        (Signature, "defined.js", "|own()"),
+        (Signature, "keys.ts", "|ready()"),
+        (Definition, "keys.ts", "checked.|ready"),
+        (Signature, "keys.ts", "|deep()"),
+        (Signature, "keys.ts", "|loose()"),
+        (Signature, "keys.ts", "|inferred()"),
         // Nothing is there.
         (Definition, "App.vue", "|<p"),
         (Type, "App.vue", "|<p"),
@@ -260,6 +311,8 @@ const SPOTS: &[(QueryKind, &str, &str)] = {
     ]
 };
 
+/// The answer to each of [`SPOTS`], and which compiler gives it where that is
+/// not both.
 const EXPECTED: &str = r#"
         Definition user.|greet -> models.ts:4 greet in greet(to: string): string { return to + this.name }
         Definition user.gree|t -> models.ts:4 greet in greet(to: string): string { return to + this.name }
@@ -303,7 +356,29 @@ const EXPECTED: &str = r#"
         Definition declare |global -> names.ts:13 global (not exact) in declare global { interface Everywhere { id: number } }
         Definition as |default -> names.ts:14 default (not exact) in nowhere as default
         Signature |exports() -> (): number @ whole.js:1 exports (not exact) in function () { return 1 }
+        native: Definition |module.exports() -> whole.js:1  (not exact) in module.exports = function () { return 1 }
+        classic: Definition |module.exports() -> whole.js:1 module (not exact) in module
         Signature |run() -> (): number @ named.js:1 run in function () { return 1 }
+        Signature |default() -> (): number @ named.js:3 default (not exact) in () => 2
+        native: Definition .|default = -> named.js:3 default (not exact) in exports.default = () => 2
+        classic: Definition .|default = -> named.js:3 default (not exact) in exports.default
+        native: Definition exports.|quoted() -> named.js:5 'quoted' (not exact) in exports['quoted'] = () => 3
+        classic: Definition exports.|quoted() -> named.js:5 'quoted' (not exact) in exports['quoted']
+        native: Definition Old.|prototype -> defined.js:6 prototype (not exact) in Old.prototype = { go() { return 4 } }
+        classic: Definition Old.|prototype -> defined.js:6 prototype (not exact) in Old.prototype
+        native: Definition Old.|quoted -> defined.js:7 'quoted' (not exact) in Old['quoted'] = () => 5
+        classic: Definition Old.|quoted -> defined.js:7 'quoted' (not exact) in Old['quoted']
+        Definition based.|__proto__ -> defined.js:9 __proto__ (not exact) in __proto__: null
+        native: Definition |exports.run = -> named.js:1  (not exact) in exports.run = function () { return 1 }
+        classic: Definition |exports.run = -> named.js:1 run (not exact) in exports.run
+        Signature |arrow() -> (): number @ defined.js:1 value (not exact) in () => 1
+        Signature |method() -> (): number @ defined.js:2 value (not exact) in value() { return 2 }
+        Signature |own() -> (): number @ defined.js:3 named in function named() { return 3 }
+        Signature |ready() -> (): number @ keys.ts:1 ready (not exact) in () => 1
+        Definition checked.|ready -> keys.ts:1 ready (not exact) in ready: () => 1
+        Signature |deep() -> (): number @ keys.ts:1 deep (not exact) in () => 2
+        Signature |loose() -> (): number @ keys.ts:2 loose in () => 3
+        Signature |inferred() -> (): 4 @ keys.ts:4 inferred in () => 4
         Definition |<p -> 
         Type |<p -> no type
         Signature {{ |count -> no signature
@@ -350,7 +425,15 @@ fn answers_are_in_the_files_as_written(kind: CompilerKind, module: &str) {
             format!("{:?} {spot} -> {answer}", query.kind)
         })
         .collect();
-    assert_lines(&lines, EXPECTED);
+    // The two do not take the same piece of a script for a declaration.
+    let marks = ["classic: ", "native: "];
+    let own = usize::from(kind == CompilerKind::Native);
+    let (this, other) = (marks[own], marks[1 - own]);
+    let expected = EXPECTED.lines().map(str::trim_start);
+    let expected = expected
+        .filter(|line| !line.starts_with(other))
+        .map(|line| line.strip_prefix(this).unwrap_or(line));
+    assert_lines(&lines, &expected.collect::<Vec<_>>().join("\n"));
 
     // One at a time and in another order, the answers are the same.
     for (query, answer) in queries.iter().zip(&answers).rev() {
