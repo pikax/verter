@@ -49,6 +49,8 @@ const PRIMITIVE: u64 = 12_713_980;
 const INSTANTIABLE: u64 = 132_644_864;
 /// `TypeFlags.AnyOrUnknown`
 const ANY_OR_UNKNOWN: u64 = 0b11;
+/// `TypeFlags.Index`, which is `keyof T`
+const INDEX: u64 = 1 << 21;
 /// `TypeFlags.Conditional`
 const CONDITIONAL: u64 = 1 << 26;
 /// `ObjectFlags.Mapped`
@@ -704,8 +706,16 @@ impl Questions {
     /// parameter.
     async fn is_undeclared_in(&self, of: &Type, name: &str) -> Result<bool, Failure> {
         let parts = self.members(of).await?;
-        if parts.len() > 1 && self.is_more_than_known(&parts).await? {
-            return Ok(true);
+        if parts.len() > 1 {
+            let mut own = Vec::with_capacity(parts.len());
+            for part in parts {
+                if !self.has_keys_of_another(&part).await? {
+                    own.push(part);
+                }
+            }
+            if self.is_more_than_known(&own).await? {
+                return Ok(true);
+            }
         }
         for choice in self.choices(of).await? {
             let asked = json!({ "type": choice.id, "name": name });
@@ -721,12 +731,59 @@ impl Questions {
             for part in self.members(&choice).await? {
                 let asked = json!({ "type": part.id, "name": name });
                 let member: Option<Symbol> = self.ask("getPropertyOfType", asked).await?;
-                if member.is_some_and(|member| !member.is_declared()) {
+                if member.is_some_and(|member| !member.is_declared())
+                    && !self.has_keys_of_another(&part).await?
+                {
                     return Ok(true);
                 }
             }
         }
         Ok(false)
+    }
+
+    /// Whether `of` maps the keys of another type and says nothing more of that
+    /// one, as the `{ [K in Keys]: boolean }` with `Keys extends keyof T` that
+    /// Vue adds to props. With defaults it asks there whether `K` has one, and
+    /// gives a `boolean` either way. TypeScript itself names the declarations of
+    /// `T` for one such as `Pick<T, Keys>`.
+    async fn has_keys_of_another(&self, of: &Type) -> Result<bool, Failure> {
+        if of.object_flags & MAPPED == 0 {
+            return Ok(false);
+        }
+        let asked = json!({ "objectId": of.id });
+        let name: Option<Type> = self.ask("getNameTypeOfMappedType", asked.clone()).await?;
+        if name.is_some() {
+            return Ok(false);
+        }
+        let key: Type = self
+            .ask("getTypeParameterOfMappedType", asked.clone())
+            .await?;
+        // As it is written, without type arguments.
+        let keys = self.declared_constraint(&key).await?;
+        let Some(keys) = keys.filter(|keys| keys.flags & TYPE_PARAMETER != 0) else {
+            return Ok(false);
+        };
+        let known = self.declared_constraint(&keys).await?;
+        if known.is_none_or(|known| known.flags & INDEX == 0) {
+            return Ok(false);
+        }
+        let value: Type = self.ask("getTemplateTypeOfMappedType", asked).await?;
+        let values = self.members(&value).await?;
+        let open = INSTANTIABLE & !CONDITIONAL;
+        Ok(values.iter().all(|part| part.flags & open == 0))
+    }
+
+    /// What the type parameter `of` extends where it is declared.
+    async fn declared_constraint(&self, of: &Type) -> Result<Option<Type>, Failure> {
+        let asked = json!({ "objectId": of.id });
+        let named: Option<Symbol> = self.ask("getSymbolOfType", asked).await?;
+        let Some(named) = named else {
+            return Ok(None);
+        };
+        let asked = json!({ "symbol": named.reference });
+        let declared: Type = self.ask("getDeclaredTypeOfSymbol", asked).await?;
+        let asked = json!({ "objectId": declared.id });
+        self.ask("getConstraintOfTypeParameter", asked).await
     }
 
     /// Whether there can be more in one of `parts` than is known, as in a type

@@ -202,9 +202,12 @@ declare the two, and neither is `value` of an imported `Props` beside a
 A type host compares the places it answers. Where it finds several, as for the
 `kind` of a union, for a function with overloads or for a getter with its setter,
 none is `exact`, and neither is one that a part of the type has without declaring
-it. It does not look for a declaration that the use has no part in: `part` of
-`Row` is `exact` there even with `Entry` in the same file. What another file adds
-to an interface, as with `declare module './row'`, is known to a type host alone.
+it. The part that Vue adds to props for those of type `boolean` does not count,
+and neither does any other `{ [P in K]: .. }` that takes its keys from a
+`K extends keyof T` and its values not from `T`. A type host does not look for a
+declaration that the use has no part in: `part` of `Row` is `exact` there even
+with `Entry` in the same file. What another file adds to an interface, as with
+`declare module './row'`, is known to a type host alone.
 
 To change a name everywhere, pass the locations to `edit_targets`:
 

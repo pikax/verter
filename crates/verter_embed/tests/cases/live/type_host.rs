@@ -297,13 +297,17 @@ const UNITED: &str = "\
 interface Left { value: 122; run(): 1; only: 123 }
 interface Right { value: 124; run(): 2 }
 interface Box<T> { held: T }
+type Flags<T, K extends keyof T> = Readonly<T> & { [P in K]-?: unknown }
+type Renamed<T, K extends keyof T> = Readonly<T> & { [P in K as 'only']: 123 }
 interface Twice { go(by: 1): 1; go(by: 2): 2; get tone(): 1; set tone(to: 1) }
 export declare const row: Left | Right
 declare const loose: Left | Record<string, unknown>, mapped: Left & { [K in 'only']: 123 }
 declare const boxes: Box<1> | Box<'1'>, maybe: Left | undefined, beside: Left & { more: 1 }, twice: Twice
 declare const indexed: Left & Record<string, unknown>, frozen: Readonly<Left>
+declare const flags: Flags<Left, 'only'>, renamed: Renamed<Left, 'run'>
+declare const less: Left & Partial<Record<'value', 122>>, some: Left & Pick<Record<'value' | 'more', 122>, 'value'>
 void row.value; row.run(); row['value']; loose.value; mapped.only; loose['only']
-boxes.held; maybe?.value; beside.only; indexed.value; frozen.value
+boxes.held; maybe?.value; beside.only; indexed.value; frozen.value; flags.only; renamed.only; less.value; some.value
 export const { value: shown } = row, { only: sole } = mapped, { only: apart } = beside
 export const both: Left | Right = { value: 122, run: () => 1, only: 123 }
 export const given: Left | Record<string, unknown> = { value: 125 }
@@ -315,8 +319,21 @@ taken(1); twice.tone; beside.run()
 const ROWS: &str = "\
 <script setup lang=\"ts\">
 import { row } from './united'
+const props = defineProps<{ ready?: boolean; size: 1 }>()
 </script>
-<template>{{ row.value }} {{ row.run() }}</template>
+<template>{{ row.value }} {{ row.run() }} {{ props.ready }} {{ props.size }}</template>
+";
+const DEFAULTS: &str = "\
+<script setup lang=\"ts\">
+const props = withDefaults(defineProps<{ ready?: boolean; busy: boolean; size?: 1 }>(), { size: 1 })
+props.ready; props.busy
+</script>
+";
+const GENERIC: &str = "\
+<script setup lang=\"ts\" generic=\"T extends string\">
+const props = defineProps<{ item: T; title: string; ready?: boolean }>()
+props.item; props.title; props.ready
+</script>
 ";
 
 const VIEW: &str = "\
@@ -390,6 +407,8 @@ impl Project {
                 ("view.tsx", VIEW),
                 ("united.ts", UNITED),
                 ("Rows.vue", ROWS),
+                ("Defaults.vue", DEFAULTS),
+                ("Generic.vue", GENERIC),
                 ("Hidden.vue", HIDDEN),
                 ("Hidden.vue.ts", "export default {}\n"),
                 ("Other.svelte", "<script>let a = 1</script>"),
@@ -691,6 +710,9 @@ const SPOTS: &[(QueryKind, &str, &str)] = {
         (Definition, "united.ts", "typeof mapped['|only"),
         (Definition, "united.ts", "typeof loose.|value"),
         (Definition, "united.ts", "[of.|value"),
+        (Definition, "united.ts", "renamed.|only"),
+        (Definition, "united.ts", "less.|value"),
+        (Definition, "united.ts", "some.|value"),
         (Signature, "united.ts", "|taken(1)"),
         (Definition, "united.ts", "|go(by: 2)"),
         (Definition, "united.ts", "twice.|tone"),
@@ -702,6 +724,14 @@ const SPOTS: &[(QueryKind, &str, &str)] = {
         (Definition, "united.ts", "beside.|only"),
         (Definition, "united.ts", "indexed.|value"),
         (Definition, "united.ts", "frozen.|value"),
+        (Definition, "united.ts", "flags.|only"),
+        (Definition, "Rows.vue", "props.|ready"),
+        (Definition, "Rows.vue", "props.|size"),
+        (Definition, "Defaults.vue", "props.|ready"),
+        (Definition, "Defaults.vue", "props.|busy"),
+        (Definition, "Generic.vue", "props.|item"),
+        (Definition, "Generic.vue", "props.|title"),
+        (Definition, "Generic.vue", "props.|ready"),
         (Definition, "united.ts", "{ |only: apart"),
         (Definition, "united.ts", "typeof beside['|only"),
         (Definition, "united.ts", ", own.|value"),
@@ -936,9 +966,12 @@ const EXPECTED: &str = r#"
         Definition typeof mapped['|only -> united.ts:1 only (not exact) in only: 123
         Definition typeof loose.|value -> united.ts:1 value (not exact) in value: 122;
         Definition [of.|value -> united.ts:1 value (not exact) in value: 122;
-        Signature |taken(1) -> (by: 1): 1 @ united.ts:4 go (not exact) in go(by: 1): 1;
-        Definition |go(by: 2) -> united.ts:4 go (not exact) in go(by: 1): 1;; united.ts:4 go (not exact) in go(by: 2): 2;
-        Definition twice.|tone -> united.ts:4 tone (not exact) in get tone(): 1;; united.ts:4 tone (not exact) in set tone(to: 1)
+        Definition renamed.|only -> united.ts:1 only (not exact) in only: 123
+        Definition less.|value -> united.ts:1 value (not exact) in value: 122;
+        Definition some.|value -> united.ts:1 value (not exact) in value: 122;
+        Signature |taken(1) -> (by: 1): 1 @ united.ts:6 go (not exact) in go(by: 1): 1;
+        Definition |go(by: 2) -> united.ts:6 go (not exact) in go(by: 1): 1;; united.ts:6 go (not exact) in go(by: 2): 2;
+        Definition twice.|tone -> united.ts:6 tone (not exact) in get tone(): 1;; united.ts:6 tone (not exact) in set tone(to: 1)
         Definition row.|value -> united.ts:1 value (not exact) in value: 122;; united.ts:2 value (not exact) in value: 124;
         Signature row.|run() -> (): 1 | 2 @ united.ts:1 run (not exact) in run(): 1;
         Definition boxes.|held -> united.ts:3 held in held: T
@@ -946,6 +979,14 @@ const EXPECTED: &str = r#"
         Definition beside.|only -> united.ts:1 only in only: 123
         Definition indexed.|value -> united.ts:1 value in value: 122;
         Definition frozen.|value -> united.ts:1 value in value: 122;
+        Definition flags.|only -> united.ts:1 only in only: 123
+        Definition props.|ready -> Rows.vue:3 ready in ready?: boolean;
+        Definition props.|size -> Rows.vue:3 size in size: 1
+        Definition props.|ready -> Defaults.vue:2 ready in ready?: boolean;
+        Definition props.|busy -> Defaults.vue:2 busy in busy: boolean;
+        Definition props.|item -> Generic.vue:2 item in item: T;
+        Definition props.|title -> Generic.vue:2 title in title: string;
+        Definition props.|ready -> Generic.vue:2 ready in ready?: boolean
         Definition { |only: apart -> united.ts:1 only in only: 123
         Definition typeof beside['|only -> united.ts:1 only in only: 123
         Definition , own.|value -> united.ts:1 value in value: 122;

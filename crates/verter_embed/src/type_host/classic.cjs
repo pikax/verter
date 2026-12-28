@@ -1160,7 +1160,9 @@ function memberOf(checker, node) {
 function isUndeclaredIn(checker, { type, name }) {
   if (!type) return false;
   const parts = membersOf(type);
-  const computed = parts.flatMap((part) => computedParts(checker, part));
+  const computed = parts
+    .filter((part) => !hasKeysOfAnother(checker, part))
+    .flatMap((part) => computedParts(checker, part));
   if (parts.length > 1 && computed.some((part) => checker.getBaseConstraintOfType(part) !== part)) {
     return true;
   }
@@ -1170,9 +1172,28 @@ function isUndeclaredIn(checker, { type, name }) {
     }
     return membersOf(choice).some((part) => {
       const property = checker.getPropertyOfType(part, name);
-      return property !== undefined && !property.declarations?.length;
+      return property && !property.declarations?.length && !hasKeysOfAnother(checker, part);
     });
   });
+}
+
+/**
+ * Whether `type` maps the keys of another one and says nothing more of that one, as
+ * the `{ [K in Keys]: boolean }` with `Keys extends keyof T` that Vue adds to props.
+ * With defaults it asks there whether `K` has one, and gives a `boolean` either way.
+ * TypeScript itself names the declarations of `T` for one such as `Pick<T, Keys>`.
+ */
+function hasKeysOfAnother(checker, type) {
+  const mapped = type.declaration;
+  if (!mapped || !ts.isMappedTypeNode(mapped) || !mapped.type || mapped.nameType) return false;
+  const keys = checker.getTypeFromTypeNode(mapped.typeParameter.constraint);
+  const [parameter] = keys.symbol?.declarations ?? [];
+  if (!parameter || !ts.isTypeParameterDeclaration(parameter) || !parameter.constraint)
+    return false;
+  const { Index, Instantiable, Conditional } = ts.TypeFlags;
+  if (!(checker.getTypeFromTypeNode(parameter.constraint).flags & Index)) return false;
+  const values = membersOf(checker.getTypeFromTypeNode(mapped.type));
+  return !values.some((part) => part.flags & Instantiable & ~Conditional);
 }
 
 function typeText(checker, node) {
