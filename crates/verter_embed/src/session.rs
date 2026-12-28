@@ -37,6 +37,7 @@ use verter_workspace::{
 use crate::input::{AnalyzeError, ComponentInput, FileAccess, RequestOutcome, RequestedFile};
 use crate::location::Location;
 use crate::model::ByteRange;
+use crate::names::shared_in_scripts;
 use crate::paths::{is_inside, join, parent, ProjectPaths};
 use crate::virtual_project::is_javascript;
 
@@ -51,9 +52,9 @@ pub(crate) struct Session {
     /// What parsing the component reported.
     pub(crate) parse_diagnostics: Vec<HostDiagnostic>,
     files: ProjectFiles,
-    /// The names of each file that stand for two things at once; `None` for a
+    /// The names of each file that are not only what stands there; `None` for a
     /// file whose script was not read.
-    shorthands: RefCell<HashMap<String, Option<HashSet<Span>>>>,
+    shared_names: RefCell<HashMap<String, Option<HashSet<Span>>>>,
 }
 
 impl Session {
@@ -130,7 +131,7 @@ impl Session {
             svelte,
             parse_diagnostics: update.diagnostics.diagnostics.clone(),
             files,
-            shorthands: RefCell::default(),
+            shared_names: RefCell::default(),
         })
     }
 
@@ -174,16 +175,22 @@ impl Session {
         is_written(&self.source, span, name)
     }
 
-    /// Whether the name at `span` of a script names one thing only. Not known,
-    /// and so denied, for a file whose script the engine did not read.
+    /// Whether the name at `span` of a script is only what stands there. Not
+    /// known, and so denied, for a file whose script the engine did not read.
     fn stands_alone(&self, canonical_id: &str, span: Span) -> bool {
-        let mut shorthands = self.shorthands.borrow_mut();
-        if !shorthands.contains_key(canonical_id) {
+        let known = self.shared_names.borrow().contains_key(canonical_id);
+        if !known {
             let script = self.host.scheduler_script_analysis(canonical_id);
-            let names = script.map(|script| script.shorthand_names.iter().copied().collect());
-            shorthands.insert(canonical_id.to_owned(), names);
+            let mut names: Option<HashSet<_>> =
+                script.map(|script| script.shared_names.iter().copied().collect());
+            // The engine reads no attribute of the script with it.
+            if let Some(names) = names.as_mut().filter(|_| canonical_id == self.paths.file) {
+                names.extend(shared_in_scripts(self));
+            }
+            let mut shared_names = self.shared_names.borrow_mut();
+            shared_names.insert(canonical_id.to_owned(), names);
         }
-        shorthands[canonical_id]
+        self.shared_names.borrow()[canonical_id]
             .as_ref()
             .is_some_and(|names| !names.contains(&span))
     }

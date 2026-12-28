@@ -141,34 +141,63 @@ that name and nothing else. It is `false` where
   is passed on through a function called on the spot, a member, a
   spread or a class, as in `need((() => ({ ready }))())` or
   `[{ ready }].forEach(need)`, if anything is asked there;
-- the name is that of a member that a type which the class or the interface
-  extends or implements has as well, such as `part` in
-  `class Entry implements Row { part = 1 }`, or may have, as nobody knows what is
-  in it;
+- the name is that of a member that another declaration has as well, or may have,
+  as nobody knows what is in it. That can be a type which the class or the
+  interface extends or implements, such as for `part` in
+  `class Entry implements Row { part = 1 }`, another part of an intersection, such
+  as for `part` in `Row & { part: 1 }`, or another declaration of the same class
+  or interface: of one that is declared more than once, no member is `exact` but
+  a private one like `#part` or, where a type host answers, a static one;
 - the range is part of a name, such as `size` of `max-size`;
 - the range is that of a larger construct, such as a `defineModel` call that
   names no model, or a component, which is its whole file.
 
-Only a type host knows types. A place that is mapped, as by `to_original` or
-`locate`, is found in the source alone, so a key is `exact` there only where no
-type can ask for it: in an object that a `const` or `let` of the script without a
-type is made with, `as const` included, and in the objects and lists inside that
-one. In
-`{ ready: true }` that is passed to a call, assigned, returned, cast or given to
-a variable with a type, a JSDoc `@type` included, `ready` is not, and neither is
-any key in the template. A name like `default` or `prototype` never is.
+Only a type host knows types. Every other place is found in the source alone. Of
+one that is mapped, as by `to_original` or `locate`, a key is `exact` only where
+no type can ask for it: in an object that a `const` or `let` of the script
+without a type is made with, `as const` included, and in the objects and lists
+inside that one. In `{ ready: true }` that is passed to a call, assigned,
+returned, cast or given to a variable with a type, a JSDoc `@type` included,
+`ready` is not, and neither is any key in the template. A name like `default` or
+`prototype` never is.
 
-In the same way a member is `exact` there only in a class or an interface that
-neither extends nor implements anything, a JSDoc `@implements` included. In one
-that does, no member is but a private one like `#part`, and no key of a type
-written in a member either. Of a class that is an expression the members count
-as the keys of an object do.
+In the same way a member of a class or an interface is `exact` there, and where
+`navigate` or the surface names it, only if that neither extends nor implements
+anything, a JSDoc `@implements` included, if the script declares it once, and if
+it is not in a `declare global` or a `declare module '…'`. In any other no
+member is but a private one like `#part`, and no key of a type written in a
+member either. A member of any other type that is written out is `exact`, as in
+`type Row = { part: number }`, but not in an intersection: with
+`defineProps<Row & { title: string }>()`, `title` is not, whatever `Row` has. Of
+a class that is an expression the members count as the keys of an object do.
+
+A type that another one in the same scripts is made of, as an alias or a union
+is of what it names, keeps the members that no other of these types declares:
+with `interface Entry extends Row { part: 1 }`, `part` of `Row` is not `exact`
+either, and the rest of `Row` is. Nor is a member that two parts of one union
+have, such as `kind` in `{ kind: 'a' } | { kind: 'b' }`, or one that a type
+declares twice, as it does overloads and a getter with its setter. Where two
+types that are declared apart both have a member `data`, as `Row` and an `Entry`
+that extends it, `data` is not `exact`, but what is in the types that they name
+for it is not compared, nor is what `Wrap['inner']` or an `infer` stands for, or
+what an imported `Merge<Row, Entry>` makes of the two. What is in a list is not
+compared with what is in a tuple, or what an index signature asks of all members
+with what is in one of them. Where such a `Merge<Row,
+Entry>` stands beside other members, as in `Merge<Row, Entry> & { more: 1 }` or
+after an `extends`, no member that two of all these have is `exact`. The same
+goes for every member of a script that uses its names again in so many scopes
+that they cannot all be compared.
 
 What becomes of an object after a variable has it is not followed: with
 `const state = { ready }`, the key is `exact` even if `need(state)` asks for it.
-Nor is what becomes of the instances of a class, of a type that is written out as
-in `const row: { ready: boolean } = other`, or of an interface or a class that is
-declared once more elsewhere.
+Nor is what becomes of the instances of a class, of a type that is written out
+as in `const row: { ready: boolean } = other`, or of a type in another file:
+`part` of `Row` is `exact` where only another file has an `Entry` that declares
+it again. A type host follows no type that way: it answers `part` of `Row` as
+`exact` even with `Entry` in the same file, and each `kind` of a union too.
+Asked for the definition of a use, it answers all of these places. What another
+file adds to an interface, as with `declare module './row'`, is known to a type
+host alone.
 
 To change a name everywhere, pass the locations to `edit_targets`:
 

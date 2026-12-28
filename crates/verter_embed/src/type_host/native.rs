@@ -24,7 +24,7 @@ use verter_tsgo_api::{AccessibleEntries, EngineFiles, ReadFileResult, TsgoApiErr
 
 use super::query::{Ask, QueryKind, RawDeclaration, RawSignature, Said};
 use super::sources::Sources;
-use super::syntax::{Argument, Given, Handle, Shared, Step, Taken, Tree};
+use super::syntax::{Argument, Beside, Given, Handle, Shared, Step, Taken, Tree};
 use super::worker::{Engine, Failure, Start};
 use super::TypeHostError;
 
@@ -225,8 +225,8 @@ impl Engine for Native {
                     Shared::Key { key, element } => {
                         Box::pin(questions.fills_property(tree, *key, element))
                     }
-                    Shared::Member { name, declaring } => {
-                        Box::pin(questions.is_inherited(tree, name, declaring))
+                    Shared::Member { name, beside } => {
+                        Box::pin(questions.is_declared_beside(tree, name, beside))
                     }
                 }
             })
@@ -731,27 +731,54 @@ impl Questions {
         self.is_asked_elsewhere(tree, literal).await
     }
 
-    /// Whether a type that one of `declaring` stands for has a member `name`, or
-    /// may have one, as nobody knows what is in it.
-    async fn is_inherited(
+    /// Whether a member `name` can be declared by one of `beside` as well, or
+    /// may be, as nobody knows what is in it.
+    async fn is_declared_beside(
         &self,
         tree: &Tree,
         name: &str,
-        declaring: &[NodeId],
+        beside: &Beside,
     ) -> Result<bool, Failure> {
-        for node in declaring {
+        for node in &beside.types {
             let asked = json!({ "location": tree.handle(*node) });
             let found: Option<Type> = self.ask("getTypeAtLocation", asked).await?;
             let Some(found) = found.filter(|found| found.flags & ANY_OR_UNKNOWN == 0) else {
                 return Ok(true);
             };
-            let asked = json!({ "type": found.id, "name": name });
-            let member: Option<Symbol> = self.ask("getPropertyOfType", asked).await?;
-            if member.is_some() {
-                return Ok(true);
+            // Nor is all known that is in a type parameter. Keys such as
+            // `data-${string}` are no more than they say.
+            for part in self.members(&found).await? {
+                for computed in self.computed_parts(&part).await? {
+                    let asked = json!({ "type": computed.id });
+                    let base: Option<Type> = self.ask("getBaseConstraintOfType", asked).await?;
+                    if base.is_none_or(|base| base.id != computed.id) {
+                        return Ok(true);
+                    }
+                }
+            }
+            for choice in self.choices(&found).await? {
+                let asked = json!({ "type": choice.id, "name": name });
+                let member: Option<Symbol> = self.ask("getPropertyOfType", asked).await?;
+                if member.is_some() {
+                    return Ok(true);
+                }
             }
         }
-        Ok(false)
+        let Some(declared) = beside.declared else {
+            return Ok(false);
+        };
+        // What the other declarations extend is not looked at.
+        let asked = json!({ "location": tree.handle(declared) });
+        let Some(of): Option<Type> = self.ask("getTypeAtLocation", asked).await? else {
+            return Ok(true);
+        };
+        let asked = json!({ "objectId": of.id });
+        let named: Option<Symbol> = self.ask("getSymbolOfType", asked).await?;
+        let declarations = named.and_then(|named| named.declarations);
+        let types = declarations.into_iter().flatten().filter(|declaration| {
+            Handle::parse(declaration).is_some_and(|handle| handle.is_type_with_members())
+        });
+        Ok(types.count() > 1)
     }
 
     /// Whether a type may ask something of `literal` in a place the compiler
@@ -1358,13 +1385,20 @@ impl Questions {
 
     /// Whether `of` is another type for each type argument, or has other keys.
     async fn is_computed(&self, of: &Type) -> Result<bool, Failure> {
-        if of.object_flags & MAPPED == 0 {
-            return Ok(of.flags & INSTANTIABLE != 0);
-        }
-        let asked = json!({ "objectId": of.id });
-        let keys: Option<Type> = self.ask("getConstraintTypeOfMappedType", asked).await?;
-        let members = self.members(keys.as_ref().unwrap_or(of)).await?;
-        Ok(members.iter().any(|part| part.flags & INSTANTIABLE != 0))
+        Ok(!self.computed_parts(of).await?.is_empty())
+    }
+
+    /// What makes `of` computed: it is that itself, or some of its keys are.
+    async fn computed_parts(&self, of: &Type) -> Result<Vec<Type>, Failure> {
+        let mut parts = if of.object_flags & MAPPED == 0 {
+            vec![of.clone()]
+        } else {
+            let asked = json!({ "objectId": of.id });
+            let keys: Option<Type> = self.ask("getConstraintTypeOfMappedType", asked).await?;
+            self.members(keys.as_ref().unwrap_or(of)).await?
+        };
+        parts.retain(|part| part.flags & INSTANTIABLE != 0);
+        Ok(parts)
     }
 
     /// The types that `of` is made of.

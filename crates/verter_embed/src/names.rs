@@ -8,11 +8,11 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use verter_css_syntax::{CssDialect, CssSource, Lexer, SyntaxToken, TokenFlags, TokenKind};
-use verter_parser::utils::oxc::names::{is_name, names_of_script, names_of_type_parameters};
+use verter_parser::utils::oxc::names::{is_name, names_of_scripts, Names as ScriptNames};
 use verter_span::Span;
 
 use crate::blocks::{blocks, ParsedBlock};
-use crate::model::{BlockKind, ByteRange};
+use crate::model::{Block, BlockKind, ByteRange};
 use crate::session::{byte_range, Session};
 use crate::surface::generic_parameters;
 use crate::template::Template;
@@ -31,29 +31,18 @@ impl Names {
             if *external {
                 continue;
             }
-            match block.kind {
-                BlockKind::Script | BlockKind::ScriptSetup | BlockKind::ScriptModule => {
-                    // What is read as JavaScript may hold tags.
-                    let jsx = !matches!(block.lang(), Some("ts" | "typescript"));
-                    names.extend(script_names(source, block.content_range, jsx));
+            if block.kind == BlockKind::Style {
+                let dialect = match block.lang() {
+                    None | Some("postcss" | "pcss") => Some(CssDialect::Css),
+                    Some(lang) => CssDialect::from_lang(lang),
+                };
+                if let Some(dialect) = dialect {
+                    names.extend(style_names(source, block.content_range, dialect));
                 }
-                BlockKind::Style => {
-                    let dialect = match block.lang() {
-                        None | Some("postcss" | "pcss") => Some(CssDialect::Css),
-                        Some(lang) => CssDialect::from_lang(lang),
-                    };
-                    if let Some(dialect) = dialect {
-                        names.extend(style_names(source, block.content_range, dialect));
-                    }
-                }
-                _ => {}
             }
         }
-        let blocks = blocks.iter().map(|parsed| &parsed.block);
-        if let Some(generics) = generic_parameters(session, blocks) {
-            let generics = names_of_type_parameters(source, span(generics));
-            names.extend(generics.single.into_iter().map(byte_range));
-        }
+        let scripts = names_in_scripts(session, &blocks).single;
+        names.extend(scripts.into_iter().map(byte_range));
         let template = Template::read(session);
         let template = template.iter().flat_map(Template::names);
         names.extend(template.copied().map(byte_range));
@@ -65,8 +54,8 @@ impl Names {
         let extension = Path::new(path).extension().and_then(|it| it.to_str());
         let whole = ByteRange::new(0, text.len());
         Self(match extension {
-            Some("ts" | "mts" | "cts") => script_names(text, whole, false).collect(),
-            Some("js" | "mjs" | "cjs" | "jsx" | "tsx") => script_names(text, whole, true).collect(),
+            Some("ts" | "mts" | "cts") => script_names(text, false).collect(),
+            Some("js" | "mjs" | "cjs" | "jsx" | "tsx") => script_names(text, true).collect(),
             Some("pcss" | "postcss") => style_names(text, whole, CssDialect::Css).collect(),
             Some(extension) => CssDialect::from_lang(extension)
                 .map(|dialect| style_names(text, whole, dialect).collect())
@@ -82,13 +71,36 @@ impl Names {
     }
 }
 
+/// The names of the component's scripts that are not only what stands there.
+pub(crate) fn shared_in_scripts(session: &Session) -> Vec<Span> {
+    names_in_scripts(session, &blocks(session)).shared
+}
+
+fn names_in_scripts(session: &Session, blocks: &[ParsedBlock]) -> ScriptNames {
+    let written = blocks.iter().filter(|parsed| !parsed.external);
+    let scripts = written.map(|parsed| &parsed.block).filter(|block| {
+        matches!(
+            block.kind,
+            BlockKind::Script | BlockKind::ScriptSetup | BlockKind::ScriptModule
+        )
+    });
+    // What is read as JavaScript may hold tags.
+    let is_jsx = |block: &Block| !matches!(block.lang(), Some("ts" | "typescript"));
+    let scripts: Vec<_> = scripts
+        .map(|block| (span(block.content_range), is_jsx(block)))
+        .collect();
+    let generics = generic_parameters(session, blocks.iter().map(|parsed| &parsed.block));
+    names_of_scripts(&session.source, &scripts, generics.map(span))
+}
+
 fn span(range: ByteRange) -> Span {
     let offset = |at| u32::try_from(at).expect("the source is smaller than 4 GiB");
     Span::new(offset(range.start), offset(range.end))
 }
 
-fn script_names(source: &str, content: ByteRange, jsx: bool) -> impl Iterator<Item = ByteRange> {
-    let names = names_of_script(source, span(content), jsx);
+fn script_names(source: &str, jsx: bool) -> impl Iterator<Item = ByteRange> {
+    let whole = ByteRange::new(0, source.len());
+    let names = names_of_scripts(source, &[(span(whole), jsx)], None);
     names.single.into_iter().map(byte_range)
 }
 

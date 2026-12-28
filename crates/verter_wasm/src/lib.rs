@@ -1678,7 +1678,7 @@ fn build_script_snapshot(
         is_typescript: snapshot.is_typescript,
         declaration_entries: Vec::new(),
         exported_bindings: Vec::new(),
-        shorthand_names: Vec::new(),
+        shared_names: Vec::new(),
     }
 }
 

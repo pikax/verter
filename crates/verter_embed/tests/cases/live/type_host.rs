@@ -83,6 +83,7 @@ guarded(); fallback(); missing(); assigned(); filled(); member(); element()
 const NAMES: &str = "\
 function bound(this: { id: number }) { return this.id }
 declare global { interface Everywhere { id: number } }
+import './members'; declare module './members' { interface Far { far: 110 } }
 export { nowhere as default }
 ";
 
@@ -277,6 +278,18 @@ declare const base: any
 export class Loose extends base { loose = 98 }
 export class Open implements Record<string, unknown> { [key: string]: unknown; open = 99 }
 export class Plain { part = 100 }
+export interface Panel extends Row {}
+export class Panel { run() { return 101 } }
+export interface Once { part: 102 }
+export interface Once { own: 103 }
+export type Both = Row & { part: 104; more: 105 }
+export type Arms = (({ part: 106 }) | { more: 107 }) & Row
+export class Far { part = 108 }
+export type Loosely = typeof base & { part: 109 }
+export type Choice = { part: 111 } & ({ part: 112 } | { more: 113 })
+export type Frozen = Row & Readonly<{ part: 114; more: 115 }>
+export type With<T, U extends Row> = [T & { more: 116 }, U & { more: 117 }, Row & { more: 118 }]
+export type Within<T> = [Partial<T> & { more: 119 }, (T | Row) & { more: 120 }, Partial<Row> & { more: 121 }]
 ";
 const VIEW: &str = "\
 declare function View<T extends { go: unknown }>(props: { value: T }): null
@@ -611,6 +624,26 @@ const SPOTS: &[(QueryKind, &str, &str)] = {
         (Definition, "members.ts", "|loose = 98"),
         (Definition, "members.ts", "|open = 99"),
         (Definition, "members.ts", "|part = 100"),
+        (Definition, "members.ts", "|run() { return 101"),
+        (Definition, "members.ts", "|part: 102"),
+        (Definition, "members.ts", "|own: 103"),
+        (Definition, "members.ts", "|part: 104"),
+        (Definition, "members.ts", "|more: 105"),
+        (Definition, "members.ts", "|part: 106"),
+        (Definition, "members.ts", "|more: 107"),
+        (Definition, "members.ts", "|part: 109"),
+        (Definition, "names.ts", "|far: 110"),
+        (Definition, "members.ts", "|part: 111"),
+        (Definition, "members.ts", "|part: 112"),
+        (Definition, "members.ts", "|more: 113"),
+        (Definition, "members.ts", "|part: 114"),
+        (Definition, "members.ts", "|more: 115"),
+        (Definition, "members.ts", "|more: 116"),
+        (Definition, "members.ts", "|more: 117"),
+        (Definition, "members.ts", "|more: 118"),
+        (Definition, "members.ts", "|more: 119"),
+        (Definition, "members.ts", "|more: 120"),
+        (Definition, "members.ts", "|more: 121"),
         (Definition, "view.tsx", "value={{ |go"),
         // Nothing is there.
         (Definition, "App.vue", "|<p"),
@@ -665,7 +698,7 @@ const EXPECTED: &str = r#"
         Signature |assigned() -> (): number @ Names.vue:8 later in function () { return 4 }
         Definition return |this -> names.ts:12 this (not exact) in this: { id: number }
         Definition declare |global -> names.ts:13 global (not exact) in declare global { interface Everywhere { id: number } }
-        Definition as |default -> names.ts:14 default (not exact) in nowhere as default
+        Definition as |default -> names.ts:15 default (not exact) in nowhere as default
         Signature |exports() -> (): number @ whole.js:1 exports (not exact) in function () { return 1 }
         native: Definition |module.exports() -> whole.js:1  (not exact) in module.exports = function () { return 1 }
         classic: Definition |module.exports() -> whole.js:1 module (not exact) in module
@@ -806,6 +839,26 @@ const EXPECTED: &str = r#"
         Definition |loose = 98 -> members.ts:7 loose (not exact) in loose = 98
         Definition |open = 99 -> members.ts:8 open in open = 99
         Definition |part = 100 -> members.ts:9 part in part = 100
+        Definition |run() { return 101 -> members.ts:11 run (not exact) in run() { return 101 }
+        Definition |part: 102 -> members.ts:12 part (not exact) in part: 102
+        Definition |own: 103 -> members.ts:13 own (not exact) in own: 103
+        Definition |part: 104 -> members.ts:14 part (not exact) in part: 104;
+        Definition |more: 105 -> members.ts:14 more in more: 105
+        Definition |part: 106 -> members.ts:15 part (not exact) in part: 106
+        Definition |more: 107 -> members.ts:15 more in more: 107
+        Definition |part: 109 -> members.ts:17 part (not exact) in part: 109
+        Definition |far: 110 -> names.ts:14 far (not exact) in far: 110
+        Definition |part: 111 -> members.ts:18 part (not exact) in part: 111
+        Definition |part: 112 -> members.ts:18 part (not exact) in part: 112
+        Definition |more: 113 -> members.ts:18 more in more: 113
+        Definition |part: 114 -> members.ts:19 part (not exact) in part: 114;
+        Definition |more: 115 -> members.ts:19 more in more: 115
+        Definition |more: 116 -> members.ts:20 more (not exact) in more: 116
+        Definition |more: 117 -> members.ts:20 more (not exact) in more: 117
+        Definition |more: 118 -> members.ts:20 more in more: 118
+        Definition |more: 119 -> members.ts:21 more (not exact) in more: 119
+        Definition |more: 120 -> members.ts:21 more (not exact) in more: 120
+        Definition |more: 121 -> members.ts:21 more in more: 121
         Definition value={{ |go -> view.tsx:2 go (not exact) in go: () => 1
         Definition |<p -> 
         Type |<p -> no type

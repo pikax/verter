@@ -2109,15 +2109,20 @@ fn script_usage_destructure_source() {
 }
 
 /// A name that is a property or an export as well as a variable is told apart
-/// from one that is the variable alone.
+/// from one that is the variable alone, and a member that another type may
+/// declare as well from one that has its name from nowhere else.
 #[test]
-fn names_written_once_for_two_things_are_listed() {
+fn names_that_are_shared_are_listed() {
     let source = "import { «ref», computed as derived } from 'vue';\n\
         const { «title», size: width, ...others } = props;\n\
         ({ «title», size: width } = next);\n\
         const all = { «title», size: width, title: title, [title]: 1, title() {} };\n\
         export { «all», width as size };\n\
-        class Card { constructor(public «size»: number, readonly «kind» = 'a', private override «at»?: number, plain = 1) {} }";
+        class Card { constructor(public «size»: number, readonly «kind» = 'a', private override «at»?: number, plain = 1) {} }\n\
+        class Small extends Card { «kept» = 1; #own = 2; ['«quoted»'] = 3; [size] = 4 }\n\
+        /** @implements {Card} */ class Noted { «noted» = 1 }\n\
+        interface Row { «part»: { «deep»: 1 } } interface Row { «more»(): void }\n\
+        interface Lone { single: 1 } type Both = Lone & { «joined»: 1 };";
     let mut expected = Vec::new();
     let mut plain = String::new();
     for (index, part) in source.split(['«', '»']).enumerate() {
@@ -2127,7 +2132,25 @@ fn names_written_once_for_two_things_are_listed() {
         }
         plain.push_str(part);
     }
-    assert_eq!(analyze_with_usages(&plain).shorthand_names, expected);
+    assert_eq!(analyze_with_usages(&plain).shared_names, expected);
+}
+
+/// Scopes are not told apart, so a script that uses its names again in each of
+/// many, as a minified one does, has many declarations of each. The variables
+/// among them are no types that are to be compared. Where too much is left to
+/// look at, no member counts as declared once.
+#[test]
+fn names_used_again_in_many_scopes_are_not_all_compared() {
+    let row = "interface Row { id: 1 }\n";
+    let id = row.find("id").expect("the member") as u32;
+    let calls = "{ const a = f(); const b = a.b; const c = b.g(a) }\n".repeat(300);
+    let source = format!("{row}{calls}");
+    assert_eq!(analyze_with_usages(&source).shared_names, []);
+
+    let types = "{ type a = b | c; type b = a | c; type c = a | b }\n".repeat(1000);
+    let source = format!("{row}{types}");
+    let shared = analyze_with_usages(&source).shared_names;
+    assert_eq!(shared, [Span::new(id, id + 2)]);
 }
 
 #[test]

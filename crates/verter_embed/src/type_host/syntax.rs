@@ -38,6 +38,11 @@ mod kind {
     pub(super) const METHOD: u32 = 176;
     pub(super) const GET_ACCESSOR: u32 = 179;
     pub(super) const SET_ACCESSOR: u32 = 180;
+    pub(super) const TYPE_REFERENCE: u32 = 185;
+    pub(super) const TYPE_LITERAL: u32 = 189;
+    pub(super) const UNION_TYPE: u32 = 194;
+    pub(super) const INTERSECTION_TYPE: u32 = 195;
+    pub(super) const PARENTHESIZED_TYPE: u32 = 198;
     pub(super) const OBJECT_PATTERN: u32 = 208;
     pub(super) const ARRAY_PATTERN: u32 = 209;
     pub(super) const BINDING_ELEMENT: u32 = 210;
@@ -156,12 +161,18 @@ pub(super) enum Given {
 pub(super) enum Shared<'a> {
     /// The key of the element of an object literal with the handle `element`.
     Key { key: NodeId, element: String },
-    /// That of a member, where `declaring` stand for the types that the class
-    /// or the interface it is in extends or implements.
-    Member {
-        name: &'a str,
-        declaring: Vec<NodeId>,
-    },
+    /// That of a member.
+    Member { name: &'a str, beside: Beside },
+}
+
+/// Where a member can have its name from, beside its own declaration.
+pub(super) struct Beside {
+    /// What stands for the types that the class or the interface it is in
+    /// extends or implements, or for the other parts of the intersection.
+    pub(super) types: Vec<NodeId>,
+    /// The class or the interface, if other declarations of it can have the
+    /// member.
+    pub(super) declared: Option<NodeId>,
 }
 
 /// The syntax tree of one file of a program.
@@ -665,21 +676,25 @@ impl Tree {
             return Some(Shared::Key { key, element });
         }
         let name = self.key_text(key)?;
-        let declaring = self.inherited_by(declared)?;
-        Some(Shared::Member { name, declaring })
+        let beside = self.beside(declared)?;
+        Some(Shared::Member { name, beside })
     }
 
-    /// What stands for the types that `member` may have its name from: those
-    /// that the class or the interface it is in extends or implements, and for
-    /// a static member the class that is extended.
-    fn inherited_by(&self, member: NodeId) -> Option<Vec<NodeId>> {
+    /// Where `member` may have its name from: for a static one only the class
+    /// that is extended.
+    fn beside(&self, member: NodeId) -> Option<Beside> {
         let around = self.table.parent(member)?;
-        let inherits = matches!(
-            self.table.kind(around),
-            kind::CLASS | kind::CLASS_EXPRESSION | kind::INTERFACE
-        );
-        if !inherits || !kind::MEMBERS.contains(&self.table.kind(member)) {
+        if !kind::MEMBERS.contains(&self.table.kind(member)) {
             return None;
+        }
+        match self.table.kind(around) {
+            kind::CLASS | kind::CLASS_EXPRESSION | kind::INTERFACE => {}
+            kind::TYPE_LITERAL => {
+                let types = self.parts_beside(around);
+                let declared = None;
+                return Some(Beside { types, declared });
+            }
+            _ => return None,
         }
         let is_static = self
             .parts_of(member)
@@ -687,7 +702,7 @@ impl Tree {
         let clauses = self
             .parts_of(around)
             .filter(|part| self.table.kind(*part) == kind::HERITAGE);
-        let found = if is_static {
+        let types = if is_static {
             clauses
                 .filter(|clause| {
                     let text = self.text(*clause);
@@ -699,7 +714,26 @@ impl Tree {
         } else {
             clauses.flat_map(|clause| self.parts_of(clause)).collect()
         };
-        Some(found)
+        let declared = (!is_static).then_some(around);
+        Some(Beside { types, declared })
+    }
+
+    /// The other parts of the intersections that the type `node` is a part of,
+    /// or a choice of one, or what one is made from as in
+    /// `Readonly<{ part: 1 }>`.
+    fn parts_beside(&self, mut node: NodeId) -> Vec<NodeId> {
+        let mut beside = Vec::new();
+        while let Some(parent) = self.table.parent(node) {
+            match self.table.kind(parent) {
+                kind::INTERSECTION_TYPE => {
+                    beside.extend(self.parts_of(parent).filter(|part| *part != node));
+                }
+                kind::UNION_TYPE | kind::PARENTHESIZED_TYPE | kind::TYPE_REFERENCE => {}
+                _ => break,
+            }
+            node = parent;
+        }
+        beside
     }
 
     /// The innermost call whose callee is or ends in `node`. A component's tag
@@ -907,6 +941,14 @@ impl<'a> Handle<'a> {
     /// Whether this is `{ name }` in an object.
     pub(super) fn is_shorthand(&self) -> bool {
         self.kind == kind::SHORTHAND_PROPERTY
+    }
+
+    /// Whether this is a class or an interface.
+    pub(super) fn is_type_with_members(&self) -> bool {
+        matches!(
+            self.kind,
+            kind::CLASS | kind::CLASS_EXPRESSION | kind::INTERFACE
+        )
     }
 
     /// Whether this is a signature written in a comment.

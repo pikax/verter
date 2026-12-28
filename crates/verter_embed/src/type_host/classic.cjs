@@ -424,14 +424,19 @@ function fillsProperty(checker, name) {
 }
 
 /**
- * Whether `name`, that of a member, can be that of one in a type that the class
- * or the interface around it extends or implements.
+ * Whether `name`, that of a member, can be that of one that is declared elsewhere
+ * as well: in a type that the class or the interface around it extends or
+ * implements, in another declaration of that class or interface, or in another
+ * part of the intersection that the type literal around it is in.
  */
 function isInherited(checker, name) {
   const member = name.parent;
   if (member.name !== name || !ts.isIdentifier(name)) return false;
   if (!ts.isClassElement(member) && !ts.isTypeElement(member)) return false;
   const around = member.parent;
+  if (ts.isTypeLiteralNode(around)) {
+    return partsBeside(around).some((node) => mayDeclare(checker, node, name));
+  }
   if (!ts.isClassLike(around) && !ts.isInterfaceDeclaration(around)) return false;
   const clauses = around.heritageClauses ?? [];
   const isStatic = ts.getCombinedModifierFlags(member) & ts.ModifierFlags.Static;
@@ -444,12 +449,47 @@ function isInherited(checker, name) {
         ...clauses.flatMap((clause) => clause.types),
         ...ts.getJSDocImplementsTags(around).map((tag) => tag.class),
       ];
-  return declaring.some((node) => {
-    const type = checker.getTypeAtLocation(node);
-    // Nobody knows what is in some.
-    const unknown = type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown);
-    return unknown || checker.getPropertyOfType(type, name.text) !== undefined;
-  });
+  if (declaring.some((node) => mayDeclare(checker, node, name))) return true;
+  if (isStatic) return false;
+  // What the others extend is not looked at.
+  const declarations = checker.getTypeAtLocation(around).symbol?.declarations ?? [];
+  const types = declarations.filter(
+    (node) => ts.isClassLike(node) || ts.isInterfaceDeclaration(node),
+  );
+  return types.length > 1;
+}
+
+/** Whether a value of the type `node` stands for can have a member `name`. */
+function mayDeclare(checker, node, name) {
+  const type = checker.getTypeAtLocation(node);
+  // Nobody knows what is in some, or all that is in a type parameter. Keys such
+  // as `data-${string}` are no more than they say.
+  if (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return true;
+  const computed = membersOf(type).flatMap((type) => computedParts(checker, type));
+  if (computed.some((type) => checker.getBaseConstraintOfType(type) !== type)) return true;
+  const declares = (type) => checker.getPropertyOfType(type, name.text) !== undefined;
+  return choices(checker, type).some(declares);
+}
+
+/**
+ * The other parts of the intersections that the type `node` is a part of, or a
+ * choice of one, or what one is made from as in `Readonly<{ part: 1 }>`.
+ */
+function partsBeside(node) {
+  const beside = [];
+  for (;;) {
+    const { parent } = node;
+    if (ts.isIntersectionTypeNode(parent)) {
+      beside.push(...parent.types.filter((part) => part !== node));
+    } else if (
+      !ts.isUnionTypeNode(parent) &&
+      !ts.isParenthesizedTypeNode(parent) &&
+      !ts.isTypeReferenceNode(parent)
+    ) {
+      return beside;
+    }
+    node = parent;
+  }
 }
 
 /**
@@ -969,22 +1009,28 @@ function hides(checker, type, step) {
  * defaults do that belong to some props.
  */
 function isOpen(checker, type) {
-  const { Instantiable, TypeParameter } = ts.TypeFlags;
-  const computed = (type) => {
-    if (type.objectFlags & ts.ObjectFlags.Mapped) {
-      // Its keys are known once it is asked for one.
-      checker.getPropertiesOfType(type);
-      return membersOf(type.constraintType ?? type).some((type) => type.flags & Instantiable);
-    }
-    return type.flags & Instantiable;
-  };
+  const computed = (type) => isComputed(checker, type);
   return membersOf(type).some((type) => {
-    if (!(type.flags & TypeParameter)) return computed(type);
+    if (!(type.flags & ts.TypeFlags.TypeParameter)) return computed(type);
     // This finds out what `constraint` is.
     checker.getBaseConstraintOfType(type);
     const { constraint } = type;
     return constraint?.flags && membersOf(constraint).some(computed);
   });
+}
+
+/** Whether `type` is another one for each type argument, or has other keys. */
+function isComputed(checker, type) {
+  return computedParts(checker, type).length > 0;
+}
+
+/** What makes `type` computed: it is that itself, or some of its keys are. */
+function computedParts(checker, type) {
+  const isMapped = type.objectFlags & ts.ObjectFlags.Mapped;
+  // Its keys are known once it is asked for one.
+  if (isMapped) checker.getPropertiesOfType(type);
+  const parts = isMapped ? membersOf(type.constraintType ?? type) : [type];
+  return parts.filter((part) => part.flags & ts.TypeFlags.Instantiable);
 }
 
 /** The types that `type` is made of. */

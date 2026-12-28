@@ -282,7 +282,7 @@ pub(crate) fn build_script_snapshot(
         is_typescript: analysis.is_typescript,
         declaration_entries: Vec::new(),
         exported_bindings: Vec::new(),
-        shorthand_names: Vec::new(),
+        shared_names: Vec::new(),
     }
 }
 
@@ -3384,7 +3384,7 @@ const count = ref(0)
             is_typescript: false,
             declaration_entries: Vec::new(),
             exported_bindings: Vec::new(),
-            shorthand_names: Vec::new(),
+            shared_names: Vec::new(),
             style_vbind_roots: Vec::new(),
         };
 

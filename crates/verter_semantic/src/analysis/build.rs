@@ -818,7 +818,7 @@ fn build_script_analysis_inner(
             Vec::new()
         };
 
-    let shorthand_names = if scope.contains(AnalysisScope::SCRIPT_USAGES) {
+    let shared_names = if scope.contains(AnalysisScope::SCRIPT_USAGES) {
         verter_parser::utils::oxc::names::shared_names(program, content)
     } else {
         Vec::new()
@@ -882,7 +882,7 @@ fn build_script_analysis_inner(
         is_typescript: source_type.is_typescript(),
         declaration_entries,
         exported_bindings,
-        shorthand_names,
+        shared_names,
         // Filled by the session-side style cross-reference
         // (`mark_bindings_used_in_style`) when style blocks are analyzed.
         style_vbind_roots: Vec::new(),

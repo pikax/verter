@@ -2,8 +2,8 @@
 
 use super::support::{slice, Files};
 use verter_embed::{
-    navigate, AnalyzeError, ComponentInput, FileAccess, Location, NavigateOptions, Navigation,
-    NoFiles, RequestOutcome, ResolvedBy, TypeAnswer,
+    edit_targets, navigate, AnalyzeError, ComponentInput, FileAccess, Location, NavigateOptions,
+    Navigation, NoFiles, RequestOutcome, ResolvedBy, TypeAnswer,
 };
 
 const PANEL: &str = r#"<script setup lang="ts">
@@ -210,15 +210,15 @@ fn what_is_passed_in_leads_to_its_declaration_in_the_component() {
             // The binding whose value it is, then the prop.
             (
                 "<Card :|title",
-                "Binding src/Form.vue:4 title; Prop src/Card.vue:3 title",
+                "Binding src/Form.vue:4 title; Prop src/Card.vue:3 title~",
             ),
-            ("|item-id", "Prop src/Card.vue:3 itemId"),
+            ("|item-id", "Prop src/Card.vue:3 itemId~"),
             // Declared in the type of another file.
             (":|hint=", "Prop src/types.ts:2 hint"),
             ("@|close", "Event src/Card.vue:4 close"),
             ("@|picked", "Event src/Card.vue:4 'picked'~"),
             // A listener that is declared as a prop.
-            ("@row-|select", "Prop src/Card.vue:3 onRowSelect"),
+            ("@row-|select", "Prop src/Card.vue:3 onRowSelect~"),
             ("|v-model=", "Model src/Card.vue:5 defineModel<string>()~"),
             (
                 "v-model:|query",
@@ -230,6 +230,90 @@ fn what_is_passed_in_leads_to_its_declaration_in_the_component() {
             ("<Gone |some", ""),
         ],
     );
+}
+
+/// An edit of such a prop would leave the other declaration of it behind.
+#[test]
+fn a_prop_that_another_type_may_declare_as_well_is_no_edit_target() {
+    let page = r#"<script setup lang="ts">
+import Card from './Card.vue'
+</script>
+<template><Card value="ready" /></template>
+"#;
+    let base = "interface Base { value: string }\n";
+    for (types, props, whole) in [
+        ("interface Props { value: string }", "Props", true),
+        (
+            "interface Props extends Base { value: 'a' }",
+            "Props",
+            false,
+        ),
+        (
+            "interface Props { value: string }\ninterface Props { more: 1 }",
+            "Props",
+            false,
+        ),
+        ("", "Base & { value: 'a' }", false),
+        ("", "{ value: 'a' }", true),
+    ] {
+        let import = "import type { Props } from './props'\n";
+        // Declared in the component, and in a file of its own.
+        for apart in [false, true] {
+            let declared = if props == "Props" {
+                format!("{base}export {}", types.replace("\n", "\nexport "))
+            } else {
+                format!("{base}export type Props = {props}")
+            };
+            let script = if apart {
+                format!("{import}defineProps<Props>()")
+            } else {
+                format!("{base}{types}\ndefineProps<{props}>()")
+            };
+            let card = format!("<script setup lang=\"ts\">\n{script}\n</script>\n");
+            let files = Files::new([("src/Card.vue", &*card), ("src/props.ts", &*declared)]);
+            let input = ComponentInput::new("src/Page.vue", page);
+            let at = offset(page, "<Card |value");
+            let found = navigate(&input, at, files.clone(), &NavigateOptions::new());
+            let found = found.expect("an answer");
+            let [target] = &found.targets[..] else {
+                panic!("{card}{declared}: {:?}", found.targets);
+            };
+            let place = target.location.original().expect("an original place");
+            let path = if apart {
+                "src/props.ts"
+            } else {
+                "src/Card.vue"
+            };
+            assert_eq!(place.path, path);
+            assert_eq!(slice(files.text(path), place.range), "value");
+            let targets = edit_targets([&target.location]).targets;
+            assert_eq!(targets.len(), usize::from(whole), "{card}{declared}");
+        }
+    }
+}
+
+/// The type parameters of a component can be made of the type of its props.
+#[test]
+fn a_prop_that_a_type_parameter_declares_as_well_is_no_edit_target() {
+    for (constraint, whole) in [("Base & { value: 'a' }", false), ("Base", true)] {
+        let card = format!(
+            r#"<script setup lang="ts" generic="T extends {constraint}">
+interface Base {{ value: string }}
+const props = defineProps<Base>()
+</script>
+<template>{{{{ value }}}}</template>
+"#
+        );
+        let input = ComponentInput::new("src/Card.vue", &*card);
+        let at = offset(&card, "{{ |value");
+        let found = navigate(&input, at, NoFiles, &NavigateOptions::new());
+        let found = found.expect("an answer");
+        assert!(!found.targets.is_empty(), "{card}");
+        for target in &found.targets {
+            let targets = edit_targets([&target.location]).targets;
+            assert_eq!(targets.len(), usize::from(whole), "{card}");
+        }
+    }
 }
 
 #[test]

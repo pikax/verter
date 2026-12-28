@@ -93,7 +93,7 @@ fn a_declaration_is_exact_when_it_is_the_name_alone() {
             "prop: 'item-id'~",
             "prop: defineModel<string>('query')~",
             "prop: size",
-            "prop: title",
+            "prop: title~",
             r#"slot: <slot name="foot" />~"#,
             "slot: row",
         ],
@@ -448,8 +448,8 @@ const said = { seventh: 1 }
 }
 
 /// A member of a class or an interface can be the one that the class implements
-/// or that either of them overrides, and then that one has the name as well. The
-/// same goes for the types written in it.
+/// or that either of them overrides, and then both have the name. The same goes
+/// for the types written in them.
 #[test]
 fn a_member_that_another_type_may_declare_is_no_edit_target() {
     let source = r#"<script lang="ts">
@@ -475,11 +475,11 @@ export const typed: new () => Row = class { third = 3 }, handed = need(class { f
 <template><p>{{ kept }}</p></template>
 "#;
     let names = [
-        ("Row { |part|: number", true),
-        ("|size|: { wide: number }; run", true),
-        ("size: { |wide|: number }; run", true),
-        ("|run|(by: { times: number }): void", true),
-        ("run(by: { |times|: number }): void", true),
+        ("Row { |part|: number", false),
+        ("|size|: { wide: number }; run", false),
+        ("size: { |wide|: number }; run", false),
+        ("|run|(by: { times: number }): void", false),
+        ("run(by: { |times|: number }): void", false),
         ("Row { |length|: number", false),
         ("|stretch|(by", false),
         ("stretch(|by|", true),
@@ -534,6 +534,213 @@ export default class { fifth = 1 }
         ("*/ |third| =", true),
         ("class { |fourth| =", false),
         ("class { |fifth| =", false),
+    ];
+    assert_names("src/Panel.vue", source, &names);
+}
+
+/// Declarations of one name are one type, whose members any of them can have
+/// from elsewhere, and so are the parts of an intersection. What a type is made
+/// of keeps the members that are declared there alone.
+#[test]
+fn a_member_of_a_type_that_is_declared_in_parts_is_no_edit_target() {
+    let source = r#"<script lang="ts">
+interface Ready { ready(): void; calm: 1 }
+interface Other { ready: 2 }
+interface Panel extends Ready {}
+class Panel { ready() { return 1 } own = { inner: 2 }; #part = 3 }
+interface Twice { once: { deep: number } }
+interface Twice { more: number }
+interface Apart { first: number }
+interface Lone { single: number }
+type Both = Ready & { joined: number }
+type Arms = Ready & ({ left: number } | { right: number })
+type Alone = { alone: number }
+type Base = { value: string }
+type Renamed = Base
+interface Props extends Renamed { value: 'a' }
+type Step = { kind: 'a'; one: 1 } | { kind: 'b' }
+let near: { id: 1 } | null, far: { id: 2 } | null
+declare global { interface Window { opened: number } }
+declare module 'vue' { interface Extra { extra: number } }
+</script>
+<script setup lang="ts">
+interface Apart { second: number }
+const row = 1
+</script>
+<template><p>{{ row }}</p></template>
+"#;
+    let names = [
+        ("Ready { |ready|(): void", false),
+        ("|calm|: 1", true),
+        ("Other { |ready|:", true),
+        ("Panel { |ready|() {", false),
+        ("|own| = {", false),
+        ("|#part| =", true),
+        ("Twice { |once|:", false),
+        ("{ |deep|: number }", false),
+        ("Twice { |more|:", false),
+        ("Apart { |first|:", false),
+        ("Lone { |single|:", true),
+        ("& { |joined|:", false),
+        ("({ |left|:", false),
+        ("{ |right|:", false),
+        ("{ |alone|:", true),
+        ("Base = { |value|:", false),
+        ("Renamed { |value|:", false),
+        ("Step = { |kind|:", false),
+        ("|one|: 1", true),
+        ("{ |kind|: 'b'", false),
+        ("near: { |id|:", true),
+        ("far: { |id|:", true),
+        ("Window { |opened|:", false),
+        ("Extra { |extra|:", false),
+        ("Apart { |second|:", false),
+    ];
+    assert_names("src/Panel.vue", source, &names);
+}
+
+/// Two that one type is made of can both declare a member, wherever that type
+/// is put together: in a union, with type arguments, from a variable that holds
+/// a class, or by a comment. What is only named beside another is not one type
+/// with it.
+#[test]
+fn a_member_that_two_parts_of_one_type_declare_is_no_edit_target() {
+    let source = r#"<script lang="ts">
+type Nested = { data: { kind: 'a' } } | { data: { kind: 'b' } }
+interface Text { shown: 1; bold: true }
+interface Mark { shown: 2 }
+type Named = { of: Text } | { of: Partial<Mark> }
+interface Base { value: string; plain: number }
+type With<T> = T & { value: 'a' }
+type Filled = With<Base>
+interface Deep { deep: string }
+type Drafts<T> = Partial<T & { deep: 'a' }>
+type Draft = Readonly<Drafts<Deep>>
+type Keyed = { [K in keyof Keys]: string } & { key: 1 }
+interface Keys { key: 0 }
+interface Loads { load(by: 1): void; load(by: 2): void; get size(): number; set size(to: number) }
+interface Row { id: 1 }
+interface Group { id: 2 }
+type Lists = { rows: Row[]; groups: Group[]; map: Map<Row, Group> }
+type Ids = Row['id'] | Group['id']
+type Keyof = keyof Row | keyof Group
+type Copy = { [K in keyof Row]: Group[K] }
+type Picked<T> = T extends Row ? T : Group
+interface Table<R, G> { left: R; right: G }
+interface Index extends Table<Row, Group> { index: 1 }
+interface Column<R> { id: string; cell(row: R): void }
+type Columns = Column<Row> | Column<Group>
+let row: Row | null, group: Group | null
+const First = class { turn = 1 }
+class Second extends First { turn = 2 }
+class Mixed { mix = 1 }
+const Mixin = mixed(Mixed)
+class Third extends Mixin { mix = 2 }
+interface Called { named: string }
+class Person implements Called { constructor(readonly named: string) {} }
+class Shown { show() {} }
+/** @implements {Shown} */
+class Shows { show() {} }
+function link(from: { at: 1 }, to: { at: 2 }) {}
+interface Bound { bound: 1; free: 1 }
+interface Prints { print(on: { paper: 1 }): void; get ink(): { tone: 1 } }
+interface Printer extends Prints { print: (on: { paper: 2 }) => void; ink: { tone: 2 } }
+interface Old { old: 1; aged: 1 }
+type Overwrite<T, U> = { [K in Exclude<keyof T, keyof U>]: T[K] } & U
+type Renewed = Overwrite<Old, { old: 2 }>
+interface Whole { piece: 1; rest: 1 }
+type Only<T, K extends keyof T> = { [P in K]: T[P] }
+type Slice = Only<Whole, 'piece'> & { piece: 2 }
+type Listed = { items: Array<{ entry: 1 }> } | { items: Array<{ entry: 2 }> }
+interface Cells { cells: { cell: 1 }[]; draft: Partial<{ tip: 1 }>; pair: Map<{ side: 1 }, { edge: 1 }> }
+interface Spelled extends Cells { cells: Array<{ cell: 2 }>; draft: { tip: 2 }; pair: Map<{ edge: 2 }, { side: 2 }> }
+interface Kept { by: Record<string, { mark: 1 }> }
+type Records = Kept & { by: { [name: string]: { mark: 2 } } }
+interface Paint { get tint(): { hue: 1 }; set tint(to: { hue: 2 }) }
+interface Shop { id: 5 }
+interface Form { id: 6 }
+export default interface Merged { merged: 1 }
+export default class { joined = 2 }
+</script>
+<script setup lang="ts" generic="T extends Bound & { bound: 2 }">
+const props = defineProps<{ id: number; row: Row; group: Group }>()
+const near = ref<{ id: 3 }>(), far = ref<{ id: 4 }>()
+const kept = props.row
+const stop = watch([near, far], ([now]) => kept)
+const shop = props.row as Shop
+const form = useForm<Form>()
+const saved = form.save(props)
+class Cell { part = kept ?? near; whole = [near, far] }
+</script>
+<template><p>{{ kept }}</p></template>
+"#;
+    let names = [
+        ("Nested = { |data|:", false),
+        ("Nested = { data: { |kind|:", false),
+        ("{ |data|: { kind: 'b'", false),
+        ("Text { |shown|:", false),
+        ("Mark { |shown|:", false),
+        ("|bold|: true", true),
+        ("Base { |value|:", false),
+        ("|plain|: number", true),
+        ("|load|(by: 1)", false),
+        ("|load|(by: 2)", false),
+        ("Deep { |deep|:", false),
+        ("T & { |deep|:", false),
+        ("Keys { |key|:", false),
+        ("string } & { |key|:", false),
+        ("|left|: R", true),
+        ("|index|: 1", false),
+        ("Column<R> { |id|:", true),
+        ("|cell|(row", true),
+        ("defineProps<{ |id|:", true),
+        ("near = ref<{ |id|:", true),
+        ("far = ref<{ |id|:", true),
+        ("|part| = kept", true),
+        ("get |size|()", false),
+        ("set |size|(", false),
+        ("Row { |id|:", true),
+        ("Group { |id|:", true),
+        ("|rows|: Row", true),
+        ("class { |turn| = 1", false),
+        ("First { |turn| = 2", false),
+        ("Mixed { |mix| = 1", false),
+        ("Mixin { |mix| = 2", false),
+        ("Called { |named|:", false),
+        ("Shown { |show|()", false),
+        ("Shows { |show|()", false),
+        ("from: { |at|:", true),
+        ("to: { |at|:", true),
+        ("Bound { |bound|:", false),
+        ("|free|: 1", true),
+        ("on: { |paper|: 1", false),
+        ("on: { |paper|: 2", false),
+        ("|tone|: 1", false),
+        ("|tone|: 2", false),
+        ("Old { |old|:", false),
+        ("|aged|: 1", true),
+        ("Old, { |old|:", false),
+        ("Whole { |piece|:", false),
+        ("|rest|: 1", true),
+        ("& { |piece|: 2", false),
+        ("|entry|: 1", false),
+        ("|entry|: 2", false),
+        ("|cell|: 1", false),
+        ("|cell|: 2", false),
+        ("|tip|: 1", false),
+        ("|tip|: 2", false),
+        ("|mark|: 1", false),
+        ("|mark|: 2", false),
+        ("|side|: 1", true),
+        ("|side|: 2", false),
+        ("|edge|: 1", true),
+        ("|edge|: 2", false),
+        ("|hue|: 1", false),
+        ("|hue|: 2", false),
+        ("Shop { |id|:", true),
+        ("Form { |id|:", true),
+        ("Merged { |merged|:", false),
+        ("class { |joined| =", false),
     ];
     assert_names("src/Panel.vue", source, &names);
 }

@@ -46,15 +46,19 @@ pub struct OriginalLocation {
     /// parameter `this`, `export { title as default }`, `module.exports`),
     /// where it is a key that the type expected of an object asks for or may
     /// ask for (`value` in the descriptor of a property), where it is a member
-    /// that a type which the class or the interface extends or implements has
-    /// or may have as well, where the range is part of a name (`size` of
-    /// `max-size`) or that of a larger construct, such as a `defineModel` call,
-    /// and where it is empty.
+    /// that another declaration has or may have as well (a type that the class
+    /// or the interface extends or implements, another part of an intersection,
+    /// another declaration of the same class or interface), where the range is
+    /// part of a name (`size` of `max-size`) or that of a larger construct, such
+    /// as a `defineModel` call, and where it is empty.
     ///
-    /// Only the type host knows what is in a type. Where a mapped place is
-    /// answered, a key is exact only in an object that a `const` or `let` of
-    /// the script without a type is made with, and a member only in a class or
-    /// an interface that neither extends nor implements anything. The members of
+    /// Only the type host knows what is in a type. Every other place is found in
+    /// the source alone. Where a mapped place is answered, a key is exact only
+    /// in an object that a `const` or `let` of the script without a type is made
+    /// with. A member is exact only in a class or an interface that neither
+    /// extends nor implements anything and that the script declares once, and in
+    /// a type that is no part of an intersection, and only if no type that is
+    /// made of this one in the same scripts declares it as well. The members of
     /// a class that is an expression count as the keys of an object do.
     pub exact: bool,
 }
