@@ -3265,6 +3265,7 @@ fn collect_named_class_selecting(
                             ta.type_annotation.span().end,
                         )
                     }),
+                    shared: false,
                 };
                 let member =
                     ObjectMember::Property(verter_type_expr::ObjectProperty::with_key_visibility(
@@ -3353,6 +3354,7 @@ fn collect_named_class_selecting(
                             method.key.span().end,
                         )),
                         type_annotation: None,
+                        shared: false,
                     };
                     let mut function_expr = FunctionExpr::with_spans(
                         func.parameters,
@@ -3423,6 +3425,7 @@ fn collect_named_class_selecting(
                                             )
                                         },
                                     ),
+                                    shared: false,
                                 },
                             ),
                         ));
@@ -3483,6 +3486,7 @@ fn collect_named_class_selecting(
                             method.key.span().end,
                         )),
                         type_annotation: None,
+                        shared: false,
                     };
                     let mut function_expr = FunctionExpr::with_spans(
                         func.parameters,
@@ -3566,6 +3570,7 @@ fn collect_named_class_selecting(
                             ta.type_annotation.span().end,
                         )
                     }),
+                    shared: false,
                 };
                 let member =
                     ObjectMember::Property(verter_type_expr::ObjectProperty::with_key_visibility(
@@ -6047,6 +6052,7 @@ fn lower_interface_member(sig: &TSSignature<'_>, source: &str) -> Option<ObjectM
                         ta.type_annotation.span().end,
                     )
                 }),
+                shared: false,
             };
             Some(ObjectMember::Property(
                 verter_type_expr::ObjectProperty::with_key_spans_public(
@@ -6091,6 +6097,7 @@ fn lower_interface_member(sig: &TSSignature<'_>, source: &str) -> Option<ObjectM
                     method.key.span().end,
                 )),
                 type_annotation: None,
+                shared: false,
             };
             let mut signature = MethodSignature::with_key_spans_public(
                 key,

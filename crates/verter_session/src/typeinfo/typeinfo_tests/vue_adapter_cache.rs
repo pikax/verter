@@ -647,10 +647,12 @@ fn vue_macro_surface_carries_spans_not_owned_type_strings() {
             canonical_file,
             declaration_span,
             merge_role,
+            is_shared,
         } = origin;
         let _canonical_file: &Option<Arc<str>> = canonical_file;
         let _declaration_span: &Option<CanonicalSpan> = declaration_span;
         let _merge_role: &verter_type_engine::semantic_query::MemberMergeRole = merge_role;
+        let _is_shared: &bool = is_shared;
     }
 
     // The whole surface is `Eq + Hash` (a structural value of spans/ids/flags),

@@ -59,6 +59,7 @@ fn member(
             canonical_file: None,
             declaration_span: None,
             merge_role: MemberMergeRole::OwnBody,
+            is_shared: false,
         },
     }
 }

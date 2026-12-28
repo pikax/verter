@@ -1583,6 +1583,7 @@ mod tests {
                         declaration: None,
                         name: None,
                         type_annotation: Some(annotated_span),
+                        shared: false,
                     },
                 )),
                 // An initializer-inferred field: reference-SHAPED type, but no
@@ -1601,6 +1602,7 @@ mod tests {
                         declaration: None,
                         name: None,
                         type_annotation: None,
+                        shared: false,
                     },
                 )),
             ],
@@ -1655,6 +1657,7 @@ mod tests {
                         declaration: None,
                         name: None,
                         type_annotation: Some(verter_span::Span::new(1, 2)),
+                        shared: false,
                     },
                 )),
                 ObjectMember::Property(ObjectProperty::with_key_spans_public(
@@ -1666,6 +1669,7 @@ mod tests {
                         declaration: None,
                         name: None,
                         type_annotation: Some(verter_span::Span::new(3, 4)),
+                        shared: false,
                     },
                 )),
                 ObjectMember::Method(verter_type_expr::MethodSignature::synthetic_public_key(
@@ -1758,6 +1762,7 @@ mod tests {
                             declaration: None,
                             name: None,
                             type_annotation: Some(verter_span::Span::new(5, 6)),
+                            shared: false,
                         },
                     ),
                 )],

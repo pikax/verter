@@ -92,6 +92,9 @@ pub struct SurfaceMemberOrigin {
     /// Drives the own-body-shadows-heritage semantics; surfaced so consumers
     /// can distinguish a derived member from an inherited one.
     pub merge_role: MemberMergeRole,
+    /// Whether another declaration that the type is put together from declares
+    /// the member as well, so that the spans are only one of its places.
+    pub is_shared: bool,
 }
 
 /// One JSDoc tag on a [`TypeInfoSurfaceMember`], carried as SPANS into the
@@ -609,6 +612,7 @@ fn build_member(graph: &SemanticGraphStore, member: &SurfaceMember) -> TypeInfoS
             canonical_file: canonical.as_ref().map(|file| Arc::from(file.as_str())),
             declaration_span,
             merge_role: member.merge_role.role(),
+            is_shared: member.spans.shared,
         },
     }
 }

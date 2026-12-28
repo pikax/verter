@@ -715,6 +715,7 @@ fn member_build_uses_declaration_origin_for_scopeless_value() {
             declaration: Some(Span::new(0, 20)),
             name: Some(Span::new(0, 7)),
             type_annotation: Some(Span::new(9, 20)),
+            shared: false,
         },
         // The member's DECLARATION file — the only correct anchor for a member
         // whose value is scope-less.
@@ -1069,6 +1070,7 @@ fn one_level_surface_converts_every_entry_kind_and_generic_roots_stay_open() {
             declaration: Some(Span::new(0, 12)),
             name: Some(Span::new(0, 1)),
             type_annotation: Some(Span::new(4, 10)),
+            shared: false,
         },
         declaration_origin: Some(verter_type_expr::OwnedStr::from(FILE)),
         declared_in_macro_type_arg: verter_type_engine::semantic_query::MacroOwnBodyStamp::NEUTRAL,

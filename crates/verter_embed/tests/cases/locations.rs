@@ -1,7 +1,7 @@
 //! Which locations are exactly the name they are for, and what an edit of the
 //! name may touch.
 
-use super::support::{is_generated, original, slice, Files};
+use super::support::{is_generated, original, slice, Files, Texts};
 use verter_embed::{
     analyze, edit_targets, virtual_document, ByteRange, ComponentAnalysis, ComponentInput,
     ComponentTarget, ConstructKind, FileAccess, Location, NoFiles, NotEditable, ReferenceTarget,
@@ -597,6 +597,110 @@ const row = 1
         ("Apart { |second|:", false),
     ];
     assert_names("src/Panel.vue", source, &names);
+}
+
+/// Two types of other files can declare one member of the surface. The place
+/// that is named is only one of them, so an edit there leaves the other behind.
+#[test]
+fn a_member_that_two_imported_types_declare_is_no_edit_target() {
+    let one = "export interface One { value: string; first: 1 }\nexport type Same = { value: string }\nexport class Parent { value = '' }\nexport const one = { value: '', first: 1 }\nexport interface OneCalls { value: []; first: [] }\nexport interface OneSlots { value(props: {}): void; first(props: {}): void }\n";
+    let two = "export interface Two { value: string; second?: 2 }\nexport type Same = { value: string }\nexport const two = { value: '', second: 2 }\nexport interface TwoCalls { value: []; second: [] }\nexport interface TwoSlots { value(props: {}): void; second(props: {}): void }\nexport interface Nested extends Two { third: 3 }\n";
+    let both = "import { one, Parent } from './one'\nimport { two } from './two'\nimport type { One, Same } from './one'\nimport type { Nested, Same as Again, Two } from './two'\nexport type Alias = One & Two\nexport interface Heir extends One, Two {}\nexport interface Late extends Nested, One {}\nexport interface Over extends One { value: 'a' }\nexport type Twins = Same & Again\nexport interface Single extends Two { first: 1 }\nexport interface Left extends One { left: 1 }\nexport interface Right extends One { right: 1 }\nexport class Kid extends Parent { value = 'a' }\nexport class Heiress extends Parent { more = 'a' }\nexport const spread = { ...one, ...two }\nexport const longer = { ...one, more: 1 }\n";
+    let imports = "import type { One, OneCalls, OneSlots } from './one'\nimport type { Two, TwoCalls, TwoSlots } from './two'\nimport type { Alias, Heir, Heiress, Kid, Late, Left, longer, Over, Right, Single, spread, Twins } from './both'\n";
+    let mut wrong = Vec::new();
+    for (declared, expected) in [
+        ("defineProps<One>()", "first value"),
+        ("defineProps<Single>()", "first~ second value"),
+        ("defineProps<One & Two>()", "first second value~"),
+        ("defineProps<Two & One>()", "first second value~"),
+        ("defineProps<Alias>()", "first second value~"),
+        ("defineProps<Heir>()", "first second value~"),
+        ("defineProps<Late>()", "first second third~ value~"),
+        ("defineProps<Over>()", "first value~"),
+        // Both lead to the one declaration there is.
+        ("defineProps<Left & Right>()", "first left~ right~ value"),
+        ("defineProps<One & One>()", "first value"),
+        ("defineProps<Kid>()", "value~"),
+        ("defineProps<Heiress>()", "more~ value"),
+        ("defineProps<typeof spread>()", "first second value~"),
+        ("defineProps<typeof longer>()", "first more value"),
+        ("defineProps<{ value: 'a' } & One>()", "first value~"),
+        ("defineProps<One & { value: 'a' }>()", "first value~"),
+        ("defineProps<Twins>()", "value~"),
+        ("defineProps<Partial<One & Two>>()", "first second value~"),
+        (
+            "defineProps<Pick<Heir, 'value' | 'first'>>()",
+            "first value~",
+        ),
+        (
+            "defineProps<Omit<One, 'value'> & Two>()",
+            "first second value",
+        ),
+        (
+            "withDefaults(defineProps<One & Two>(), { second: 2 })",
+            "first second value~",
+        ),
+        (
+            "interface Own extends One { value: 'a' }\ndefineProps<Own>()",
+            "first value~",
+        ),
+        (
+            "interface Own extends One, Two { own: 1 }\ndefineProps<Own>()",
+            "first own~ second value~",
+        ),
+        ("defineEmits<OneCalls>()", "first value"),
+        ("defineEmits<OneCalls & TwoCalls>()", "first second value~"),
+        ("defineSlots<OneSlots>()", "first value"),
+        ("defineSlots<OneSlots & TwoSlots>()", "first second value~"),
+        ("let {}: One = $props()", "first value"),
+        ("let {}: One & Two = $props()", "first second value~"),
+        ("let {}: Heir = $props()", "first second value~"),
+        // The pattern repeats a name that the type declares.
+        ("let { value: v }: One = $props()", "first value"),
+        (
+            "let { value: v }: One & Two = $props()",
+            "first second value~",
+        ),
+        ("let { value: v }: One | Two = $props()", "value~"),
+        ("let { value: v } = $props()", "value"),
+    ] {
+        let svelte = declared.contains("$props");
+        let (path, script) = if svelte {
+            ("src/Panel.svelte", "<script lang=\"ts\">")
+        } else {
+            ("src/Panel.vue", "<script setup lang=\"ts\">")
+        };
+        let source = format!("{script}\n{imports}{declared}\n</script>\n");
+        let files = Files::new([
+            ("src/one.ts", one),
+            ("src/two.ts", two),
+            ("src/both.ts", both),
+        ]);
+        let input = ComponentInput::new(path, &*source);
+        let surface = analyze(&input, files.clone()).expect(declared).surface;
+        let props = surface.props.iter().map(|prop| prop.declaration.as_ref());
+        let events = surface
+            .events
+            .iter()
+            .map(|event| event.declaration.as_ref());
+        let slots = surface.slots.iter().map(|slot| slot.declaration.as_ref());
+        let texts = Texts {
+            path,
+            source: &source,
+            files: &files,
+        };
+        let mut found: Vec<_> = props
+            .chain(events)
+            .chain(slots)
+            .map(|place| texts.at(place.expect(declared)))
+            .collect();
+        found.sort();
+        let found = found.join(" ");
+        if found != expected {
+            wrong.push(format!("{declared}: {found}, not {expected}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// Two that one type is made of can both declare a member, wherever that type

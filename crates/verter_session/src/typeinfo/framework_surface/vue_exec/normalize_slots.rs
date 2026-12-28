@@ -670,6 +670,7 @@ mod raise_miss_normalization_tests {
                 canonical_file: None,
                 declaration_span: None,
                 merge_role: MemberMergeRole::Authored,
+                is_shared: false,
             },
         }
     }

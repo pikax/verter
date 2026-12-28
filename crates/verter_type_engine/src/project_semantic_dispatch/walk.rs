@@ -2269,6 +2269,8 @@ fn merge_declaration_surfaces_core(contributor_surfaces: &[ShallowSurface]) -> M
                 method_declarations: vec![declaration],
                 seen_values: std::iter::once(member.value).collect(),
             });
+            let in_one_file = accum.first.declaration_origin == member.declaration_origin;
+            accum.first.spans.join(&member.spans, in_one_file);
             if member.method_kind == Some(verter_type_expr::ObjectMethodKind::Method)
                 && accum.first.method_kind == Some(verter_type_expr::ObjectMethodKind::Method)
             {
@@ -13120,6 +13122,12 @@ impl MergedMemberAccum {
             self.first_spans = Some(member.spans);
             self.first_origin = member.declaration_origin.clone();
         }
+        if let Some(first) = &mut self.first_spans {
+            first.join(
+                &member.spans,
+                self.first_origin == member.declaration_origin,
+            );
+        }
         if member.merge_role == MemberMergeRole::OwnBody && self.own_body_spans.is_none() {
             self.own_body_spans = Some(member.spans);
             self.own_body_origin = member.declaration_origin.clone();
@@ -13182,9 +13190,14 @@ impl MergedMemberAccum {
         // key's only contribution, survives as the accessor it is: its two
         // members verbatim, which every accessor reader reads as one
         // property.
+        let shared = self.first_spans.is_some_and(|spans| spans.shared);
         if saw_heritage || self.other_values.is_empty() {
-            if let Some(pair) = self.own_body_accessor.into_pair() {
-                return pair;
+            if let Some((mut getter, mut setter)) = self.own_body_accessor.into_pair() {
+                getter.spans.shared = shared;
+                if let Some(setter) = &mut setter {
+                    setter.spans.shared = shared;
+                }
+                return (getter, setter);
             }
         }
         // The shadowing own-body member keeps its own form: an own property
@@ -13253,7 +13266,7 @@ impl MergedMemberAccum {
         // own-body result references the own-body declaration site; otherwise
         // the first contributor's site. The declaration file is selected in
         // LOCKSTEP with the spans so the surviving span indexes its own file.
-        let (spans, declaration_origin) = if role == MemberMergeRole::OwnBody {
+        let (mut spans, declaration_origin) = if role == MemberMergeRole::OwnBody {
             match (self.own_body_spans, self.own_body_origin) {
                 (Some(spans), origin) => (spans, origin),
                 (None, _) => (self.first_spans.unwrap_or_default(), self.first_origin),
@@ -13261,6 +13274,7 @@ impl MergedMemberAccum {
         } else {
             (self.first_spans.unwrap_or_default(), self.first_origin)
         };
+        spans.shared = shared;
         let member = ShallowSurfaceMember {
             key: self.key,
             value,

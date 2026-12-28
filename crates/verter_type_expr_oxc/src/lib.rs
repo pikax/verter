@@ -804,6 +804,7 @@ fn lower_ts_signature<'b, 'a>(
                         ta.type_annotation.span().end,
                     )
                 }),
+                shared: false,
             };
             Some(ObjectMember::Property(
                 ObjectProperty::with_key_spans_public(key, ty, prop.optional, prop.readonly, spans),
@@ -837,6 +838,7 @@ fn lower_ts_signature<'b, 'a>(
                     method.key.span().end,
                 )),
                 type_annotation: None,
+                shared: false,
             };
             let mut signature =
                 MethodSignature::with_key_spans_public(key, func, method.optional, spans);

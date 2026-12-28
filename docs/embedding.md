@@ -193,11 +193,14 @@ What becomes of an object after a variable has it is not followed: with
 Nor is what becomes of the instances of a class, of a type that is written out
 as in `const row: { ready: boolean } = other`, or of a type in another file:
 `part` of `Row` is `exact` where only another file has an `Entry` that declares
-it again. A type host follows no type that way: it answers `part` of `Row` as
-`exact` even with `Entry` in the same file, and each `kind` of a union too.
-Asked for the definition of a use, it answers all of these places. What another
-file adds to an interface, as with `declare module './row'`, is known to a type
-host alone.
+it again. What a component itself is made of is compared across files, though:
+with `defineProps<Row & Entry>()`, or an imported `Props` that extends both,
+`part` is not `exact` where `navigate` or the surface names it, whichever files
+declare the two. Nor is it in `let { part: shown }: Row | Entry = $props()`. A
+type host follows no type that way: it answers `part` of `Row` as `exact` even
+with `Entry` in the same file, and each `kind` of a union too. Asked for the
+definition of a use, it answers all of these places. What another file adds to
+an interface, as with `declare module './row'`, is known to a type host alone.
 
 To change a name everywhere, pass the locations to `edit_targets`:
 

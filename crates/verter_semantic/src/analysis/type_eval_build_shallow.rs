@@ -1290,6 +1290,7 @@ fn data_member(
         // Value-inferred property: there is no source type annotation to
         // anchor.
         type_annotation: None,
+        shared: false,
     };
     ObjectMember::Property(
         verter_type_expr::ObjectProperty::with_key_spans_public(key, ty, false, readonly, spans)
@@ -1314,6 +1315,7 @@ fn method_member(
             property.key.span().end,
         )),
         type_annotation: None,
+        shared: false,
     };
     let mut method = MethodSignature::with_key_spans_public(
         key,

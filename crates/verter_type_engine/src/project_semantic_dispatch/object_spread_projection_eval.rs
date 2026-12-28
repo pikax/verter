@@ -864,7 +864,8 @@ impl<'a, C: crate::resolver_core::ResolverCapabilities> ProjectSemanticDispatch<
                 policy,
             );
         } else if let Some(index) = state.member_position(&key) {
-            state.members[index].facets = ProjectionEvidence::Proven(facets);
+            let facets = ProjectionEvidence::Proven(facets);
+            state.members[index].facets = beside(&state.members[index].facets, facets);
         }
         if getter {
             EvalState::remember_unique_key(&mut state.accessor_getters, key.clone());
@@ -976,11 +977,12 @@ impl<'a, C: crate::resolver_core::ResolverCapabilities> ProjectSemanticDispatch<
                 facets: incoming_facets,
             }),
             Some(index) if !optional => {
+                let facets = beside(&state.members[index].facets, incoming_facets);
                 state.members[index] = MemberState {
                     key,
                     presence,
                     value: incoming_value,
-                    facets: incoming_facets,
+                    facets,
                 };
             }
             Some(index) => {
@@ -1868,6 +1870,21 @@ fn authored_property_facets(effect: &AuthoredPropertyEffect) -> MemberFacets {
         effect.merge_role,
         effect.excess_origin,
     )
+}
+
+/// The facets of a write over a member that is there already: each of the two
+/// declares it.
+fn beside(
+    earlier: &ProjectionEvidence<MemberFacets>,
+    mut written: ProjectionEvidence<MemberFacets>,
+) -> ProjectionEvidence<MemberFacets> {
+    if let ProjectionEvidence::Proven(written) = &mut written {
+        match earlier {
+            ProjectionEvidence::Proven(earlier) => written.join_spans(earlier),
+            ProjectionEvidence::Indeterminate => written.spans_are_shared(),
+        }
+    }
+    written
 }
 
 fn copied_member_facets(facets: &MemberFacets) -> MemberFacets {

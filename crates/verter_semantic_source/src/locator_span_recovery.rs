@@ -114,6 +114,7 @@ pub(crate) fn recover_member_spans_from_program(
                     ta.type_annotation.span().end,
                 )
             }),
+            shared: false,
         }),
         LocatedMember::Signature(TSSignature::TSMethodSignature(method)) => Ok(MemberSpans {
             declaration: Some(verter_span::Span::new(method.span.start, method.span.end)),
@@ -122,6 +123,7 @@ pub(crate) fn recover_member_spans_from_program(
                 method.key.span().end,
             )),
             type_annotation: None,
+            shared: false,
         }),
         LocatedMember::ClassElement(ClassElement::PropertyDefinition(prop)) => Ok(MemberSpans {
             declaration: Some(verter_span::Span::new(prop.span.start, prop.span.end)),
@@ -135,6 +137,7 @@ pub(crate) fn recover_member_spans_from_program(
                     ta.type_annotation.span().end,
                 )
             }),
+            shared: false,
         }),
         LocatedMember::ClassElement(ClassElement::MethodDefinition(method)) => Ok(MemberSpans {
             declaration: Some(verter_span::Span::new(method.span.start, method.span.end)),
@@ -143,6 +146,7 @@ pub(crate) fn recover_member_spans_from_program(
                 method.key.span().end,
             )),
             type_annotation: None,
+            shared: false,
         }),
         // Any other located form is an unhandled authored origin — fail closed.
         _ => Err(SpanRecoveryError::AuthoredOriginUnresolved),

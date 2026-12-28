@@ -13893,6 +13893,7 @@ impl<'a> Lowerer<'a> {
             declaration: Some(verter_span::Span::new(p.span.start, p.span.end)),
             name: Some(verter_span::Span::new(p.key.span().start, p.key.span().end)),
             type_annotation: None,
+            shared: false,
         };
         // A member value OUTSIDE the demand selection never
         // lowers — the elided sibling rides the typed carrier

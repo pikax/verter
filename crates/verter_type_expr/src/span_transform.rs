@@ -510,6 +510,7 @@ mod tests {
                         declaration: Some(decl),
                         name: Some(name_span),
                         type_annotation: Some(ty_span),
+                        shared: false,
                     },
                 ),
             )],

@@ -95,7 +95,7 @@ pub(crate) fn surface(
                             .or_else(|| sites.defaults.get(&prop.name).cloned()),
                     }
                 }),
-                declaration: site.and_then(|site| site.location.clone()),
+                declaration: site.and_then(Site::declaration),
             }
         })
         .collect();
@@ -107,7 +107,7 @@ pub(crate) fn surface(
             Event {
                 name: event.name.clone(),
                 type_text: site.and_then(|site| site.type_text.clone()),
-                declaration: site.and_then(|site| site.location.clone()),
+                declaration: site.and_then(Site::declaration),
             }
         })
         .collect();
@@ -129,7 +129,7 @@ pub(crate) fn surface(
                         type_text: types.and_then(|types| types.get(&binding.name).cloned()),
                     })
                     .collect(),
-                declaration: site.and_then(|site| site.location.clone()),
+                declaration: site.and_then(Site::declaration),
             }
         })
         .collect();
@@ -142,7 +142,7 @@ pub(crate) fn surface(
             Exposed {
                 name: member.name.clone(),
                 type_text: site.and_then(|site| site.type_text.clone()),
-                declaration: site.and_then(|site| site.location.clone()),
+                declaration: site.and_then(Site::declaration),
             }
         })
         .collect();
@@ -305,6 +305,19 @@ fn generics(session: &Session, blocks: &[Block]) -> Vec<Generic> {
 struct Site {
     location: Option<Location>,
     type_text: Option<String>,
+    /// Whether another declaration makes the same member.
+    is_shared: bool,
+}
+
+impl Site {
+    fn declaration(&self) -> Option<Location> {
+        let location = self.location.clone()?;
+        Some(if self.is_shared {
+            location.inexact()
+        } else {
+            location
+        })
+    }
 }
 
 type SiteMap = HashMap<String, Site>;
@@ -328,6 +341,7 @@ struct Sites {
 /// Earlier sources win; later ones fill what is still missing.
 fn add(sites: &mut SiteMap, name: &str, site: Site) {
     let known = sites.entry(name.to_owned()).or_default();
+    known.is_shared |= site.is_shared;
     if known.location.is_none() {
         known.location = site.location;
     }
@@ -373,6 +387,7 @@ impl Sites {
                 let site = |type_text| Site {
                     location: Some(session.written(call.span, false)),
                     type_text,
+                    is_shared: false,
                 };
                 add(&mut sites.props, name, site(type_text));
                 add(&mut sites.events, &format!("update:{name}"), site(None));
@@ -434,7 +449,10 @@ impl Sites {
                     sites.open.push(call.call_span);
                 }
                 for key in &call.public_keys {
-                    let site = here(session, key.span, &key.name, None);
+                    let mut site = here(session, key.span, &key.name, None);
+                    // The type declares the name as well, only not known where.
+                    let typed = sites.props.get(&key.name);
+                    site.is_shared = typed.is_some_and(|site| site.location.is_none());
                     add(&mut sites.props, &key.name, site);
                 }
             }
@@ -529,6 +547,7 @@ impl Sites {
                         location: signature
                             .and_then(|at| session.location(&at.file, at.span, &event.name)),
                         type_text: event.payload_type.clone(),
+                        is_shared: false,
                     };
                     add(&mut self.events, &event.name, site);
                 }
@@ -562,6 +581,7 @@ fn here(session: &Session, span: Span, name: &str, type_text: Option<String>) ->
         // The empty default span stands for "not written in this file".
         location: (span != Span::default()).then(|| session.own_location(span, name)),
         type_text,
+        is_shared: false,
     }
 }
 
@@ -570,6 +590,7 @@ fn outlet_site(session: &Session, outlet: &Outlet<'_>) -> Site {
     Site {
         location: Some(session.written(outlet.span, false)),
         type_text: None,
+        is_shared: false,
     }
 }
 
@@ -593,6 +614,7 @@ fn member_site(session: &Session, member: &TypeInfoSurfaceMember, name: &str) ->
             let text = text.strip_prefix('?').unwrap_or(text);
             text.trim_end_matches([';', ',']).trim().to_owned()
         }),
+        is_shared: member.origin.is_shared,
     }
 }
 

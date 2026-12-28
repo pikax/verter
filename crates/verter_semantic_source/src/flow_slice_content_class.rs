@@ -265,6 +265,7 @@ impl<'s> Lowerer<'s> {
                                     annotation.type_annotation.span().end,
                                 )
                             }),
+                            shared: false,
                         },
                         value,
                     }));
@@ -318,6 +319,7 @@ impl<'s> Lowerer<'s> {
                                     annotation.type_annotation.span().end,
                                 )
                             }),
+                            shared: false,
                         },
                         value,
                     }));
@@ -574,6 +576,7 @@ impl<'s> Lowerer<'s> {
                             first.key.span().end,
                         )),
                         type_annotation: None,
+                        shared: false,
                     },
                     value,
                 }]
@@ -638,6 +641,7 @@ impl<'s> Lowerer<'s> {
                                 method.key.span().end,
                             )),
                             type_annotation: None,
+                            shared: false,
                         },
                         value,
                     });
@@ -764,6 +768,7 @@ impl<'s> Lowerer<'s> {
                                     annotation.type_annotation.span().end,
                                 )
                             }),
+                            shared: false,
                         },
                         value: SliceClassMemberValue::Declared(ty.clone()),
                     }));

@@ -583,6 +583,7 @@ fn corpus() -> Vec<(&'static str, TypeExpr)> {
                         declaration: Some(span(1, 9)),
                         name: Some(span(1, 2)),
                         type_annotation: Some(span(4, 9)),
+                        shared: false,
                     },
                 )),
                 ObjectMember::Property(ObjectProperty::synthetic_public_key(
@@ -1208,6 +1209,7 @@ fn all_public_object_hash_stream_is_unchanged_from_pre_visibility() {
                     declaration: Some(span(1, 9)),
                     name: Some(span(1, 2)),
                     type_annotation: Some(span(4, 9)),
+                    shared: false,
                 },
             )),
             ObjectMember::Property(ObjectProperty::synthetic_public_key(

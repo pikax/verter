@@ -292,6 +292,86 @@ import Card from './Card.vue'
     }
 }
 
+/// Neither file says that the other one declares the prop as well.
+#[test]
+fn a_prop_that_two_files_declare_is_no_edit_target() {
+    let page = r#"<script setup lang="ts">
+import Card from './Card.vue'
+</script>
+<template><Card value="ready" only="ready" /></template>
+"#;
+    let files = Files::new([
+        (
+            "src/Card.vue",
+            r#"<script setup lang="ts">
+import type { A } from './a'
+import type { B } from './b'
+defineProps<A & B>()
+</script>
+"#,
+        ),
+        (
+            "src/a.ts",
+            "export interface A { value: string }
+",
+        ),
+        (
+            "src/b.ts",
+            "export interface B { value: string; only: string }
+",
+        ),
+    ]);
+    let input = ComponentInput::new("src/Page.vue", page);
+    for (spot, declared, whole) in [
+        ("<Card |value", "src/a.ts value", false),
+        ("|only=", "src/b.ts only", true),
+    ] {
+        let at = offset(page, spot);
+        let found = navigate(&input, at, files.clone(), &NavigateOptions::new());
+        let found = found.expect("an answer");
+        let [target] = &found.targets[..] else {
+            panic!("{spot}: {:?}", found.targets);
+        };
+        let place = target.location.original().expect("an original place");
+        let name = slice(files.text(&place.path), place.range);
+        assert_eq!(format!("{} {name}", place.path), declared);
+        let targets = edit_targets([&target.location]).targets;
+        assert_eq!(targets.len(), usize::from(whole), "{spot}");
+    }
+}
+
+/// The key in the pattern repeats a name that both types declare.
+#[test]
+fn a_prop_that_a_pattern_repeats_from_a_union_is_no_edit_target() {
+    let page = "<script>\nimport Card from './Card.svelte'\n</script>\n<Card value=\"ready\" />\n";
+    let files = |declared: &str| {
+        let card = format!("<script lang=\"ts\">\nimport type {{ A }} from './a'\nimport type {{ B }} from './b'\nlet {{ value: shown }}{declared} = $props()\n</script>\n{{shown}}\n");
+        Files::new([
+            ("src/Card.svelte", card.as_str()),
+            ("src/a.ts", "export interface A { value: string }\n"),
+            (
+                "src/b.ts",
+                "export interface B { value: string; more: 1 }\n",
+            ),
+        ])
+    };
+    let input = ComponentInput::new("src/Page.svelte", page);
+    for (declared, whole) in [("", true), (": A | B", false)] {
+        let files = files(declared);
+        let at = offset(page, "<Card |value");
+        let found = navigate(&input, at, files.clone(), &NavigateOptions::new());
+        let found = found.expect("an answer");
+        let [target] = &found.targets[..] else {
+            panic!("{declared}: {:?}", found.targets);
+        };
+        let place = target.location.original().expect("an original place");
+        assert_eq!(place.path, "src/Card.svelte");
+        assert_eq!(slice(files.text(&place.path), place.range), "value");
+        let targets = edit_targets([&target.location]).targets;
+        assert_eq!(targets.len(), usize::from(whole), "{declared}");
+    }
+}
+
 /// The type parameters of a component can be made of the type of its props.
 #[test]
 fn a_prop_that_a_type_parameter_declares_as_well_is_no_edit_target() {

@@ -60,6 +60,9 @@ pub struct OriginalLocation {
     /// a type that is no part of an intersection, and only if no type that is
     /// made of this one in the same scripts declares it as well. The members of
     /// a class that is an expression count as the keys of an object do.
+    /// A member of the component's own surface is exact only if one declaration
+    /// alone stands behind it, in whichever files the types lie that its props,
+    /// events or slots are made of.
     pub exact: bool,
 }
 
@@ -86,6 +89,14 @@ impl Location {
             // A position holds no name.
             exact: exact && !range.is_empty(),
         })
+    }
+
+    /// The same place, which is not the only one of its name.
+    pub(crate) fn inexact(mut self) -> Self {
+        if let Self::Original(original) = &mut self {
+            original.exact = false;
+        }
+        self
     }
 
     /// The place in a file its author wrote, if there is one.

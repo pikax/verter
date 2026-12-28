@@ -757,7 +757,6 @@ pub enum ObjectMember {
     Default,
     PartialEq,
     Eq,
-    Hash,
     verter_no_typeexpr::NoTypeExpr,
     verter_retention::heap_size::HeapSize,
     verter_retention::unshared::Unshared,
@@ -769,9 +768,36 @@ pub struct MemberSpans {
     pub name: Option<Span>,
     /// Span of the member's type-annotation (the `T` after `:`), when present.
     pub type_annotation: Option<Span>,
+    /// Whether these are the spans of one of several declarations that the type
+    /// was put together from, each of which declares the member: the arms of an
+    /// intersection, an `extends` clause, merged declarations or a spread.
+    pub shared: bool,
+}
+
+impl std::hash::Hash for MemberSpans {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        let Self {
+            declaration,
+            name,
+            type_annotation,
+            shared,
+        } = self;
+        std::hash::Hash::hash(&(declaration, name, type_annotation), state);
+        if *shared {
+            std::hash::Hash::hash(&true, state);
+        }
+    }
 }
 
 impl MemberSpans {
+    /// Records what the declaration at `other` says of the same member, once
+    /// both are one. One declaration that arrives twice stays the only one.
+    pub fn join(&mut self, other: &Self, in_one_file: bool) {
+        let is_one =
+            in_one_file && self.declaration == other.declaration && self.name == other.name;
+        self.shared |= other.shared || !is_one;
+    }
+
     /// Spans for a member where ONLY the name span is known (an aggregate
     /// surface synthesized from per-field analysis, where the field tracks the
     /// name span but the declaration is not a single contiguous source range).
@@ -785,6 +811,7 @@ impl MemberSpans {
             declaration: None,
             name: (!name.is_empty()).then_some(name),
             type_annotation: None,
+            shared: false,
         }
     }
 }

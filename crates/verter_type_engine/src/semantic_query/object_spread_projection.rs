@@ -238,6 +238,17 @@ impl MemberFacets {
         self.spans
     }
 
+    /// Records that `other` declares the member too.
+    pub(crate) fn join_spans(&mut self, other: &Self) {
+        let in_one_file = self.declaration_origin == other.declaration_origin;
+        self.spans.join(&other.spans, in_one_file);
+    }
+
+    /// Records that something declares the member too, wherever that is.
+    pub(crate) fn spans_are_shared(&mut self) {
+        self.spans.shared = true;
+    }
+
     #[must_use]
     pub fn declaration_origin(&self) -> Option<&verter_type_expr::OwnedStr> {
         self.declaration_origin.as_ref()

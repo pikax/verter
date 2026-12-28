@@ -4105,6 +4105,7 @@ fn span_only_distinct_arms_collapse_in_derived_composites_yet_intern_distinct() 
                     declaration: Some(verter_span::Span::new(span_start, span_start + 10)),
                     name: Some(verter_span::Span::new(span_start, span_start + 5)),
                     type_annotation: None,
+                    shared: false,
                 },
                 declaration_origin: None,
             };
@@ -4310,6 +4311,7 @@ fn pending_substitution_arguments_collapse_structurally_but_parameters_stay_exac
                     declaration: Some(verter_span::Span::new(span_start, span_start + 10)),
                     name: Some(verter_span::Span::new(span_start, span_start + 5)),
                     type_annotation: None,
+                    shared: false,
                 },
                 declaration_origin: None,
             };
@@ -4425,6 +4427,7 @@ fn span_only_duplicates_collapse_above_prehash_narrowing_threshold() {
                     declaration: Some(verter_span::Span::new(span_start, span_start + 10)),
                     name: Some(verter_span::Span::new(span_start, span_start + 5)),
                     type_annotation: None,
+                    shared: false,
                 },
                 declaration_origin: None,
             };
