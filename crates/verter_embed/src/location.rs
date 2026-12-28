@@ -48,6 +48,10 @@ pub struct OriginalLocation {
     /// ask for (`value` in the descriptor of a property), where the range is
     /// part of a name (`size` of `max-size`) or that of a larger construct,
     /// such as a `defineModel` call, and where it is empty.
+    ///
+    /// Of the keys of objects only the type host knows what a type asks for.
+    /// Where a mapped place is answered, a key is exact only in an object that
+    /// a `const` or `let` of the script without a type is made with.
     pub exact: bool,
 }
 

@@ -373,19 +373,133 @@ const said = `see total ${row['billing.total']}`, short = `total`
     assert_names("src/Panel.vue", source, &names);
 }
 
-/// `v-model:open` names the prop `open` and the event `update:open`; `:open`
-/// names the prop only.
+/// A type that asks for a key declares it as well. No types are known here, so a
+/// key is one name only where the syntax shows that nothing asks for it.
 #[test]
-fn the_argument_of_a_model_is_no_edit_target() {
+fn a_key_that_a_type_may_ask_for_is_no_edit_target() {
+    let source = r#"<script setup lang="ts">
+const state: { ready: boolean } = { ready: true }
+const deep: Row[] = [{ inner: { 'low-key': 1 } }]
+const cast = { cast: 1 } as Row, checked = { checked: 1 } satisfies Row
+const fixed = { fixed: [({ nested: 1 })], ['quoted']: { more: 2 } } as const
+need({ given: 1 }), (state.later = { later: 1 })
+const made = ref({ made: 1 }), { taken } = { taken: 1 }
+const run = () => ({ result: 1 }), picked = fixed ? { picked: 1 } : null
+class Entry implements Row { part = { part: 1 } }
+const linked = { __proto__: null, [fixed.length]: 1, plain() { return { local: 1 } } }
+</script>
+<template>
+  <Card :value="{ shown: 1 }" @pick="need({ sent: 1 })" />{{ { text: 1 } }}
+</template>
+"#;
+    let names = [
+        ("const state: { |ready|: boolean", true),
+        ("= { |ready|: true", false),
+        ("[{ |inner|: {", false),
+        ("'|low-key|': 1", false),
+        ("{ |cast|: 1 }", false),
+        ("{ |checked|: 1 }", false),
+        ("{ |fixed|: [(", true),
+        ("({ |nested|: 1 })", true),
+        ("['|quoted|']: {", true),
+        ("{ |more|: 2 }", true),
+        ("{ |given|: 1 }", false),
+        ("state.|later| =", true),
+        ("{ |later|: 1 }", false),
+        ("{ |made|: 1 }", false),
+        ("{ |taken|: 1 }", false),
+        ("{ |result|: 1 }", false),
+        ("{ |picked|: 1 }", false),
+        ("Row { |part| =", true),
+        ("{ |part|: 1 }", false),
+        ("{ |__proto__|: null", false),
+        ("[|fixed|.length]: 1", true),
+        ("|plain|() {", true),
+        ("{ |local|: 1 }", false),
+        ("{ |shown|: 1 }", false),
+        ("{ |sent|: 1 }", false),
+        ("{ |text|: 1 }", false),
+    ];
+    assert_names("src/Panel.vue", source, &names);
+
+    // In JavaScript a comment can give the type.
+    let source = r#"<script setup>
+/** @type {{ first: number }} */
+const above = { first: 1 }
+const /** @type {Row} */ between = { second: 1 }
+const inside = /** @type {Row} */ ({ third: 1 })
+const part = { fourth: /** @satisfies {Row} */ ({ fifth: 1 }) }
+/** @typedef {{ sixth: number }} Row is no @typed note */
+const plain = { sixth: 1 }
+/** What it is. */
+const said = { seventh: 1 }
+</script>
+<template><p>{{ said }}</p></template>
+"#;
+    let names = [
+        ("above = { |first|: 1", false),
+        ("{ |second|: 1", false),
+        ("{ |third|: 1", false),
+        ("{ |fifth|: 1", false),
+        ("{ |sixth|: 1", true),
+        ("{ |seventh|: 1", true),
+    ];
+    assert_names("src/Panel.vue", source, &names);
+}
+
+/// Nobody can call what the language names otherwise.
+#[test]
+fn a_name_the_language_gives_is_no_edit_target() {
+    let source = r#"<script lang="ts">
+import { default as Card, own as other } from './Card.vue'
+import rows from './rows.json' with { type: 'json' }
+export class Entry { constructor(plain: number) { this.own = new.target ?? undefined } }
+export const all = [Entry.prototype, import.meta.env, module.exports, rows.default, Card, other]
+export const more = [exports.total, module['exports'], rows.constructor]
+export const kept = { default: 1, exports: 2 }
+</script>
+<template><Card>{{ more }}{{ all }}</Card></template>
+"#;
+    let names = [
+        ("{ |default| as", false),
+        ("as |Card|,", true),
+        (", |own| as", true),
+        ("{ |type|: 'json'", false),
+        ("'|json|' }", false),
+        ("|constructor|(", false),
+        ("this.|own| =", true),
+        ("new.|target| ", false),
+        ("?? |undefined|", false),
+        ("[|Entry|.prototype", true),
+        ("Entry.|prototype|", false),
+        ("import.|meta|.env", false),
+        ("meta.|env|,", true),
+        ("|module|.exports", false),
+        ("module.|exports|", false),
+        ("rows.|default|", false),
+        ("|exports|.total", false),
+        ("exports.|total|", true),
+        ("module['|exports|']", false),
+        ("rows.|constructor|", false),
+        ("{ |default|: 1", false),
+        (", |exports|: 2", true),
+    ];
+    assert_names("src/Panel.vue", source, &names);
+}
+
+/// `v-model:open` names the prop `open` and the event `update:open`; `:open`
+/// names the prop only, and `default` is a name that the language gives.
+#[test]
+fn the_argument_of_a_directive_is_an_edit_target_if_it_is_one_name() {
     let source = r#"<script setup lang="ts">
 import Card from './Card.vue'
 const shown = 1, size = 2
 </script>
-<template><Card v-model:open="shown" :wide="size" /></template>
+<template><Card v-model:open="shown" :wide="size" :default="size" /></template>
 "#;
     let document = virtual_document(&ComponentInput::new("src/Panel.vue", source));
     let document = document.expect("a document");
-    for (name, whole) in [("open", false), ("wide", true)] {
+    for (name, whole) in [("open", false), ("wide", true), ("default", false)] {
         let start = source.find(&format!(":{name}=")).expect(name) + 1;
         let argument = ByteRange::new(start, start + name.len());
         let repeats = document.text.match_indices(name);

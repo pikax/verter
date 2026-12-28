@@ -30,7 +30,7 @@ use oxc_span::{GetSpan, SourceType};
 use oxc_syntax::scope::{ScopeFlags, ScopeId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use verter_parser::oxc_parse::{leased_program_walk, leased_span_walk, Parser, StackUnavailable};
-use verter_parser::utils::oxc::names::{is_name, NameVisitor, Names};
+use verter_parser::utils::oxc::names::{is_given_member, is_name, NameVisitor, Names};
 
 use crate::ast::types::ElementNode;
 use crate::common::Span;
@@ -571,7 +571,7 @@ impl<'s> IdentifierInventory<'s> {
         let written = self.source.get(span.start as usize..span.end as usize);
         if shared {
             self.names.shared.push(span);
-        } else if written.is_some_and(is_name) {
+        } else if written.is_some_and(|name| is_name(name) && !is_given_member(name)) {
             self.names.single.push(span);
         }
     }

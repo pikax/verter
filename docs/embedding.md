@@ -145,6 +145,18 @@ that name and nothing else. It is `false` where
 - the range is that of a larger construct, such as a `defineModel` call that
   names no model, or a component, which is its whole file.
 
+Only a type host knows types. A place that is mapped, as by `to_original` or
+`locate`, is found in the source alone, so a key is `exact` there only where no
+type can ask for it: in an object that a `const` or `let` of the script without a
+type is made with, `as const` included, and in the objects and lists inside that
+one. In
+`{ ready: true }` that is passed to a call, assigned, returned, cast or given to
+a variable with a type, a JSDoc `@type` included, `ready` is not, and neither is
+any key in the template. A name like `default` or `prototype` never is.
+
+What becomes of an object after a variable has it is not followed: with
+`const state = { ready }`, the key is `exact` even if `need(state)` asks for it.
+
 To change a name everywhere, pass the locations to `edit_targets`:
 
 ```rust
@@ -246,7 +258,8 @@ let place = compiled.script.locate(ByteRange::new(start, start + "total".len()))
 
 A place is `exact` only where the output is a copy of one whole name. A word in a
 comment, in text or in a longer string, such as `total` in `'billing.total'`, is
-no name.
+no name, and the key of an object that a type may ask for is
+[not `exact` either](#locations).
 
 ### What does not compile
 

@@ -315,6 +315,23 @@ fn part_of_a_name_is_no_edit_target_in_the_output() {
     }
 }
 
+/// The declared key would keep its name.
+#[test]
+fn a_key_its_type_asks_for_is_no_edit_target_in_the_output() {
+    let source = "<script setup lang=\"ts\">\nconst state: { ready: boolean } = { ready: true }\nconst own = { free: 1 }\n</script>\n<template>{{ state }}{{ own }}</template>\n";
+    let compiled = compiled("Panel.vue", source, &options(|_| {}));
+    for (around, name, whole) in [
+        ("{ ready: true", "ready", false),
+        ("{ free: 1", "free", true),
+    ] {
+        let location = locate(&compiled.script, around, name);
+        let at = source.find(around).expect(around) + "{ ".len();
+        let found = original(location.clone());
+        assert_eq!(found.range, ByteRange::new(at, at + name.len()));
+        assert_eq!(edit_targets(&location).targets.len(), usize::from(whole));
+    }
+}
+
 /// Without TypeScript in the output, an import nothing uses is left out, but
 /// not one that is written for what its module does.
 #[test]
