@@ -355,10 +355,10 @@ fn is_exact_tag(scope: &Scope, target: &ComponentTarget, tag: &str) -> bool {
             binding.name == tag
         }
         ComponentTarget::Registered { name, .. } => name == tag,
-        // `<item.Icon>` reads a member.
-        ComponentTarget::Template(_) => !tag.contains('.'),
+        // `<item.Icon>` reads a member, also of a name nothing is known of.
+        ComponentTarget::Template(_) | ComponentTarget::Unresolved => !tag.contains('.'),
         ComponentTarget::SelfReference => scope.spells_own_name(tag),
-        ComponentTarget::Builtin | ComponentTarget::Dynamic | ComponentTarget::Unresolved => true,
+        ComponentTarget::Builtin | ComponentTarget::Dynamic => true,
     }
 }
 

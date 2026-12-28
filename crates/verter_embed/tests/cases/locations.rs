@@ -527,3 +527,34 @@ fn what_is_generated_or_not_exact_is_no_edit_target() {
         .collect();
     assert_eq!(refused, ["count", "count", "generated"]);
 }
+
+#[test]
+fn a_member_of_an_unknown_name_is_no_edit_target() {
+    let tags = "<Gone /><Gone.Icon></Gone.Icon><Gone.Icon />";
+    for (path, source) in [
+        ("src/Page.svelte", format!("{tags}\n")),
+        ("src/Page.vue", format!("<template>{tags}</template>\n")),
+    ] {
+        let input = ComponentInput::new(path, &source);
+        let analysis = analyze(&input, NoFiles).expect("an analysis");
+        let usages = &analysis.usages;
+        assert!(usages
+            .iter()
+            .all(|usage| matches!(usage.target, ComponentTarget::Unresolved)));
+        let names = usages.iter().flat_map(|usage| {
+            std::iter::once(&usage.name_location).chain(&usage.closing_name_location)
+        });
+        let edits = edit_targets(names);
+        let targets = edits.targets.iter();
+        let exact: Vec<_> = targets.map(|at| slice(&source, at.range)).collect();
+        assert_eq!(exact, ["Gone"], "{path}");
+        let refused = edits.refused.iter();
+        let refused: Vec<_> = refused
+            .map(|refused| match (&refused.location, refused.reason) {
+                (Location::Original(at), NotEditable::Inexact) => slice(&source, at.range),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(refused, ["Gone.Icon"; 3], "{path}");
+    }
+}
