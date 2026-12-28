@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use serde_json::json;
+use serde_json::{json, Value};
 use verter_embed::{
     virtual_document, virtual_project, ByteRange, ComponentInput, FileAccess, Location, StandsFor,
     VirtualDocument, VirtualProject,
@@ -137,7 +137,8 @@ fn a_use_of_each_part_of_a_component_leads_to_what_declares_it() {
     }
 }
 
-/// Every name each of `documents` declares, as TypeScript binds it.
+/// Every name each of `documents` declares, as TypeScript binds it. The one
+/// program over them visits each of them once, and nothing else.
 fn declared(documents: &[&VirtualDocument]) -> Vec<Vec<ByteRange>> {
     let program = json!({
         "options": { "allowJs": true, "jsx": "preserve", "noLib": true, "noResolve": true },
@@ -148,14 +149,21 @@ fn declared(documents: &[&VirtualDocument]) -> Vec<Vec<ByteRange>> {
         "declared": true,
     });
     let answer = check(&installed(), &program);
-    let declared = answer["declared"].as_array().expect("a list");
-    assert_eq!(
-        declared.len(),
-        documents.len(),
-        "an answer for each document"
-    );
-    let ranges = documents.iter().zip(declared).map(|(document, names)| {
+    let visited = answer["declared"].as_array().expect("a list");
+    let mut visited: Vec<(&str, &Value)> = visited
+        .iter()
+        .map(|file| (file[0].as_str().expect("a name"), &file[1]))
+        .collect();
+    visited.sort_by_key(|(name, _)| *name);
+    let mut expected: Vec<&str> = documents.iter().map(|d| &*d.file_name).collect();
+    expected.sort_unstable();
+    let names: Vec<&str> = visited.iter().map(|(name, _)| *name).collect();
+    assert_eq!(names, expected, "each document is visited once");
+
+    let ranges = documents.iter().map(|document| {
         let offsets = document.offsets();
+        let at = names.binary_search(&&*document.file_name);
+        let (_, names) = visited[at.expect("it was visited")];
         let names = names.as_array().expect("a list").iter();
         names
             .map(|name| {
@@ -842,6 +850,13 @@ impl Census {
         *self.kinds.entry(answer).or_default() += 1;
     }
 
+    fn add(&mut self, other: Self) {
+        for (kind, count) in other.kinds {
+            *self.kinds.entry(kind).or_default() += count;
+        }
+        self.unknown.extend(other.unknown);
+    }
+
     /// The counts, when something is known of every declaration.
     fn known(self) -> BTreeMap<String, usize> {
         let unknown = self.unknown;
@@ -1106,45 +1121,53 @@ fn examples_below(root: &Path) -> BTreeMap<String, String> {
     paths.into_iter().map(below).collect()
 }
 
-#[test]
-fn every_declaration_in_the_first_half_of_the_examples_is_accounted_for() {
-    inventoried(|all| &all[..all.len() / 2]);
+/// What `work` answers for each of `items`, in their order. A few threads
+/// share the items, which are independent of each other.
+fn side_by_side<T: Sync, A: Send>(items: &[T], work: impl Fn(&T) -> A + Sync) -> Vec<A> {
+    let work = &work;
+    std::thread::scope(|scope| {
+        let parts: Vec<_> = items
+            .chunks(items.len().div_ceil(4).max(1))
+            .map(|part| scope.spawn(move || part.iter().map(work).collect::<Vec<_>>()))
+            .collect();
+        let answers = parts.into_iter().map(|part| part.join().expect("answers"));
+        answers.flatten().collect()
+    })
 }
 
-#[test]
-fn every_declaration_in_the_second_half_of_the_examples_is_accounted_for() {
-    inventoried(|all| &all[all.len() / 2..]);
-}
-
-/// The path and the source of one example.
-type Example = (String, String);
-
-/// Asks what each declaration stands for in the documents of the examples
-/// `half` chooses. Each half holds most kinds there are.
+/// Asks what each declaration stands for in the documents of all the examples.
 ///
 /// This also holds those no name leads to. TypeScript finds them when it binds
 /// the documents, so the types of Vue and of the browser are not needed.
-fn inventoried(half: fn(&[Example]) -> &[Example]) {
+#[test]
+fn every_declaration_of_the_examples_is_accounted_for() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/src");
-    let examples: Vec<_> = examples_below(&root).into_iter().collect();
-    let examples = half(&examples);
-    assert!(examples.len() > 50, "the examples were found");
-    let examples: Vec<_> = examples
-        .iter()
-        .map(|(path, source)| {
-            let document = virtual_document(&ComponentInput::new(&format!("/{path}"), source));
-            (document.expect("a component"), source)
-        })
-        .collect();
+    let examples = examples_below(&root);
+    assert!(examples.len() > 100, "the examples were found");
+    let documents = side_by_side(&examples.iter().collect::<Vec<_>>(), |(path, source)| {
+        let document = virtual_document(&ComponentInput::new(&format!("/{path}"), source));
+        document.expect("a component")
+    });
 
-    let mut census = Census::default();
-    let documents: Vec<_> = examples.iter().map(|(document, _)| document).collect();
-    for ((document, source), names) in examples.iter().zip(declared(&documents)) {
+    let documents: Vec<_> = documents.iter().collect();
+    let declared: Vec<_> = documents.iter().zip(declared(&documents)).collect();
+    let counts = side_by_side(&declared, |(document, names)| {
         assert!(!names.is_empty(), "{} declares nothing", document.path);
+        let path = document.path.trim_start_matches('/');
+        let mut census = Census::default();
         for name in names {
-            census.count(document, source, name);
+            census.count(document, &examples[path], *name);
         }
+        (path, census)
+    });
+    let mut census = Census::default();
+    let mut counted = Vec::new();
+    for (path, of_one) in counts {
+        counted.push(path);
+        census.add(of_one);
     }
+    assert!(counted.iter().eq(examples.keys()), "{counted:#?}");
+
     let counts = census.known();
     for kind in [
         "Component",

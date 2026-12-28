@@ -102,13 +102,13 @@ function follow(names) {
   return [...led.values()];
 }
 
-// The names each document declares, as TypeScript binds them. Only an import is
-// left out, which leads on to what it names, and a declaration without a name.
+// Each file the program holds, with the names it declares as TypeScript binds
+// them. Only an import is left out, which leads on to what it names, and a
+// declaration without a name.
 function declared() {
   // Asking for the checker binds the files.
   program.getTypeChecker();
-  return project.documents.map(([name]) => {
-    const file = program.getSourceFile(name);
+  return program.getSourceFiles().map((file) => {
     const found = new Map();
     const visit = (node) => {
       const symbol = ts.isSourceFile(node) ? undefined : node.symbol;
@@ -123,7 +123,7 @@ function declared() {
       ts.forEachChild(node, visit);
     };
     visit(file);
-    return [...found.values()];
+    return [file.fileName, [...found.values()]];
   });
 }
 
