@@ -1,9 +1,10 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { VerterHost } from "@verter/native";
 import {
+  bringsDeclaration,
   commonDirectory,
   componentDeclaration,
   declarationName,
@@ -25,6 +26,26 @@ describe("declaration files", () => {
   it("are laid out from the deepest directory that holds every source", () => {
     expect(commonDirectory(["/p/src/index.ts", "/p/src/form/Field.vue"])).toBe("/p/src");
     expect(commonDirectory(["/p/src/a/A.vue", "/p/src/ab/B.vue"])).toBe("/p/src");
+  });
+
+  it("are brought for the package's own files and those a relative path leads to", () => {
+    const root = mkdtempSync(join(tmpdir(), "verter-declaration-owner-"));
+    try {
+      for (const name of ["ui", "tokens"]) {
+        mkdirSync(join(root, name, "src"), { recursive: true });
+        writeFileSync(join(root, name, "package.json"), "{}");
+      }
+      const ui = join(root, "ui");
+      const tokens = join(root, "tokens/src/colors.ts");
+      expect(bringsDeclaration(ui, "@/Badge.vue", join(root, "ui/src/Badge.vue"))).toBe(true);
+      expect(bringsDeclaration(ui, "../../tokens/src/colors", tokens)).toBe(true);
+      expect(bringsDeclaration(ui, "@acme/tokens", tokens)).toBe(false);
+      const linked = join(root, "linked");
+      symlinkSync(ui, linked, "junction");
+      expect(bringsDeclaration(linked, "@/Badge.vue", join(ui, "src/Badge.vue"))).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   describe("follow the tsconfig", () => {

@@ -52,6 +52,15 @@ fn finds_every_module_specifier_position_a_carrier_uses() {
     );
 }
 
+/// What only plain TypeScript takes is a source like any other.
+#[test]
+fn reads_a_source_that_is_no_tsx() {
+    let source = "export const same = <T>(value: T) => value\n\
+         export const one = <number>same(1)\n\
+         export type Panel = typeof import('./Panel.vue').default\n";
+    assert_eq!(texts(source), vec!["./Panel.vue"]);
+}
+
 /// The defect this inventory exists to make impossible.
 ///
 /// An Options-API stub passes the user's authored script body through

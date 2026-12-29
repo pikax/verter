@@ -207,12 +207,41 @@ describe("a component package whose entry is below the root of its sources", () 
     expect(output).toMatch(/"declarations" needs "rootDir" in .*tsconfig\.json/);
   }, 60_000);
 
+  /** Adds components that the package names only in types, which no bundle holds. */
+  function nameInTypes(): void {
+    const sources = {
+      "index.ts": `${read(componentPackage, "src/index.ts")}export type { PanelHandle } from "./handles";\n`,
+      "handles.ts": `export const first = <T>(items: T[]) => items[0];
+export type PanelHandle = InstanceType<typeof import("./Panel.vue").default>;
+`,
+      "Panel.vue": `<script setup lang="ts">
+import type Badge from "./Badge.vue";
+defineProps<{ badge?: InstanceType<typeof Badge> }>();
+</script>
+<template><p>panel</p></template>
+`,
+      "Badge.vue": `<script setup lang="ts">
+defineProps<{ count: number }>();
+</script>
+<template><b>{{ count }}</b></template>
+`,
+    };
+    for (const [name, source] of Object.entries(sources)) {
+      writeFileSync(join(nested, "src/ui", name), source);
+    }
+  }
+
   it("puts each declaration where the ones of TypeScript import it from", async () => {
+    nameInTypes();
     declare('{ tsconfig: "tsconfig.build.json" }');
     // pnpm would install the copy first, and its workspace is out of reach there.
     await succeeds(nested, "node --run build");
 
-    const names = ["ChoiceList.d.vue.ts", "NumberField.d.vue.ts", "index.d.ts", "types.d.ts"];
+    const components = ["Badge", "ChoiceList", "NumberField", "Panel"];
+    const names = [
+      ...components.map((name) => `${name}.d.vue.ts`),
+      ...["handles.d.ts", "index.d.ts", "types.d.ts"],
+    ];
     expect(declaredFrom("ui/index.d.ts")).toEqual({
       files: names.map((name) => join("ui", name)),
       problems: [],

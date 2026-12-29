@@ -117,7 +117,9 @@ A declaration imports `./types` when its component does, so both tools have to
 write the same layout: here `src/` becomes `dist/` for either. `tsc` starts at
 its `rootDir`, and Verter takes that from the tsconfig you name, the one `tsc`
 runs with. `declarations: true` reads `tsconfig.json`. A tsconfig that states no
-`rootDir` stops the build, because the two layouts could differ.
+`rootDir` stops the build, because the two layouts could differ. A component that
+is only named in a type, by a component or by a `.ts` file, is in no bundle and
+gets its declaration all the same.
 
 A declaration keeps the imports of its component as they are written, and the
 host has neither your `paths` nor your bundler's aliases. A type that a component

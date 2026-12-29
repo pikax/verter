@@ -98,7 +98,8 @@ pub fn quote_module_specifier(specifier: &str, quote: char) -> String {
 /// * `import x = require("y")` — a TS import-equals declaration.
 ///
 /// The source is parsed as TSX so both the generated `.tsx` validation carriers
-/// and the `.ts` public-API stubs are handled by one entry point.
+/// and the `.ts` public-API stubs are handled by one entry point, and as plain
+/// TypeScript where that fails: `<T>(value: T) => value` is an element in TSX.
 ///
 /// Returns `None` when the parse was not CLEAN — either the parser gave up
 /// (`panicked`) or it recovered but reported diagnostics. Both mean "this
@@ -154,10 +155,10 @@ pub fn collect_module_inventory(source: &str) -> Result<Option<ModuleInventory>,
 
 fn inventory_unrecorded(source: &str, references: bool) -> Option<ModuleInventory> {
     let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, source, SourceType::tsx()).parse();
-    if parsed.fatal_error || !parsed.diagnostics.is_empty() {
-        return None;
-    }
+    let parsed = [SourceType::tsx(), SourceType::ts()]
+        .into_iter()
+        .map(|source_type| Parser::new(&allocator, source, source_type).parse())
+        .find(|parsed| !parsed.fatal_error && parsed.diagnostics.is_empty())?;
     let specifiers = collect_module_specifier_spans_from_program(source, &parsed.program)?;
     let reference_paths = if references {
         verter_parser::utils::oxc::script::route_inventory::triple_slash_path_references(

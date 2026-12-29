@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { isBuiltin } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { collectModuleSpecifiers, type VerterHost } from "@verter/native";
@@ -63,7 +63,8 @@ interface Manifest {
  * development dependencies are installed too.
  */
 export function publishedImports(root: string): (specifier: string) => boolean {
-  const manifest = nearestManifest(resolve(root));
+  const file = manifestOf(resolve(root));
+  const manifest: Manifest = file === null ? {} : JSON.parse(readFileSync(file, "utf8"));
   const installed = Object.keys({
     ...manifest.dependencies,
     ...manifest.peerDependencies,
@@ -72,7 +73,7 @@ export function publishedImports(root: string): (specifier: string) => boolean {
   });
   const own = exportsOf(manifest);
   return (specifier) => {
-    if (/^\.\.?(\/|$)/.test(specifier) || isBuiltin(specifier)) return true;
+    if (isRelative(specifier) || isBuiltin(specifier)) return true;
     if (specifier.startsWith("#")) return isListed(manifest.imports ?? {}, specifier);
     const name = specifier.split("/", specifier.startsWith("@") ? 2 : 1).join("/");
     const types = `@types/${name.replace(/^@(.*)\//, "$1__")}`;
@@ -106,11 +107,28 @@ function matches(key: string, specifier: string): boolean {
   );
 }
 
-function nearestManifest(directory: string): Manifest {
+/** The package.json that `directory` belongs to. */
+function manifestOf(directory: string): string | null {
   const file = join(directory, "package.json");
-  if (existsSync(file)) return JSON.parse(readFileSync(file, "utf8")) as Manifest;
+  if (existsSync(file)) return file;
   const above = dirname(directory);
-  return above === directory ? {} : nearestManifest(above);
+  return above === directory ? null : manifestOf(above);
+}
+
+/**
+ * Whether the package built from `root` brings the declaration of `file`, which
+ * one of its sources names by `specifier`: that of its own files, and of one
+ * beside them that a relative path leads to. Another package, linked or
+ * installed, brings its own.
+ */
+export function bringsDeclaration(root: string, specifier: string, file: string): boolean {
+  if (isRelative(specifier)) return true;
+  const packageOf = (directory: string) => manifestOf(realpathSync(directory));
+  return packageOf(dirname(file)) === packageOf(root);
+}
+
+function isRelative(specifier: string): boolean {
+  return /^\.\.?(\/|$)/.test(specifier);
 }
 
 function describe(error: { detailCode: string; declarationShapeReason?: string | null }): string {
@@ -136,9 +154,14 @@ export function commonDirectory(files: readonly string[]): string {
   return first.slice(0, depth).join("/");
 }
 
-/** Whether `tsc` writes a declaration file for the module `file`, which is no part of another. */
+/** Whether the module `file`, which is no part of another, is TypeScript. */
+export function isTypeScript(file: string): boolean {
+  return /^[^?]+\.[cm]?tsx?$/.test(file);
+}
+
+/** Whether `tsc` writes a declaration file for the module `file`. */
 export function isDeclaredByTsc(file: string): boolean {
-  return /^[^?]+\.[cm]?tsx?$/.test(file) && !/\.d\.[cm]?ts$/.test(file);
+  return isTypeScript(file) && !/\.d\.[cm]?ts$/.test(file);
 }
 
 /**

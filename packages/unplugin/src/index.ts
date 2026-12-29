@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import type { ResolvedConfig, UserConfig } from "vite";
 import type { VerterPluginOptions, VerterFrameworkLanguage } from "./core/types";
 import { EXPORT_HELPER_CODE } from "./core/constants";
-import { canonicalizeId } from "@verter/native";
+import { canonicalizeId, collectModuleSpecifiers } from "@verter/native";
 import { graphMode, graphTarget } from "./core/host-session/identity";
 import type {
   BundlerGraphKind,
@@ -16,6 +16,7 @@ import type {
 import { BundlerHostSession } from "./core/host-session/session";
 import { carriersFromInclude } from "./core/host-session/session";
 import type { HookGraphContext, SessionBindingInput } from "./core/host-session/session";
+import { typeTargetOf } from "./core/macro-type-hydration";
 import { CarrierPipeline } from "./core/pipeline/carrier-demand";
 import type { DemandContext } from "./core/pipeline/carrier-demand";
 import {
@@ -27,11 +28,14 @@ import {
   transformIncludes,
 } from "./core/pipeline/plan";
 import type { HookOutput } from "./core/pipeline/plan";
+import { typeFileAccess } from "./core/pipeline/type-hydration";
 import {
+  bringsDeclaration,
   componentDeclaration,
   declarationName,
   declarationRoot,
   isDeclaredByTsc,
+  isTypeScript,
   publishedImports,
 } from "./core/declarations";
 import { locatedError } from "./core/diagnostics";
@@ -201,29 +205,48 @@ function createFrameworkFactory(
         isAbsolute(file) && !file.includes("/node_modules/");
 
       const isPublished = publishedImports(active.binding.root);
+      const access = typeFileAccess(active.workspace());
+      const root = canonicalizeId(active.binding.root);
       const declarations = new Map<HostCanonicalId, string>();
-      const pending: Array<{ carrier: HostCanonicalId; rawPath: string }> = [];
-      const declaredByTsc = new Set<string>();
-      const noteSource = (file: string): void => {
-        if (isDeclaredByTsc(file) && authored(file)) declaredByTsc.add(file);
+      // The components and the TypeScript files, by id, with their raw paths.
+      const files = new Map<string, string>();
+      const note = (file: string, rawPath = file): void => {
+        if (!authored(file) || files.has(file)) return;
+        if (isTypeScript(file) || active.includesCarrier(rawPath)) files.set(file, rawPath);
       };
       for (const id of this.getModuleIds()) {
-        noteSource(canonicalizeId(id));
+        if (isTypeScript(id)) note(canonicalizeId(id));
         const module = active.identify(id, graph);
-        if (module.kind !== "carrier-module" || module.request.marker !== undefined) continue;
-        const { canonicalId, rawPath } = module.request;
-        pending.push({ carrier: canonicalId as HostCanonicalId, rawPath });
+        if (module.kind === "carrier-module" && module.request.marker === undefined) {
+          note(module.request.canonicalId, module.request.rawPath);
+        }
       }
-      for (const { carrier, rawPath } of pending) {
-        if (declarations.has(carrier) || !authored(carrier)) continue;
-        if (active.frameworkFor(rawPath) !== "vue") continue;
-        const record = await pipeline.demand({ carrier, rawPath, graph }, { kind: "disk" }, ctx);
-        declarations.set(carrier, componentDeclaration(active.host(), rawPath, isPublished));
-        // A component only imported for a type is in no bundle, and the
-        // declaration of its importer still names it.
-        for (const file of record.closure) {
-          noteSource(file);
-          if (active.includesCarrier(file)) pending.push({ carrier: file, rawPath: file });
+      // A file that another one only names for a type is in no bundle, and the
+      // declaration of that one still imports it. The loop reaches it as well.
+      for (const [file, rawPath] of files) {
+        let code: string | null;
+        if (isTypeScript(file)) code = await access.readFile(file);
+        else if (active.frameworkFor(rawPath) !== "vue") continue;
+        else {
+          const carrier = file as HostCanonicalId;
+          await pipeline.demand({ carrier, rawPath, graph }, { kind: "disk" }, ctx);
+          code = componentDeclaration(active.host(), rawPath, isPublished);
+          declarations.set(carrier, code);
+        }
+        if (code === null) continue;
+        const specifiers = collectModuleSpecifiers(code);
+        if (specifiers === null) {
+          ctx.warn?.({
+            id: file,
+            message: "cannot read its imports: a component that it names may get no declaration",
+          });
+          continue;
+        }
+        for (const specifier of new Set(specifiers)) {
+          const named = await typeTargetOf(file, specifier, ctx.resolve, access);
+          if (named !== null && bringsDeclaration(root, specifier, named)) {
+            note(named);
+          }
         }
       }
 
@@ -237,7 +260,7 @@ function createFrameworkFactory(
         await declarationRoot(
           active.binding.root,
           opts.declarations === true ? {} : opts.declarations,
-          [...entries, ...declarations.keys(), ...declaredByTsc],
+          [...entries, ...declarations.keys(), ...[...files.keys()].filter(isDeclaredByTsc)],
         ),
       );
       for (const [carrier, source] of declarations) {
