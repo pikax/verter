@@ -300,13 +300,15 @@ fn every_import_of_a_program_is_resolved_with_the_configuration_of_the_program()
 }
 
 /// Which root a file belongs to can turn out only after its imports were looked
-/// up, here without a bound, as `B` leads to `helper` from outside the root of
-/// `A`. Then `A` turns out to lead there too, and in its root is no `dep`. What
-/// the first look found is no part of the project.
+/// up, as `B` leads to `helper` from outside the root of `A`. It is looked up
+/// within that root until then. If `A` turns out to lead there too, nothing
+/// above was asked for. If not, `helper` has no bound, and the look within the
+/// root, which found no `dep`, is no part of the project.
 #[test]
-fn a_file_that_moves_to_its_root_keeps_nothing_of_the_look_before() {
+fn a_file_that_moves_out_of_a_root_keeps_nothing_of_the_look_before() {
     let texts = [
         ("/w/a/A.vue", "import '../b/x'\n"),
+        ("/w/a/Alone.vue", "export {}\n"),
         ("/w/b/B.vue", "import '../a/helper'\n"),
         ("/w/b/x.ts", "import './y'\n"),
         ("/w/b/y.ts", "import '../a/helper'\n"),
@@ -317,27 +319,52 @@ fn a_file_that_moves_to_its_root_keeps_nothing_of_the_look_before() {
     ]
     .map(|(path, script)| (path, text(path, script)));
     let files = || Files::new(texts.iter().map(|(path, text)| (*path, text.as_str())));
-    let [a, b] = [("/w/a", &texts[0]), ("/w/b", &texts[1])]
-        .map(|(root, (path, text))| ComponentInput::new(path, text).with_root(root));
-    let expected = [
-        "/w/a/A.vue.ts ../b/x -> /w/b/x.ts",
-        "/w/a/helper.ts ./near -> /w/a/near.ts",
-        "/w/a/helper.ts dep -> -",
-        "/w/b/B.vue.ts ../a/helper -> /w/a/helper.ts",
-        "/w/b/x.ts ./y -> /w/b/y.ts",
-        "/w/b/y.ts ../a/helper -> /w/a/helper.ts",
-    ];
-    for inputs in [[a, b], [b, a]] {
+    let [a, alone, b] = [
+        ("/w/a", &texts[0]),
+        ("/w/a", &texts[1]),
+        ("/w/b", &texts[2]),
+    ]
+    .map(|(root, (path, text))| ComponentInput::new(path, text).with_root(root));
+    let within: (&[&str], &[&str]) = (
+        &[
+            "/w/a/A.vue.ts ../b/x -> /w/b/x.ts",
+            "/w/a/helper.ts ./near -> /w/a/near.ts",
+            "/w/a/helper.ts dep -> -",
+            "/w/b/B.vue.ts ../a/helper -> /w/a/helper.ts",
+            "/w/b/x.ts ./y -> /w/b/y.ts",
+            "/w/b/y.ts ../a/helper -> /w/a/helper.ts",
+        ],
+        &["/w/a/helper.ts", "/w/a/near.ts", "/w/b/x.ts", "/w/b/y.ts"],
+    );
+    let without: (&[&str], &[&str]) = (
+        &[
+            "/w/a/helper.ts ./near -> /w/a/near.ts",
+            "/w/a/helper.ts dep -> /w/node_modules/dep/index.d.ts (package)",
+            "/w/b/B.vue.ts ../a/helper -> /w/a/helper.ts",
+            "/w/node_modules/dep/index.d.ts ./more -> /w/node_modules/dep/more.d.ts (package)",
+        ],
+        &[
+            "/w/a/helper.ts",
+            "/w/a/near.ts",
+            "/w/node_modules/dep/index.d.ts",
+            "/w/node_modules/dep/more.d.ts",
+        ],
+    );
+    for (inputs, (expected, holds), looks_above) in [
+        ([a, b], within, false),
+        ([b, a], within, false),
+        ([alone, b], without, true),
+        ([b, alone], without, true),
+    ] {
         let project = virtual_project(&inputs, files()).expect("the project");
         let mut found = imports(&project);
         found.sort_unstable();
         assert_eq!(found, expected);
         let held: Vec<_> = project.files.iter().map(|file| &*file.path).collect();
-        let expected = ["/w/a/helper.ts", "/w/a/near.ts", "/w/b/x.ts", "/w/b/y.ts"];
-        assert_eq!(held, expected);
-        // The first look did find it, and what it asked for stays known.
+        assert_eq!(held, holds);
         let mut asked = project.requested_files.iter();
-        assert!(asked.any(|asked| asked.path == "/w/node_modules/dep/index.d.ts"));
+        let above = asked.any(|asked| asked.path == "/w/node_modules/dep/index.d.ts");
+        assert_eq!(above, looks_above);
     }
 }
 
