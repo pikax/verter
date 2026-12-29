@@ -19251,7 +19251,7 @@ impl<'a, C: crate::resolver_core::ResolverCapabilities> ProjectSemanticDispatch<
     /// template pattern produces itself as an index key type; a string or
     /// number literal produces a property name. `None` when the remap does
     /// not settle to such keys: the mapping then stays deferred.
-    fn mapped_index_name_remap(
+    pub(super) fn mapped_index_name_remap(
         &self,
         mapper: &crate::semantic_query::MapperKey,
         remap: SemanticNodeId,
@@ -23333,9 +23333,9 @@ pub(super) struct InstantiateBuild {
 
 /// What a mapping's `as` clause produces for one key TYPE of its key domain.
 #[derive(Default)]
-struct MappedIndexRemap {
+pub(super) struct MappedIndexRemap {
     /// The index-signature key types it produces.
-    key_types: Vec<SemanticNodeId>,
+    pub(super) key_types: Vec<SemanticNodeId>,
     /// The property names it produces.
     names: Vec<PropertyKey>,
 }

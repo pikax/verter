@@ -14007,9 +14007,10 @@ impl<'a, C: crate::resolver_core::ResolverCapabilities> ProjectSemanticDispatch<
     }
 
     /// The index signatures of the object a mapped type resolves to: the
-    /// source's own for a mapping over `keyof` that source, one for each index
-    /// key of any other key domain. Empty for a key remap and for a mapped
-    /// type that stays the carrier it is.
+    /// source's own for a mapping over `keyof` that source, under the keys an
+    /// `as` clause makes of theirs, and one for each index key of any other key
+    /// domain. Empty for a mapped type that stays the carrier it is, as one
+    /// with an `as` clause over such a domain does.
     ///
     /// `context` is the demand the mapped type is read with, `transit` the
     /// one its operands are.
@@ -14029,7 +14030,7 @@ impl<'a, C: crate::resolver_core::ResolverCapabilities> ProjectSemanticDispatch<
         let mut mappings = Vec::new();
         let (mut source, mut mapper) = (source, mapper.clone());
         let mut signatures = loop {
-            if mapper.name_remap.is_some() || mappings.len() == MAX_MAPPINGS {
+            if mappings.len() == MAX_MAPPINGS {
                 return Vec::new();
             }
             let maps_the_source = matches!(
@@ -14073,7 +14074,14 @@ impl<'a, C: crate::resolver_core::ResolverCapabilities> ProjectSemanticDispatch<
                 .unwrap_or_default();
         };
         for mapper in mappings.iter().rev() {
-            for signature in &mut signatures {
+            let mut mapped = Vec::with_capacity(signatures.len());
+            for signature in signatures {
+                let key_types = match mapper.name_remap {
+                    None => vec![signature.key_type],
+                    Some(remap) => self
+                        .mapped_index_name_remap(mapper, remap, signature.key_type, context)
+                        .map_or_else(Vec::new, |produced| produced.key_types),
+                };
                 let value = match mapper.kind {
                     MapperKind::Identity => signature.value_type,
                     _ => self.substitute_semantic_type_param(
@@ -14082,13 +14090,22 @@ impl<'a, C: crate::resolver_core::ResolverCapabilities> ProjectSemanticDispatch<
                         signature.key_type,
                     ),
                 };
-                signature.value_type = self.mapped_index_value(mapper, value);
-                signature.readonly = match mapper.readonly {
+                let value_type = self.mapped_index_value(mapper, value);
+                let readonly = match mapper.readonly {
                     ReadonlyMod::Add => true,
                     ReadonlyMod::Remove => false,
                     ReadonlyMod::Keep => signature.readonly,
                 };
+                mapped.extend(key_types.into_iter().map(|key_type| {
+                    crate::semantic_query::IndexSignature {
+                        key_type,
+                        value_type,
+                        readonly,
+                        ..signature.clone()
+                    }
+                }));
             }
+            signatures = mapped;
         }
         signatures
     }

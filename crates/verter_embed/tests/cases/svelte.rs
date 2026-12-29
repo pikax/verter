@@ -388,6 +388,10 @@ fn what_is_not_supported_is_reported_and_leaves_the_result_incomplete() {
             true,
         ),
         (
+            "<script lang=\"ts\">type Named<T> = { [K in keyof T as string extends K ? never : K]: T[K] }\nlet props: { a: string } & Named<{ b: string; [key: string]: string }> = $props()</script>",
+            true,
+        ),
+        (
             "<script lang=\"ts\">let props: { a: string } = $props()</script>",
             true,
         ),
@@ -416,12 +420,15 @@ fn what_is_not_supported_is_reported_and_leaves_the_result_incomplete() {
 
 #[test]
 fn a_mapped_type_with_an_index_key_still_names_its_props() {
-    const MAPPERS: &str = "type Opt<T> = { [K in keyof T]?: T[K] }\ntype Box<T> = { [K in keyof T]: { of: K } }\ntype Any = { b: string; [key: string]: string }";
+    const MAPPERS: &str = "type Opt<T> = { [K in keyof T]?: T[K] }\ntype Box<T> = { [K in keyof T]: { of: K } }\ntype Rest<T> = { [K in keyof T as Exclude<K, 'b'>]: T[K] }\ntype Any = { b: string; [key: string]: string }";
     for (props, names) in [
         ("{ a: string } & Readonly<Any>", vec!["a", "b"]),
         ("{ a: string } & Opt<Any>", vec!["a", "b"]),
         ("{ a: string } & Box<Any>", vec!["a", "b"]),
         ("{ a: string } & Opt<Partial<Any>>", vec!["a", "b"]),
+        ("{ a: string } & Rest<Any>", vec!["a"]),
+        ("{ a: string } & Readonly<Rest<Any>>", vec!["a"]),
+        ("{ a: string } & Rest<Opt<Any>>", vec!["a"]),
         (
             "{ a: string } & { [K in 'b' | number]: string }",
             vec!["a", "b"],
