@@ -196,8 +196,9 @@ as in `const row: { ready: boolean } = other`, or of a type in another file:
 it again. What a component itself is made of is compared across files, though:
 with `defineProps<Row & Entry>()`, or an imported `Props` that extends both,
 `part` is not `exact` where `navigate` or the surface names it, whichever files
-declare the two, and neither is `value` of an imported `Props` beside a
-`defineModel('value')`. Nor is it in `let { part: shown }: Row | Entry = $props()`.
+declare the two, and neither are `value` and `valueModifiers` of an imported
+`Props` beside a `defineModel('value')`. Nor is it in
+`let { part: shown }: Row | Entry = $props()`.
 
 A type host compares the places it answers. Where it finds several, as for the
 `kind` of a union, for a function with overloads or for a getter with its setter,

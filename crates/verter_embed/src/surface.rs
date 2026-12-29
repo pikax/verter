@@ -395,6 +395,15 @@ impl Sites {
                 };
                 declare(&mut sites.props, name, type_text);
                 declare(&mut sites.events, &format!("update:{name}"), None);
+                // Vue declares a prop for its modifiers. The model called `model`
+                // also gets the one of the default model.
+                let default = (name == "model").then_some(DEFAULT_MODEL);
+                for model in std::iter::once(name).chain(default) {
+                    let modifiers = model_modifiers_prop_name(model);
+                    if let Some(site) = sites.props.get_mut(&modifiers) {
+                        site.is_shared = true;
+                    }
+                }
             }
         }
         for outlet in outlets {

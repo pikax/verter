@@ -605,8 +605,8 @@ const row = 1
 fn a_member_that_two_imported_types_declare_is_no_edit_target() {
     let one = "export interface One { value: string; first: 1 }\nexport type Same = { value: string }\nexport class Parent { value = '' }\nexport const one = { value: '', first: 1 }\nexport interface OneCalls { value: []; first: [] }\nexport interface OneSlots { value(props: {}): void; first(props: {}): void }\n";
     let two = "export interface Two { value: string; second?: 2 }\nexport type Same = { value: string }\nexport const two = { value: '', second: 2 }\nexport interface TwoCalls { value: []; second: [] }\nexport interface TwoSlots { value(props: {}): void; second(props: {}): void }\nexport interface Nested extends Two { third: 3 }\n";
-    let both = "import { one, Parent } from './one'\nimport { two } from './two'\nimport type { One, Same } from './one'\nimport type { Nested, Same as Again, Two } from './two'\nexport type Alias = One & Two\nexport interface Heir extends One, Two {}\nexport interface Late extends Nested, One {}\nexport interface Over extends One { value: 'a' }\nexport type Twins = Same & Again\nexport interface Single extends Two { first: 1 }\nexport interface Left extends One { left: 1 }\nexport interface Right extends One { right: 1 }\nexport class Kid extends Parent { value = 'a' }\nexport class Heiress extends Parent { more = 'a' }\nexport const spread = { ...one, ...two }\nexport const longer = { ...one, more: 1 }\n";
-    let imports = "import type { One, OneCalls, OneSlots } from './one'\nimport type { Two, TwoCalls, TwoSlots } from './two'\nimport type { Alias, Heir, Heiress, Kid, Late, Left, longer, Over, Right, Single, spread, Twins } from './both'\n";
+    let both = "import { one, Parent } from './one'\nimport { two } from './two'\nimport type { One, Same } from './one'\nimport type { Nested, Same as Again, Two } from './two'\nexport type Alias = One & Two\nexport interface Heir extends One, Two {}\nexport interface Late extends Nested, One {}\nexport interface Over extends One { value: 'a' }\nexport type Twins = Same & Again\nexport interface Single extends Two { first: 1 }\nexport interface Left extends One { left: 1 }\nexport interface Right extends One { right: 1 }\nexport class Kid extends Parent { value = 'a' }\nexport class Heiress extends Parent { more = 'a' }\nexport interface Changed { countModifiers: object; modelModifiers: object }\nexport const spread = { ...one, ...two }\nexport const longer = { ...one, more: 1 }\n";
+    let imports = "import type { One, OneCalls, OneSlots } from './one'\nimport type { Two, TwoCalls, TwoSlots } from './two'\nimport type { Alias, Changed, Heir, Heiress, Kid, Late, Left, longer, Over, Right, Single, spread, Twins } from './both'\n";
     let mut wrong = Vec::new();
     for (declared, expected) in [
         ("defineProps<One>()", "first value"),
@@ -675,6 +675,19 @@ fn a_member_that_two_imported_types_declare_is_no_edit_target() {
         (
             "defineProps<One>()\ndefineModel<string>('second')",
             "defineModel<string>('second')~ first value",
+        ),
+        // Vue adds a prop for the modifiers of a model.
+        (
+            "defineProps<Changed>()\ndefineModel('count')",
+            "countModifiers~ defineModel('count')~ modelModifiers",
+        ),
+        (
+            "defineProps<Changed>()\ndefineModel()",
+            "countModifiers defineModel()~ modelModifiers~",
+        ),
+        (
+            "defineProps<Changed>()\ndefineModel('model')",
+            "countModifiers defineModel('model')~ modelModifiers~",
         ),
     ] {
         let svelte = declared.contains("$props");
