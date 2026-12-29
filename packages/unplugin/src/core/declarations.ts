@@ -49,6 +49,7 @@ interface Manifest {
   name?: string;
   private?: boolean;
   imports?: Record<string, unknown>;
+  exports?: unknown;
   dependencies?: Record<string, string>;
   peerDependencies?: Record<string, string>;
   optionalDependencies?: Record<string, string>;
@@ -69,17 +70,34 @@ export function publishedImports(root: string): (specifier: string) => boolean {
     ...manifest.optionalDependencies,
     ...(manifest.private ? manifest.devDependencies : undefined),
   });
-  const own = Object.keys(manifest.imports ?? {});
+  const own = exportsOf(manifest);
   return (specifier) => {
     if (/^\.\.?(\/|$)/.test(specifier) || isBuiltin(specifier)) return true;
-    if (specifier.startsWith("#")) return own.some((key) => matches(key, specifier));
+    if (specifier.startsWith("#")) return isListed(manifest.imports ?? {}, specifier);
     const name = specifier.split("/", specifier.startsWith("@") ? 2 : 1).join("/");
     const types = `@types/${name.replace(/^@(.*)\//, "$1__")}`;
-    return name === manifest.name || installed.includes(name) || installed.includes(types);
+    if (name === manifest.name) return isListed(own, `.${specifier.slice(name.length)}`);
+    return installed.includes(name) || installed.includes(types);
   };
 }
 
-/** Whether `specifier` is the key of a package.json's `imports`, which can have one `*`. */
+/** The `exports` of a package.json by subpath; without any, a package has its entry alone. */
+function exportsOf({ exports }: Manifest): Record<string, unknown> {
+  const listed = typeof exports === "object" && exports !== null && !Array.isArray(exports);
+  const isBySubpath = listed && Object.keys(exports).every((key) => key.startsWith("."));
+  return isBySubpath ? (exports as Record<string, unknown>) : { ".": exports ?? "." };
+}
+
+/** Whether `entries` has a target for `specifier`: that of the key nearest to it, which can be `null`. */
+function isListed(entries: Record<string, unknown>, specifier: string): boolean {
+  const before = (key: string) => (key.includes("*") ? key.indexOf("*") : Infinity);
+  const [nearest] = Object.keys(entries)
+    .filter((key) => matches(key, specifier))
+    .sort((a, b) => before(b) - before(a) || b.length - a.length);
+  return nearest !== undefined && entries[nearest] !== null;
+}
+
+/** Whether `key` of a package.json's `imports` or `exports`, which can have one `*`, covers `specifier`. */
 function matches(key: string, specifier: string): boolean {
   const [before, after] = key.split("*");
   if (after === undefined) return key === specifier;

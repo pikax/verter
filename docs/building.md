@@ -123,9 +123,10 @@ A declaration keeps the imports of its component as they are written, and the
 host has neither your `paths` nor your bundler's aliases. A type that a component
 publishes therefore has to come from a relative path, from a package under
 `dependencies` or `peerDependencies`, or from the `imports` of your
-`package.json`. In a package that is `private`, `devDependencies` count too. Any
-other import in a declaration stops the build. `tsc` does not check this for the
-`.ts` files it declares.
+`package.json`. It can also name your own package, for what its `exports` list.
+In a package that is `private`, `devDependencies` count too. Any other import in
+a declaration stops the build. `tsc` does not check this for the `.ts` files it
+declares.
 
 ### Using the package
 

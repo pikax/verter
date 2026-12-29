@@ -98,13 +98,27 @@ describe("declaration files", () => {
       });
       const specifiers = (text: string) => text.trim().split(/\s+/);
       const resolved = specifiers(`. .. ./types ../a/b.vue node:fs path/posix #types #parts/a/b.js
-        @scope/rows @scope/rows/deep lodash/map @babel/core vue vue/jsx-runtime maybe @me/ui/types`);
+        @scope/rows @scope/rows/deep lodash/map @babel/core vue vue/jsx-runtime maybe @me/ui`);
       const unresolved =
         specifiers(`@/types ~/types ~types src/types /src/types C:/src/types .hidden
-        #other #parts/.js #parts/a.ts @scope/other @scope virtual:rows https://a.b/c.js
+        #other #parts/.js #parts/a.ts @me/ui/types @scope/other @scope virtual:rows https://a.b/c.js
         tool constructor`);
       expect(resolved.filter((specifier) => !isPublished(specifier))).toEqual([]);
       expect(unresolved.filter(isPublished)).toEqual([]);
+    });
+
+    it("and the package itself only by what it exports", () => {
+      const own = ["@me/ui", "@me/ui/types", "@me/ui/parts/row", "@me/ui/parts/inner/row"];
+      const published = (exports?: unknown) => own.filter(manifest({ exports }));
+      expect(published()).toEqual(["@me/ui"]);
+      expect(published("./dist/index.js")).toEqual(["@me/ui"]);
+      expect(published(["./dist/index.js"])).toEqual(["@me/ui"]);
+      expect(published({ types: "./dist/index.d.ts" })).toEqual(["@me/ui"]);
+      expect(published({ ".": "./dist/index.js" })).toEqual(["@me/ui"]);
+      expect(published({ "./types": "./dist/types.js" })).toEqual(["@me/ui/types"]);
+      const parts = { "./parts/*": "./dist/parts/*.js", "./parts/inner/*": null };
+      expect(published(parts)).toEqual(["@me/ui/parts/row"]);
+      expect(published({ ...parts, "./parts/row": null })).toEqual([]);
     });
 
     it("with the development dependencies of a package that is used in place", () => {
