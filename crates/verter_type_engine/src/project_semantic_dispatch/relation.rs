@@ -13502,7 +13502,8 @@ impl<'a, C: crate::resolver_core::ResolverCapabilities> ProjectSemanticDispatch<
     /// ([`Self::enumerated_mapped_object_for_relation`]). `None` when the
     /// mapped type stays the carrier it is. The ordinary relation and the
     /// fresh excess-property check both read a mapped operand through it,
-    /// so the check runs on the object the relation decides against.
+    /// so the check runs on the object the relation decides against. The
+    /// surface of an intersection reads the index key of an arm through it.
     pub(super) fn mapped_object_for_relation(
         &self,
         source: SemanticNodeId,
@@ -13884,7 +13885,7 @@ impl<'a, C: crate::resolver_core::ResolverCapabilities> ProjectSemanticDispatch<
     /// among them), one without an index key (an enumerable key domain is
     /// the mapped build's own), and a template the binder substitution
     /// cannot read.
-    /// The object is interned for the relation only.
+    /// The object records no member edge.
     fn index_key_mapped_object_for_relation(
         &self,
         mapper: &crate::semantic_query::MapperKey,
@@ -13903,16 +13904,6 @@ impl<'a, C: crate::resolver_core::ResolverCapabilities> ProjectSemanticDispatch<
             crate::semantic_query::OptionalityMod::Add
         );
         let readonly = matches!(mapper.readonly, crate::semantic_query::ReadonlyMod::Add);
-        // A `?` modifier makes an index signature's value `undefined`-able
-        // under `strictNullChecks` (the checker's `addOptionality`).
-        let optional_undefined = optional
-            && self
-                .dispatch_txn
-                .borrow()
-                .relation
-                .strict
-                .unwrap_or(StrictFamilyConfig::TS_STRICT)
-                .strict_null_checks;
         let value_for = |key: SemanticNodeId| -> Option<SemanticNodeId> {
             let substituted =
                 self.substitute_semantic_type_param(mapper.value_expr, mapper.parameter_node, key);
@@ -13960,16 +13951,9 @@ impl<'a, C: crate::resolver_core::ResolverCapabilities> ProjectSemanticDispatch<
                     if pattern && !self.template_is_settled(key) {
                         return None;
                     }
-                    let mut value = value_for(key)?;
-                    if optional_undefined {
-                        let undefined = graph
-                            .intern_node(SemanticNodeData::Primitive(PrimitiveKind::Undefined));
-                        value =
-                            self.intern_normalized_union_or_intersection(&[value, undefined], true);
-                    }
                     index_signatures.push(crate::semantic_query::IndexSignature {
                         key_type: key,
-                        value_type: value,
+                        value_type: self.mapped_index_value(mapper, value_for(key)?),
                         readonly,
                         key_name: None,
                         spans: verter_type_expr::IndexSignatureSpans::default(),
@@ -13996,6 +13980,117 @@ impl<'a, C: crate::resolver_core::ResolverCapabilities> ProjectSemanticDispatch<
                 entries, None, true,
             ))),
         )
+    }
+
+    /// The value of an index signature a mapped type produces: a `?` modifier
+    /// makes it `undefined`-able under `strictNullChecks` (the checker's
+    /// `addOptionality`).
+    pub(super) fn mapped_index_value(
+        &self,
+        mapper: &crate::semantic_query::MapperKey,
+        value: SemanticNodeId,
+    ) -> SemanticNodeId {
+        let strict_null_checks = self
+            .dispatch_txn
+            .borrow()
+            .relation
+            .strict
+            .unwrap_or(StrictFamilyConfig::TS_STRICT)
+            .strict_null_checks;
+        if mapper.optionality != crate::semantic_query::OptionalityMod::Add || !strict_null_checks {
+            return value;
+        }
+        let undefined = self
+            .graph()
+            .intern_node(SemanticNodeData::Primitive(PrimitiveKind::Undefined));
+        self.intern_normalized_union_or_intersection(&[value, undefined], true)
+    }
+
+    /// The index signatures of the object a mapped type resolves to: the
+    /// source's own for a mapping over `keyof` that source, one for each index
+    /// key of any other key domain. Empty for a key remap and for a mapped
+    /// type that stays the carrier it is.
+    ///
+    /// `context` is the demand the mapped type is read with, `transit` the
+    /// one its operands are.
+    pub(super) fn mapped_index_signatures(
+        &self,
+        source: SemanticNodeId,
+        mapper: &crate::semantic_query::MapperKey,
+        context: ProjectionReductionContext,
+        transit: ProjectionReductionContext,
+    ) -> Vec<crate::semantic_query::IndexSignature> {
+        use crate::semantic_query::{MapperKind, ReadonlyMod};
+
+        /// Mappings written around one another before the source. A type that
+        /// maps itself (`type T = Partial<T>`) never comes to one.
+        const MAX_MAPPINGS: usize = 16;
+
+        let mut mappings = Vec::new();
+        let (mut source, mut mapper) = (source, mapper.clone());
+        let mut signatures = loop {
+            if mapper.name_remap.is_some() || mappings.len() == MAX_MAPPINGS {
+                return Vec::new();
+            }
+            let maps_the_source = matches!(
+                self.graph().node_data(mapper.key_space).as_deref(),
+                Some(SemanticNodeData::KeyOf { base }) if *base == source
+            );
+            if !maps_the_source {
+                let object = self.mapped_object_for_relation(source, &mapper, transit);
+                break match object
+                    .and_then(|object| self.graph().node_data(object))
+                    .as_deref()
+                {
+                    Some(SemanticNodeData::Object(view)) => view
+                        .index_signatures
+                        .iter()
+                        .map(crate::semantic_query::IndexSignature::clone)
+                        .collect(),
+                    _ => Vec::new(),
+                };
+            }
+            mappings.push(mapper);
+            let inner = match self.unwrap_identity_carrier_for_relation(source) {
+                IdentityCarrierUnwrap::Concrete(inner) => inner,
+                _ => source,
+            };
+            if let Some(SemanticNodeData::Mapped {
+                source: of,
+                mapper: by,
+            }) = self.graph().node_data(inner).as_deref()
+            {
+                (source, mapper) = (*of, by.clone());
+                continue;
+            }
+            // The object behind a carrier can be one the surface of the
+            // carrier does not list, as `Record<string, V>` resolves to.
+            break [source, inner]
+                .into_iter()
+                .filter_map(|node| self.source_projection_with_key_domain(node, context, true))
+                .map(|(_, _, _, signatures)| signatures)
+                .find(|signatures| !signatures.is_empty())
+                .unwrap_or_default();
+        };
+        for mapper in mappings.iter().rev() {
+            for signature in &mut signatures {
+                let value = match mapper.kind {
+                    MapperKind::Identity => signature.value_type,
+                    _ => self.substitute_semantic_type_param(
+                        mapper.value_expr,
+                        mapper.parameter_node,
+                        signature.key_type,
+                    ),
+                };
+                signature.value_type = self.mapped_index_value(mapper, value);
+                signature.readonly = match mapper.readonly {
+                    ReadonlyMod::Add => true,
+                    ReadonlyMod::Remove => false,
+                    ReadonlyMod::Keep => signature.readonly,
+                };
+            }
+        }
+        signatures
     }
 
     /// Source-side declaration identity carrier with Object body against

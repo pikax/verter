@@ -11215,6 +11215,49 @@ impl<'a, 'b, C: crate::resolver_core::ResolverCapabilities> PathWalker<'a, 'b, C
                 // is the non-publication rail; mapped enumeration is
                 // publication work).
                 let mut surface = self.synthesise_mapped_surface(source, &mapper);
+                // The members listed above say nothing of an index key
+                // (`Record<string, V>`), yet the surface the arm joins takes
+                // any name of that key: it contributes its index signatures,
+                // as one written out does.
+                if matches!(target, BufferTarget::Intersection { .. })
+                    && crate::semantic_query::may_reduce_operator(self.context)
+                {
+                    let transit = self.context_from_template(
+                        crate::semantic_query::ProjectionReductionContext::structural_transit_with_mode(
+                            ProjectionMode::Navigate,
+                        ),
+                    );
+                    let signatures = self.dispatch.mapped_index_signatures(
+                        source,
+                        &mapper,
+                        self.context,
+                        transit,
+                    );
+                    if !signatures.is_empty() {
+                        // A key domain that names properties beside its index
+                        // key (`"a" | number`) lists none of them above.
+                        let listed = surface.take().or_else(|| {
+                            let object =
+                                self.dispatch
+                                    .mapped_object_for_relation(source, &mapper, transit)?;
+                            let data = self.graph().node_data(object)?;
+                            let SemanticNodeData::Object(view) = &*data else {
+                                return None;
+                            };
+                            Some(ShallowSurface::from_object(view))
+                        });
+                        let mut listed = listed.unwrap_or_default();
+                        if listed.index_signatures.is_empty() {
+                            listed.entries.extend(
+                                signatures
+                                    .into_iter()
+                                    .map(ShallowSurfaceEntry::IndexSignature),
+                            );
+                            listed = ShallowSurface::from_entries(listed.entries, listed.keyspace);
+                        }
+                        surface = Some(listed);
+                    }
+                }
                 // Apply the heritage role override exactly like the
                 // `Object` arm above: a mapped surface reached through a
                 // consuming declaration's heritage carrier (`extends

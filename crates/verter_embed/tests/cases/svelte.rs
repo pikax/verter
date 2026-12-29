@@ -356,6 +356,38 @@ fn what_is_not_supported_is_reported_and_leaves_the_result_incomplete() {
             false,
         ),
         (
+            "<script lang=\"ts\">let props: { a: string } & Record<string, unknown> = $props()</script>",
+            false,
+        ),
+        (
+            "<script lang=\"ts\">interface Any extends Record<string, unknown> { a: string }\nlet props: Any = $props()</script>",
+            false,
+        ),
+        (
+            "<script lang=\"ts\">let props: { a: string } & { [K in string]?: K } = $props()</script>",
+            false,
+        ),
+        (
+            "<script lang=\"ts\">let props: { a: string } & Partial<Record<string, unknown>> = $props()</script>",
+            false,
+        ),
+        (
+            "<script lang=\"ts\">let props: { a: string } & Readonly<{ b: string; [key: string]: string }> = $props()</script>",
+            false,
+        ),
+        (
+            "<script lang=\"ts\">let props: { a: string } & Partial<{ b: string } & Record<string, unknown>> = $props()</script>",
+            false,
+        ),
+        (
+            "<script lang=\"ts\">interface Any extends Record<string, unknown> { b: string }\nlet props: { a: string } & Partial<Any> = $props()</script>",
+            false,
+        ),
+        (
+            "<script lang=\"ts\">let props: { a: string } & Record<'b', unknown> = $props()</script>",
+            true,
+        ),
+        (
             "<script lang=\"ts\">let props: { a: string } = $props()</script>",
             true,
         ),
@@ -379,6 +411,32 @@ fn what_is_not_supported_is_reported_and_leaves_the_result_incomplete() {
             TemplateStatus::Complete,
             "{script}"
         );
+    }
+}
+
+#[test]
+fn a_mapped_type_with_an_index_key_still_names_its_props() {
+    const MAPPERS: &str = "type Opt<T> = { [K in keyof T]?: T[K] }\ntype Box<T> = { [K in keyof T]: { of: K } }\ntype Any = { b: string; [key: string]: string }";
+    for (props, names) in [
+        ("{ a: string } & Readonly<Any>", vec!["a", "b"]),
+        ("{ a: string } & Opt<Any>", vec!["a", "b"]),
+        ("{ a: string } & Box<Any>", vec!["a", "b"]),
+        ("{ a: string } & Opt<Partial<Any>>", vec!["a", "b"]),
+        (
+            "{ a: string } & { [K in 'b' | number]: string }",
+            vec!["a", "b"],
+        ),
+    ] {
+        let source =
+            format!("<script lang=\"ts\">{MAPPERS}\nlet props: {props} = $props()</script>\n");
+        let surface = analysed(&source).surface;
+        let found: Vec<_> = surface
+            .props
+            .iter()
+            .map(|prop| prop.name.as_str())
+            .collect();
+        assert_eq!(found, names, "{props}");
+        assert!(!surface.complete, "{props}");
     }
 }
 

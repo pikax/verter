@@ -16820,7 +16820,7 @@ impl<'a, C: crate::resolver_core::ResolverCapabilities> ProjectSemanticDispatch<
     /// mapping maps each one, as it maps each member. `keys_only` when the
     /// caller reads the members' keys and modifiers but never their values
     /// ([`Self::declared_non_object_projection`]).
-    fn source_projection_with_key_domain(
+    pub(super) fn source_projection_with_key_domain(
         &self,
         source: SemanticNodeId,
         caller_context: crate::semantic_query::ProjectionReductionContext,
