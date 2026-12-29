@@ -2932,7 +2932,7 @@ fn schedule_carrier_refresh(
 ) {
     refresh
         .requested_generation
-        .fetch_max(generation, Ordering::AcqRel);
+        .fetch_max(generation, Ordering::SeqCst);
     if priority == CarrierRefreshPriority::Interactive {
         refresh
             .urgent_generation
@@ -2941,7 +2941,7 @@ fn schedule_carrier_refresh(
     }
     if refresh
         .running
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
     {
         return;
@@ -2984,11 +2984,11 @@ fn schedule_carrier_refresh(
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((target, error));
                 refresh.completion.notify_waiters();
-                refresh.running.store(false, Ordering::Release);
-                if refresh.requested_generation.load(Ordering::Acquire) > target
+                refresh.running.store(false, Ordering::SeqCst);
+                if refresh.requested_generation.load(Ordering::SeqCst) > target
                     && refresh
                         .running
-                        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                         .is_ok()
                 {
                     continue;
@@ -3020,12 +3020,12 @@ fn schedule_carrier_refresh(
             if refresh.requested_generation.load(Ordering::Acquire)
                 == refresh.applied_generation.load(Ordering::Acquire)
             {
-                refresh.running.store(false, Ordering::Release);
-                if refresh.requested_generation.load(Ordering::Acquire)
+                refresh.running.store(false, Ordering::SeqCst);
+                if refresh.requested_generation.load(Ordering::SeqCst)
                     == refresh.applied_generation.load(Ordering::Acquire)
                     || refresh
                         .running
-                        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                         .is_err()
                 {
                     return;
