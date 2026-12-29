@@ -585,12 +585,33 @@ impl VerterLanguageServer {
         child: &ResolvedComponentDocument,
         member: &ContractMember,
     ) -> Option<Location> {
-        let (kind, name) = match member {
-            ContractMember::Prop { name, .. } => (AnalyzedMacroKind::DefineProps, name),
-            ContractMember::Event { name } => (AnalyzedMacroKind::DefineEmits, name),
-            ContractMember::Slot { name } => (AnalyzedMacroKind::DefineSlots, name),
-            ContractMember::Model { .. } | ContractMember::SlotBinding { .. } => return None,
-        };
+        let prop = |name: &str| self.resolved_member(child, AnalyzedMacroKind::DefineProps, name);
+        let event = |name: &str| self.resolved_member(child, AnalyzedMacroKind::DefineEmits, name);
+        match member {
+            ContractMember::Prop { name, .. } => prop(name),
+            // A listener is the property `onSave` for the event `save`.
+            ContractMember::Event { name } => event(name).or_else(|| {
+                component_contract::listener_prop_candidates(name)
+                    .iter()
+                    .find_map(|listener| prop(listener))
+            }),
+            ContractMember::Model { name } => {
+                prop(name).or_else(|| event(&format!("update:{name}")))
+            }
+            ContractMember::Slot { name } => {
+                self.resolved_member(child, AnalyzedMacroKind::DefineSlots, name)
+            }
+            ContractMember::SlotBinding { .. } => None,
+        }
+    }
+
+    /// Where the type of the `kind` macro of `child` declares `name`.
+    fn resolved_member(
+        &self,
+        child: &ResolvedComponentDocument,
+        kind: AnalyzedMacroKind,
+        name: &str,
+    ) -> Option<Location> {
         let macros = child.analysis.macros.iter().enumerate();
         let (macro_index, _) = macros
             .filter(|(_, mac)| mac.kind == kind)

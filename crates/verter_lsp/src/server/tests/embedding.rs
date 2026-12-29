@@ -48,8 +48,8 @@ const IMPORTED: Fixture = &[
         "typescript",
         r#"// é
 export interface Shared { subtitle?: string }
-export interface Props extends Shared { headline: string }
-export interface Emits { "row-select": [id: number] }
+export interface Props extends Shared { headline: string; count?: number; onSave?: () => void }
+export interface Emits { "row-select": [id: number]; "update:page": [page: number] }
 export interface Slots { footer(props: { count: number }): unknown }
 "#,
     ),
@@ -72,11 +72,13 @@ defineSlots<Slots>()
 import Row from './Row.vue'
 const pick = () => {}
 const headline = 'd'
+let shown = 1
 </script>
 <template>
   <Row headline="é" :subtitle="'b'" @row-select="pick" unknown="y">
     <template #footer>c</template>
   </Row>
+  <Row headline="a" v-model:count="shown" v-model:page="shown" @save="pick" />
   <Row :headline />
 </template>
 "#,
@@ -91,6 +93,10 @@ const IMPORTED_SPOTS: &[&str] = &[
     "@|row-select",
     "#|footer",
     "|unknown",
+    // A model is a prop and an event, and a listener can be a prop as well.
+    "v-model:|count",
+    "v-model:|page",
+    "@|save",
 ];
 
 /// The template declares a name the script declares as well.
