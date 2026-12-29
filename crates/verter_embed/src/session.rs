@@ -335,6 +335,7 @@ impl ProjectFiles {
             given: HashMap::new(),
             reached: Reached::new(),
             disowned: BTreeSet::new(),
+            lent: BTreeSet::new(),
             scopes: scopes.clone(),
         };
         for scope in &scopes {
@@ -425,6 +426,9 @@ pub(crate) struct Program {
     reached: Reached,
     /// The files that belong to none of the scopes, whichever lead to them.
     disowned: BTreeSet<String>,
+    /// The files that were in the hands of a scope around them until it was
+    /// known which scopes lead to them.
+    lent: BTreeSet<String>,
 }
 
 /// By canonical id, the widest of the scopes that lead to a file and are around
@@ -468,9 +472,22 @@ impl Program {
         true
     }
 
-    /// Let the file at `canonical_id` belong to no scope until one is found.
-    pub(crate) fn leave_unclaimed(&mut self, canonical_id: &str) {
-        self.reached.insert(canonical_id.to_owned(), None);
+    /// Let the file at `canonical_id`, which no scope around it leads to so far,
+    /// belong to the innermost of those there are: one may still lead to it, and
+    /// nothing above its root may be asked for by then. A file is lent once.
+    /// After that, and outside of all roots, it belongs to no scope.
+    pub(crate) fn lend(&mut self, canonical_id: &str) {
+        let mut innermost_first = self.scopes.iter().rev();
+        let around = innermost_first.find(|scope| is_inside(canonical_id, &scope.root));
+        let scope = around
+            .filter(|_| self.lent.insert(canonical_id.to_owned()))
+            .map(Rc::clone);
+        self.reached.insert(canonical_id.to_owned(), scope);
+    }
+
+    /// How many files were lent so far.
+    pub(crate) fn lent(&self) -> usize {
+        self.lent.len()
     }
 
     /// Where the files belong that the inputs reach if each file leads to those

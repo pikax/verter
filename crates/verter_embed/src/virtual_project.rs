@@ -390,6 +390,7 @@ impl Walk {
         let mut walks = Vec::new();
         let mut moving = BTreeSet::new();
         loop {
+            let lent = self.program.lent();
             self.follow(&starts)?;
             if starts.len() < 2 {
                 return Ok(());
@@ -405,7 +406,11 @@ impl Walk {
             // which there are only as many as files.
             moving.extend(moved.keys().cloned());
             walks.push((std::mem::take(&mut self.leads), moved));
-            if walks.len() > moving.len() {
+            if self.program.lent() > lent {
+                // One that was lent moves because it was. That ends by itself.
+                walks.clear();
+                moving.clear();
+            } else if walks.len() > moving.len() {
                 let circling = self.program.circling(&starts, &walks);
                 let circling = circling.ok_or_else(|| internal("no root for a file was found"))?;
                 self.program.disown(circling);
@@ -423,8 +428,8 @@ impl Walk {
     /// Take in the files each scope sets out from and all they lead to.
     ///
     /// A new file belongs to the first scope around it that leads there. One
-    /// that others lead to waits until nothing else is left, so that no file is
-    /// looked up without a bound that a scope claims later in the walk.
+    /// that others lead to waits until nothing else is left, and is then looked
+    /// up within the root it lies in, if any: that scope may still lead there.
     fn follow(&mut self, starts: &[Vec<&str>]) -> Result<(), AnalyzeError> {
         let starts = starts
             .iter()
@@ -444,7 +449,7 @@ impl Walk {
                     waiting.push_back((from, id));
                     continue;
                 }
-                self.program.leave_unclaimed(&id);
+                self.program.lend(&id);
             }
             let step = (from, id);
             if seen.contains(&step) {

@@ -887,6 +887,7 @@ fn a_wider_root_of_another_input_opens_nothing_above_a_root() {
         ("/w/app/near.ts", "import './next'\n"),
         ("/w/app/next.ts", "import 'dep'\nexport {}\n"),
         ("/w/lib/next.ts", "import 'dep'\nexport {}\n"),
+        ("/w/one.d.ts", "import './lib/next'\nexport {}\n"),
         ("/w/node_modules/dep/index.d.ts", "export {}\n"),
     ]);
     let vue = |import: &str| format!("<script setup lang=\"ts\">\n{import}\n</script>");
@@ -895,10 +896,15 @@ fn a_wider_root_of_another_input_opens_nothing_above_a_root() {
     let a = |text| ComponentInput::new("/w/app/A.vue", text).with_root("/w/app");
     let wide = ComponentInput::new("/w/B.vue", &none).with_root("/w");
     let lib = ComponentInput::new("/w/lib/C.vue", &beside).with_root("/w/lib");
+    // A file between the roots leads to one inside a root that another root
+    // was told of first.
+    let one = vue("import '../one'");
+    let through = ComponentInput::new("/w/lib/C.vue", &one).with_root("/w/lib");
     for (mut inputs, importer) in [
         ([a(&near), wide], "/w/app/next.ts"),
         // Of these, one is told of the file before the root around it is.
         ([a(&outside), lib], "/w/lib/next.ts"),
+        ([a(&outside), through], "/w/lib/next.ts"),
     ] {
         for _ in 0..2 {
             let project = virtual_project(&inputs, files.clone()).expect("a project");
