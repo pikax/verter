@@ -204,7 +204,9 @@ A type host compares the places it answers. Where it finds several, as for the
 none is `exact`, and neither is one that a part of the type has without declaring
 it. The part that Vue adds to props for those of type `boolean` does not count,
 and neither does any other `{ [P in K]: .. }` that takes its keys from a
-`K extends keyof T` and its values not from `T`. A type host does not look for a
+`K extends keyof T` and its values not from `T`. The declaration of a signature
+is `exact` only where it is called by its own name: `run` is not for the
+`invoke()` of `const invoke = row.run`. A type host does not look for a
 declaration that the use has no part in: `part` of `Row` is `exact` there even
 with `Entry` in the same file. What another file adds to an interface, as with
 `declare module './row'`, is known to a type host alone.

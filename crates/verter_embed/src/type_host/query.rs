@@ -431,10 +431,11 @@ fn signature(
         .next()
         .transpose()?;
     let named = declarations(&raw.named, sources)?;
-    // The signature is of one declaration, its name may be that of several.
+    // What is called can have the signature of one of several declarations, and
+    // under another name nothing says so: `const invoke = row.run`. Of two
+    // functions with equal signatures the compiler itself keeps only one.
     own = own.map(|own| {
-        let shared = |named: &Declaration| named.is_named_at(&own) && !named.is_exact();
-        let whole = named.len() < 2 && !named.iter().any(shared);
+        let whole = matches!(&*named, [named] if named.is_exact() && named.is_named_at(&own));
         own.exact_if(whole)
     });
     if !component || own.as_ref().is_some_and(Declaration::is_original) {

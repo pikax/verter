@@ -315,6 +315,8 @@ export type Of = [(Left | Right)['value'], typeof mapped['only'], typeof beside[
 export function part<T>(of: T & Left, own: Left) { return [of.value, own.value] }
 const taken = twice.go
 taken(1); twice.tone; beside.run()
+const invoke = row.run, { run: pulled } = row, alone = beside.run
+invoke(); pulled(); alone()
 ";
 const ROWS: &str = "\
 <script setup lang=\"ts\">
@@ -714,6 +716,9 @@ const SPOTS: &[(QueryKind, &str, &str)] = {
         (Definition, "united.ts", "less.|value"),
         (Definition, "united.ts", "some.|value"),
         (Signature, "united.ts", "|taken(1)"),
+        (Signature, "united.ts", "|invoke()"),
+        (Signature, "united.ts", "|pulled()"),
+        (Signature, "united.ts", "|alone()"),
         (Definition, "united.ts", "|go(by: 2)"),
         (Definition, "united.ts", "twice.|tone"),
         (Definition, "Rows.vue", "row.|value"),
@@ -781,12 +786,12 @@ const EXPECTED: &str = r#"
         Signature |guarded() -> (): number @ names.ts:3 function () { return 1 } (not exact) in function () { return 1 }
         Signature |fallback() -> (): number @ names.ts:4 function () { return 2 } (not exact) in function () { return 2 }
         Signature |missing() -> (): number @ names.ts:5 function () { return 3 } (not exact) in function () { return 3 }
-        Signature |assigned() -> (): number @ names.ts:7 later in function () { return 4 }
-        Signature |filled() -> (): number @ names.ts:8 none in function () { return 5 }
-        Signature |member() -> (): number @ names.ts:9 kept in function () { return 6 }
+        Signature |assigned() -> (): number @ names.ts:7 later (not exact) in function () { return 4 }
+        Signature |filled() -> (): number @ names.ts:8 none (not exact) in function () { return 5 }
+        Signature |member() -> (): number @ names.ts:9 kept (not exact) in function () { return 6 }
         Signature |element() -> (): number @ names.ts:10 'kept' (not exact) in function () { return 7 }
         Signature |guarded() -> (): number @ Names.vue:4 function () { return 1 } (not exact) in function () { return 1 }
-        Signature |assigned() -> (): number @ Names.vue:8 later in function () { return 4 }
+        Signature |assigned() -> (): number @ Names.vue:8 later (not exact) in function () { return 4 }
         Definition return |this -> names.ts:12 this (not exact) in this: { id: number }
         Definition declare |global -> names.ts:13 global (not exact) in declare global { interface Everywhere { id: number } }
         Definition as |default -> names.ts:15 default (not exact) in nowhere as default
@@ -808,7 +813,7 @@ const EXPECTED: &str = r#"
         classic: Definition |exports.run = -> named.js:1 run (not exact) in exports.run
         Signature |arrow() -> (): number @ defined.js:1 value (not exact) in () => 1
         Signature |method() -> (): number @ defined.js:2 value (not exact) in value() { return 2 }
-        Signature |own() -> (): number @ defined.js:3 named in function named() { return 3 }
+        Signature |own() -> (): number @ defined.js:3 named (not exact) in function named() { return 3 }
         Signature |ready() -> (): number @ keys.ts:1 ready (not exact) in () => 1
         Definition checked.|ready -> keys.ts:1 ready (not exact) in ready: () => 1
         Signature |deep() -> (): number @ keys.ts:1 deep (not exact) in () => 2
@@ -970,6 +975,9 @@ const EXPECTED: &str = r#"
         Definition less.|value -> united.ts:1 value (not exact) in value: 122;
         Definition some.|value -> united.ts:1 value (not exact) in value: 122;
         Signature |taken(1) -> (by: 1): 1 @ united.ts:6 go (not exact) in go(by: 1): 1;
+        Signature |invoke() -> (): 1 | 2 @ united.ts:1 run (not exact) in run(): 1;
+        Signature |pulled() -> (): 1 | 2 @ united.ts:1 run (not exact) in run(): 1;
+        Signature |alone() -> (): 1 @ united.ts:1 run (not exact) in run(): 1;
         Definition |go(by: 2) -> united.ts:6 go (not exact) in go(by: 1): 1;; united.ts:6 go (not exact) in go(by: 2): 2;
         Definition twice.|tone -> united.ts:6 tone (not exact) in get tone(): 1;; united.ts:6 tone (not exact) in set tone(to: 1)
         Definition row.|value -> united.ts:1 value (not exact) in value: 122;; united.ts:2 value (not exact) in value: 124;
