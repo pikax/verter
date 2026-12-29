@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import {
   cpSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -207,25 +208,45 @@ describe("a component package whose entry is below the root of its sources", () 
     expect(output).toMatch(/"declarations" needs "rootDir" in .*tsconfig\.json/);
   }, 60_000);
 
-  /** Adds components that the package names only in types, which no bundle holds. */
+  /**
+   * Adds components that the package names only in types, which no bundle holds,
+   * and declarations written by hand, which `tsc` does not copy. One is outside
+   * the sources, and one is used inside a function only.
+   */
   function nameInTypes(): void {
     const sources = {
       "index.ts": `${read(componentPackage, "src/index.ts")}export type { PanelHandle } from "./handles";\n`,
-      "handles.ts": `export const first = <T>(items: T[]) => items[0];
+      "handles.ts": `import type { Inner } from "./inner";
+export const first = <T>(items: T[]) => items[0];
+export const count = (): number => {
+  const inner: Inner = { count: 1 };
+  return inner.count;
+};
 export type PanelHandle = InstanceType<typeof import("./Panel.vue").default>;
 `,
       "Panel.vue": `<script setup lang="ts">
 import type Badge from "./Badge.vue";
-defineProps<{ badge?: InstanceType<typeof Badge> }>();
+import type { Limits } from "./limits";
+defineProps<{ badge?: InstanceType<typeof Badge>; limits?: Limits }>();
 </script>
 <template><p>panel</p></template>
 `,
+      "inner.d.ts": `export type { Tool } from "@/tool";
+export interface Inner { count: number }
+`,
+      "limits.d.ts": `import type { Side } from "../../types/side";
+import type { Unit } from "./unit";
+export interface Limits { most: number; side: Side; unit: Unit }
+`,
+      "../../types/side.d.ts": 'export type Side = "left" | "right";\n',
+      "unit.d.ts": 'export type Unit = "px" | "em";\n',
       "Badge.vue": `<script setup lang="ts">
 defineProps<{ count: number }>();
 </script>
 <template><b>{{ count }}</b></template>
 `,
     };
+    mkdirSync(join(nested, "types"), { recursive: true });
     for (const [name, source] of Object.entries(sources)) {
       writeFileSync(join(nested, "src/ui", name), source);
     }
@@ -240,7 +261,7 @@ defineProps<{ count: number }>();
     const components = ["Badge", "ChoiceList", "NumberField", "Panel"];
     const names = [
       ...components.map((name) => `${name}.d.vue.ts`),
-      ...["handles.d.ts", "index.d.ts", "types.d.ts"],
+      ...["handles.d.ts", "index.d.ts", "limits.d.ts", "types.d.ts", "unit.d.ts"],
     ];
     expect(declaredFrom("ui/index.d.ts")).toEqual({
       files: names.map((name) => join("ui", name)),
@@ -314,6 +335,56 @@ defineProps<{ change: NumberFieldChange }>();
     expect(status, output).not.toBe(0);
     expect(output).toMatch(/Aliased\.vue: cannot write a declaration file: .*"@\/ui\/types"/);
   }, 60_000);
+
+  it.each([
+    {
+      what: "imports what a user of the package cannot resolve",
+      file: "types/written.d.ts",
+      source: 'export type { NumberFieldChange as Written } from "@/ui/types";\n',
+      rootDir: "src",
+      error: /written\.d\.ts: cannot write a declaration file: .*"@\/ui\/types"/,
+    },
+    {
+      what: "the written declarations would not find",
+      file: "src/written.d.ts",
+      source: "export interface Written { next: number }\n",
+      rootDir: "src/ui",
+      error: /src\/written\.d\.ts.*outside "rootDir"/,
+    },
+  ])(
+    "is not built with a declaration by hand that $what",
+    async (byHand) => {
+      const specifier = relative("src/ui", byHand.file).replaceAll("\\", "/").replace(".d.ts", "");
+      mkdirSync(join(nested, "types"), { recursive: true });
+      writeFileSync(join(nested, byHand.file), byHand.source);
+      writeFileSync(
+        join(nested, "tsconfig.written.json"),
+        JSON.stringify({
+          extends: "./tsconfig.build.json",
+          compilerOptions: { rootDir: byHand.rootDir },
+        }),
+      );
+      writeFileSync(
+        join(nested, "src/ui/ByHand.vue"),
+        `<script setup lang="ts">
+import type { Written } from "${specifier}";
+defineProps<{ written?: Written }>();
+</script>
+<template><p>by hand</p></template>
+`,
+      );
+      writeFileSync(
+        join(nested, "src/ui/written.ts"),
+        'export { default as ByHand } from "./ByHand.vue";\n',
+      );
+      declare('{ tsconfig: "tsconfig.written.json" }', "src/ui/written.ts");
+
+      const { status, output } = await run(nested, "node node_modules/vite/bin/vite.js build");
+      expect(status, output).not.toBe(0);
+      expect(output).toMatch(byHand.error);
+    },
+    60_000,
+  );
 });
 
 describe("type checking in the build", () => {

@@ -1,7 +1,7 @@
 import type { UnpluginFactory } from "unplugin";
 import { createUnplugin } from "unplugin";
 import { existsSync, statSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { dirname, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ResolvedConfig, UserConfig } from "vite";
 import type { VerterPluginOptions, VerterFrameworkLanguage } from "./core/types";
@@ -30,11 +30,13 @@ import {
 import type { HookOutput } from "./core/pipeline/plan";
 import { typeFileAccess } from "./core/pipeline/type-hydration";
 import {
+  assertPublished,
   bringsDeclaration,
   componentDeclaration,
   declarationName,
   declarationRoot,
   isDeclaredByTsc,
+  isReachedInPlace,
   isTypeScript,
   publishedImports,
 } from "./core/declarations";
@@ -190,10 +192,13 @@ function createFrameworkFactory(
       return { code: output.code, map: output.map, meta: { vite: { lang: output.lang } } } as any;
     }
 
-    /** One declaration file for every component of the finished module graph. */
+    /**
+     * One declaration file for every component of the finished module graph, and
+     * each one written by hand that these lead to: `tsc` writes neither.
+     */
     async function emitDeclarations(
       this: GenerateContextLike,
-      _output: unknown,
+      output: { dir?: string; file?: string },
       bundle: OutputBundleLike,
     ): Promise<void> {
       if (!opts.declarations) return;
@@ -208,6 +213,8 @@ function createFrameworkFactory(
       const access = typeFileAccess(active.workspace());
       const root = canonicalizeId(active.binding.root);
       const declarations = new Map<HostCanonicalId, string>();
+      const handWritten = new Map<string, string>();
+      const leads = new Map<string, string[]>();
       // The components and the TypeScript files, by id, with their raw paths.
       const files = new Map<string, string>();
       const note = (file: string, rawPath = file): void => {
@@ -234,6 +241,7 @@ function createFrameworkFactory(
           declarations.set(carrier, code);
         }
         if (code === null) continue;
+        if (isTypeScript(file) && !isDeclaredByTsc(file)) handWritten.set(file, code);
         const specifiers = collectModuleSpecifiers(code);
         if (specifiers === null) {
           ctx.warn?.({
@@ -246,11 +254,20 @@ function createFrameworkFactory(
           const named = await typeTargetOf(file, specifier, ctx.resolve, access);
           if (named !== null && bringsDeclaration(root, specifier, named)) {
             note(named);
+            leads.set(file, [...(leads.get(file) ?? []), named]);
           }
         }
       }
 
       if (declarations.size === 0) return;
+      // What a component leads to without a `.ts` file between them is published
+      // for certain; of a `.ts` file, `tsc` may leave the import out.
+      const published = new Set<string>(declarations.keys());
+      for (const file of published) {
+        for (const named of leads.get(file) ?? []) {
+          if (handWritten.has(named)) published.add(named);
+        }
+      }
 
       const entries = Object.values(bundle)
         .filter((chunk) => chunk.isEntry && chunk.facadeModuleId)
@@ -263,14 +280,21 @@ function createFrameworkFactory(
           [...entries, ...declarations.keys(), ...[...files.keys()].filter(isDeclaredByTsc)],
         ),
       );
-      for (const [carrier, source] of declarations) {
-        if (!carrier.startsWith(`${base}/`)) {
+      const directory = output.dir ?? dirname(output.file ?? "");
+      for (const [file, source] of [...declarations, ...handWritten]) {
+        const isCopy = handWritten.has(file);
+        if (isCopy && published.has(file)) {
+          assertPublished(file, collectModuleSpecifiers(source) ?? [], isPublished);
+        }
+        if (!file.startsWith(`${base}/`)) {
+          if (isCopy && (!published.has(file) || isReachedInPlace(base, directory, file))) continue;
           const message =
             `cannot write a declaration file: it is outside "rootDir", ${base}. ` +
             "State one that holds it, as tsc needs too";
-          throw locatedError([{ file: carrier, message }]);
+          throw locatedError([{ file, message }]);
         }
-        const fileName = declarationName(carrier.slice(base.length + 1));
+        const path = file.slice(base.length + 1);
+        const fileName = isCopy ? path : declarationName(path);
         this.emitFile({ type: "asset", fileName, source });
       }
     }

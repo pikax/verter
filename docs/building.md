@@ -119,13 +119,18 @@ its `rootDir`, and Verter takes that from the tsconfig you name, the one `tsc`
 runs with. `declarations: true` reads `tsconfig.json`. A tsconfig that states no
 `rootDir` stops the build, because the two layouts could differ. A component that
 is only named in a type, by a component or by a `.ts` file, is in no bundle and
-gets its declaration all the same.
+gets its declaration all the same. A `.d.ts` file that you wrote by hand and that
+these import is copied to its place in that layout, because `tsc` does not copy
+it. One outside `rootDir` stays where it is and has to be among the `files` of your
+package; the build stops if the declarations would not find it there.
 
 A declaration keeps the imports of its component as they are written, and the
 host has neither your `paths` nor your bundler's aliases. A type that a component
 publishes therefore has to come from a relative path, from a package under
 `dependencies` or `peerDependencies`, or from the `imports` of your
-`package.json`. It can also name your own package, for what its `exports` list.
+`package.json`. It can also name your own package. A package, yours or another,
+can be named only by a path that its `exports` list or, without `exports`, that
+leads to one of its files.
 In a package that is `private`, `devDependencies` count too. Any other import in
 a declaration stops the build. `tsc` does not check this for the `.ts` files it
 declares.
@@ -198,7 +203,7 @@ column. These are the known ones:
 | `v-bind()` in scoped Less or Stylus, outside Vite              | Error naming the component                                                                         |
 | Declaration files for Svelte components                        | None are written                                                                                   |
 | Declaration files for components outside `rootDir`             | Error naming the component                                                                         |
-| Declaration files that import through an alias                 | Error naming the component and the import                                                          |
+| Declaration files that import through an alias                 | Error naming the file and the import                                                               |
 | Updating a mounted component in development                    | Not offered; the page reloads                                                                      |
 
 Every other `template` option of `@vitejs/plugin-vue` is accepted and has no

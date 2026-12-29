@@ -9,6 +9,7 @@ import {
   componentDeclaration,
   declarationName,
   declarationRoot,
+  isReachedInPlace,
   publishedImports,
 } from "./declarations";
 
@@ -26,6 +27,13 @@ describe("declaration files", () => {
   it("are laid out from the deepest directory that holds every source", () => {
     expect(commonDirectory(["/p/src/index.ts", "/p/src/form/Field.vue"])).toBe("/p/src");
     expect(commonDirectory(["/p/src/a/A.vue", "/p/src/ab/B.vue"])).toBe("/p/src");
+  });
+
+  it("lead to a file outside of them where both layouts are as deep", () => {
+    const api = "/p/types/api.d.ts";
+    expect(isReachedInPlace("/p/src", "/p/dist", api)).toBe(true);
+    expect(isReachedInPlace("/p/src", "/p/dist/esm", api)).toBe(false);
+    expect(isReachedInPlace("/p/src/ui", "/p/dist", api)).toBe(false);
   });
 
   it("are brought for the package's own files and those a relative path leads to", () => {
@@ -140,6 +148,33 @@ describe("declaration files", () => {
       const parts = { "./parts/*": "./dist/parts/*.js", "./parts/inner/*": null };
       expect(published(parts)).toEqual(["@me/ui/parts/row"]);
       expect(published({ ...parts, "./parts/row": null })).toEqual([]);
+    });
+
+    it("and an installed package only by what that one offers", () => {
+      const install = (name: string, fields: object, ...files: string[]) => {
+        const at = join(root, "node_modules", name);
+        mkdirSync(join(at, "deep"), { recursive: true });
+        writeFileSync(join(at, "package.json"), JSON.stringify(fields));
+        for (const file of files) writeFileSync(join(at, file), "export {};\n");
+      };
+      install("tokens", { exports: { ".": "./index.js", "./deep/*": "./deep/*.js" } });
+      install("entry", { exports: "./index.js" });
+      install("folder", { exports: { "./deep/": "./deep/", "./deep/own/*": null } });
+      install("files", {}, "map.js", "deep/row.d.ts", "deep/index.d.ts");
+      install("typed", { exports: "./index.js" });
+      install("@types/typed", {}, "map.d.ts");
+      install("versions", { typesVersions: { "*": { "*": ["./deep/*"] } } });
+      const names = "tokens entry folder files typed @types/typed versions absent".split(" ");
+      const dependencies = Object.fromEntries(names.map((name) => [name, "1"]));
+      const isPublished = manifest({ dependencies });
+      const offered = `tokens tokens/deep/row entry folder/deep/row.js files files/map files/map.js
+        files/deep files/deep/row files/deep/row.js typed typed/map versions/row absent/row`.split(
+        /\s+/,
+      );
+      const unoffered = `tokens/internal entry/row folder folder/own folder/deep/own/row files/ma
+        files/deep/ro files/none/row typed/row`.split(/\s+/);
+      expect(offered.filter((specifier) => !isPublished(specifier))).toEqual([]);
+      expect(unoffered.filter(isPublished)).toEqual([]);
     });
 
     it("with the development dependencies of a package that is used in place", () => {
