@@ -99,6 +99,41 @@ const IMPORTED_SPOTS: &[&str] = &[
     "@|save",
 ];
 
+/// Events that are call signatures of two files, at the same bytes in both.
+const SIGNATURES: Fixture = &[
+    (
+        "src/open.ts",
+        "typescript",
+        "export interface Open { (e: 'open'): void }\n",
+    ),
+    (
+        "src/save.ts",
+        "typescript",
+        "export interface Save { (e: 'save'): void }\nexport interface Paged { (e: 'update:page' | 'close', page: number): void }\n",
+    ),
+    (
+        "src/Dialog.vue",
+        "vue",
+        r#"<script setup lang="ts">
+import type { Open } from './open'
+import type { Paged, Save } from './save'
+defineEmits<Open & Save & Paged>()
+</script>
+<template><p /></template>
+"#,
+    ),
+    (
+        "src/Page.vue",
+        "vue",
+        r#"<script setup lang="ts">
+import Dialog from './Dialog.vue'
+let shown = 1
+</script>
+<template><Dialog title="é" @open="1" @save="1" @close="1" v-model:page="shown" /></template>
+"#,
+    ),
+];
+
 /// The template declares a name the script declares as well.
 const SHADOWED: Fixture = &[
     (
@@ -421,6 +456,12 @@ async fn a_vue_position_leads_to_the_same_places_as_in_the_library() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_member_of_an_imported_type_leads_to_the_same_places_as_in_the_library() {
     assert_same_targets(IMPORTED, "src/List.vue", IMPORTED_SPOTS, &["|unknown"]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_imported_call_signature_leads_to_the_same_places_as_in_the_library() {
+    let spots = ["@|open", "@|save", "@|close", "v-model:|page"];
+    assert_same_targets(SIGNATURES, "src/Page.vue", &spots, &[]).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

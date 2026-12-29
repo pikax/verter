@@ -158,6 +158,9 @@ pub struct ResolvedEmitOccurrence {
     pub name: String,
     /// Exact authored producer span when available.
     pub span: verter_span::Span,
+    /// The authored producer with its file: `span` alone is one of any file
+    /// that the emits type takes members from.
+    pub declaration: Option<crate::typeinfo::CanonicalSpan>,
     /// Display-only payload type.
     pub payload_type: Option<String>,
     /// Exact authored payload locator when one faithfully denotes the

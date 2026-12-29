@@ -1017,6 +1017,7 @@ pub(crate) fn emits_from_typeinfo_surface<C: crate::session_attachment::SessionC
                     .as_ref()
                     .map(|origin| origin.span)
                     .unwrap_or_default(),
+                declaration: sig.signature_span.clone(),
                 payload_type: payload_type.clone(),
                 payload: None,
                 payload_expr_scope: payload_expr_scope.clone(),
@@ -1256,6 +1257,7 @@ pub(in crate::typeinfo::framework_surface::vue_exec) fn property_style_emit_fiel
                 .as_ref()
                 .map(|origin| origin.span)
                 .unwrap_or_default(),
+            declaration: member.name_span.clone(),
             payload_type,
             payload: authored_payload,
             payload_expr_scope,

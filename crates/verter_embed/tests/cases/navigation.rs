@@ -232,6 +232,45 @@ fn what_is_passed_in_leads_to_its_declaration_in_the_component() {
     );
 }
 
+/// The two signatures are the same bytes of their files.
+#[test]
+fn a_listener_leads_to_the_file_of_the_call_signature_it_names() {
+    let files = Files::new([
+        (
+            "src/open.ts",
+            "export interface Open { (e: 'open'): void }\n",
+        ),
+        (
+            "src/save.ts",
+            "export interface Save { (e: 'save'): void }\n",
+        ),
+        (
+            "src/Dialog.vue",
+            r#"<script setup lang="ts">
+import type { Open } from './open'
+import type { Save } from './save'
+defineEmits<Open & Save>()
+</script>
+<template><p /></template>
+"#,
+        ),
+    ]);
+    let page = r#"<script setup lang="ts">
+import Dialog from './Dialog.vue'
+</script>
+<template><Dialog @open="1" @save="1" /></template>
+"#;
+    assert_leads(
+        "src/Page.vue",
+        page,
+        &files,
+        &[
+            ("@|open", "Event src/open.ts:1 (e: 'open'): void~"),
+            ("@|save", "Event src/save.ts:1 (e: 'save'): void~"),
+        ],
+    );
+}
+
 /// An edit of such a prop would leave the other declaration of it behind.
 #[test]
 fn a_prop_that_another_type_may_declare_as_well_is_no_edit_target() {

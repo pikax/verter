@@ -548,16 +548,9 @@ impl Sites {
                     return;
                 };
                 for event in rows.emit_fields() {
-                    // A row names its signature by span only; the signature
-                    // says which file that is.
-                    let signature = resolved
-                        .surface
-                        .call_signatures
-                        .iter()
-                        .filter_map(|signature| signature.signature_span.as_ref())
-                        .find(|signature| signature.span == event.span);
+                    let declared = event.declaration.as_ref();
                     let site = Site {
-                        location: signature
+                        location: declared
                             .and_then(|at| session.location(&at.file, at.span, &event.name)),
                         type_text: event.payload_type.clone(),
                         is_shared: false,

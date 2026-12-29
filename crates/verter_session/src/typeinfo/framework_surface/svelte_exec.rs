@@ -1802,6 +1802,7 @@ fn callback_events_from_props_surface<M: verter_audit::observe::ObserveExec>(
                 .as_ref()
                 .map(|origin| origin.span)
                 .unwrap_or_default(),
+            declaration: member.name_span.clone(),
             payload_type,
             payload: None,
             payload_expr_scope: None,

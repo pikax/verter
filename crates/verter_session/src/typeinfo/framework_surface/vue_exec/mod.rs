@@ -1046,6 +1046,10 @@ pub(crate) fn vue_macro_dtos_with_ctx<C: crate::session_attachment::SessionCapab
                                         ),
                                         name,
                                         span: mac.span,
+                                        declaration: Some(crate::typeinfo::CanonicalSpan {
+                                            file: validated_request.owner_canonical.clone(),
+                                            span: mac.span,
+                                        }),
                                         payload_type: None,
                                         payload: None,
                                         payload_expr_scope: None,

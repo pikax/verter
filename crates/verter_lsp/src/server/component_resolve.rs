@@ -626,13 +626,24 @@ impl VerterLanguageServer {
         let host = self.documents.host();
         let resolved = block_in_place_if_available(|| host.resolve_vue_macro_surface(&request));
         let resolved = resolved.ok()??;
+        // An event can be a call signature as well, which is no member.
+        let rows = (kind == AnalyzedMacroKind::DefineEmits)
+            .then(|| block_in_place_if_available(|| host.vue_macro_dtos(&request)).ok())
+            .flatten();
+        let events = rows.iter().flat_map(|rows| rows.emit_fields());
+        let events = events.map(|event| {
+            let rank = component_contract::name_match_rank(name, &event.name)?;
+            Some((rank, event.declaration.as_ref()?))
+        });
         let members = resolved.surface.members.iter();
         let named = members
             .filter(|found| found.visibility == MemberVisibility::Public)
-            .filter_map(|found| {
+            .map(|found| {
                 let rank = component_contract::name_match_rank(name, &found.published_name()?)?;
                 Some((rank, found.name_span.as_ref()?))
             })
+            .chain(events)
+            .flatten()
             .min_by_key(|(rank, _)| *rank)?
             .1;
         let source = block_in_place_if_available(|| self.target_source(&named.file))?;
